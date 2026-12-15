@@ -623,8 +623,13 @@ class X87:
 
 
 class Gen:
-    def __init__(self, exe, analysis):
+    def __init__(self, exe, analysis, base=None, tag="pure"):
         self.pe = pefile.PE(exe)
+        if base is not None and base != self.pe.OPTIONAL_HEADER.ImageBase:
+            # DLL carregada fora do endereço preferido: constantes já realocadas
+            self.pe.relocate_image(base)
+            self.pe.OPTIONAL_HEADER.ImageBase = base
+        self.tag = tag
         self.base = self.pe.OPTIONAL_HEADER.ImageBase
         self.img = self.pe.get_memory_mapped_image()
         self.md = Cs(CS_ARCH_X86, CS_MODE_32)
@@ -641,7 +646,12 @@ class Gen:
         self.roots = angr_funcs | ptr_seeds | {entry}
         # "fortes": inícios de função confiáveis. Saltos para eles viram
         # chamadas de cauda; saltos para outros endereços são seguidos.
-        self.fset = ptr_seeds | {entry}
+        exports = set()
+        if hasattr(self.pe, "DIRECTORY_ENTRY_EXPORT"):
+            for e in self.pe.DIRECTORY_ENTRY_EXPORT.symbols:
+                if e.address and not e.forwarder and self.in_code(self.base + e.address):
+                    exports.add(self.base + e.address)
+        self.fset = ptr_seeds | exports | {entry}
         self.fset |= self.collect_call_targets(self.roots)
         self.roots |= self.fset
 
@@ -668,7 +678,8 @@ class Gen:
                     op = d[i]
                     if op == 0x68 or 0xB8 <= op <= 0xBF:
                         v = struct.unpack_from("<I", d, i + 1)[0]
-                        if v % 16 == 0 and self.in_code(v) and self.img[v - self.base - 1] in (0xCC, 0xC3, 0xC2, 0x90):
+                        # alinhado em 16, ou logo após preenchimento/retorno
+                        if self.in_code(v) and (v % 16 == 0 or self.img[v - self.base - 1] in (0xCC, 0xC3, 0xC2, 0x90)):
                             out.append(v)
         return out
 
@@ -771,9 +782,10 @@ class Gen:
             if old.startswith("part_") and old not in written:
                 os.remove(os.path.join(outdir, old))
         decls = "\n".join(f"void F_{e:x}(CPU *c);" for e in entries)
-        table = ["#include \"cpu.h\"", decls, "const FuncEntry g_funcs[] = {"]
+        t = self.tag
+        table = ["#include \"cpu.h\"", decls, f"static const FuncEntry funcs[] = {{"]
         table += [f"  {{0x{e:x}u, F_{e:x}}}," for e in entries]
-        table.append(f"}};\nconst unsigned g_nfuncs = {len(entries)};\n")
+        table.append(f"}};\nconst FuncTable g_table_{t} = {{funcs, {len(entries)}}};\n")
         content = "\n".join(table)
         path = os.path.join(outdir, "table.c")
         if not (os.path.exists(path) and open(path).read() == content):
@@ -788,8 +800,10 @@ def main():
     ap.add_argument("analysis")
     ap.add_argument("outdir")
     ap.add_argument("--per-file", type=int, default=400)
+    ap.add_argument("--base", type=lambda x: int(x, 16), default=None)
+    ap.add_argument("--tag", default="pure")
     a = ap.parse_args()
-    Gen(a.exe, a.analysis).run(a.outdir, a.per_file)
+    Gen(a.exe, a.analysis, a.base, a.tag).run(a.outdir, a.per_file)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,9 @@
 """Fase de análise: descobre funções, blocos e tabelas de salto do Pure.exe.
 
-Uso: python analyze.py <Pure.exe> <saida.json>
+Uso: python analyze.py <Pure.exe|dll> <saida.json> [--base 0xENDERECO]
+
+DLLs são analisadas já realocadas para o endereço em que o runtime as
+carrega (--base), para os endereços baterem com o código gerado.
 
 A saída contém apenas endereços (metadados), nunca bytes do jogo.
 """
@@ -14,12 +17,31 @@ import angr
 EXPECTED_SHA256 = "32a186879efa1bbe45704cf274e8fadfeef20f78ccc27b3b36bf587c38a2e45a"
 
 
-def find_seeds(exe):
+def open_pe(path, base=None):
+    """Abre o PE, realocado para `base` se pedido."""
+    import pefile
+    pe = pefile.PE(path)
+    if base is not None and base != pe.OPTIONAL_HEADER.ImageBase:
+        pe.relocate_image(base)
+        pe.OPTIONAL_HEADER.ImageBase = base
+    return pe
+
+
+def export_addrs(pe):
+    base = pe.OPTIONAL_HEADER.ImageBase
+    out = []
+    if hasattr(pe, "DIRECTORY_ENTRY_EXPORT"):
+        for e in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+            if e.address and not e.forwarder:
+                out.append(base + e.address)
+    return out
+
+
+def find_seeds(exe, base=None):
     """Inícios de função que o angr não acha sozinho: métodos virtuais e
     callbacks só aparecem como ponteiros em tabelas (.rdata/.data)."""
     import struct
-    import pefile
-    pe = pefile.PE(exe)
+    pe = open_pe(exe, base)
     base = pe.OPTIONAL_HEADER.ImageBase
     img = pe.get_memory_mapped_image()
     code = []
@@ -46,17 +68,19 @@ def find_seeds(exe):
             o = v - base
             if img[o - 1] == 0xCC and img[o] != 0xCC:
                 seeds.add(v)
+    seeds.update(v for v in export_addrs(pe) if in_code(v))
     return sorted(seeds)
 
 
-def main(exe, out):
+def main(exe, out, base=None):
     sha = hashlib.sha256(open(exe, "rb").read()).hexdigest()
-    if sha != EXPECTED_SHA256:
+    if exe.lower().endswith(".exe") and sha != EXPECTED_SHA256:
         print(f"aviso: SHA-256 inesperado {sha}", file=sys.stderr)
     t = time.time()
-    seeds = find_seeds(exe)
+    seeds = find_seeds(exe, base)
     print(f"{len(seeds)} candidatos a início de função", file=sys.stderr)
-    proj = angr.Project(exe, auto_load_libs=False)
+    opts = {"base_addr": base} if base is not None else {}
+    proj = angr.Project(exe, auto_load_libs=False, main_opts=opts)
     cfg = proj.analyses.CFGFast(
         function_starts=seeds,
         normalize=True,
@@ -85,4 +109,7 @@ def main(exe, out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    b = None
+    if "--base" in sys.argv:
+        b = int(sys.argv[sys.argv.index("--base") + 1], 16)
+    main(sys.argv[1], sys.argv[2], b)

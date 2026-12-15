@@ -559,15 +559,29 @@ static void k_FindNextFileA(CPU *c) { Handle *h = h_get(ARG(0)); RET_STD(2, h &&
 static void k_FindClose(CPU *c) { Handle *h = h_get(ARG(0)); if (h) { if (h->dir) closedir(h->dir); h->type = H_FREE; } RET_STD(1, 1); }
 
 /* bibliotecas dinâmicas */
+uint32_t rt_module_handle(const char *dll);
+const char *rt_module_name(uint32_t base);
 static void k_LoadLibraryA(CPU *c) {
-    if (trace_imports) fprintf(stderr, "[rt] LoadLibraryA(%s)\n", STR(ARG(0)));
-    RET_STD(1, guest_strdup(STR(ARG(0))));
+    const char *n = STR(ARG(0)), *b = strrchr(n, '\\');
+    b = b ? b + 1 : n;
+    if (trace_imports) fprintf(stderr, "[rt] LoadLibraryA(%s)\n", n);
+    uint32_t h = rt_module_handle(b);
+    if (h) { RET_STD(1, h); return; }
+    /* saídas de áudio que não existem aqui: o FMOD tenta a próxima */
+    static const char *absent[] = { "dsound", "dsound3d", "openal32", "wmvcore", "avrt", "wnaspi32", NULL };
+    for (int i = 0; absent[i]; i++)
+        if (!strncasecmp(b, absent[i], strlen(absent[i])) && (b[strlen(absent[i])] == '.' || !b[strlen(absent[i])])) {
+            last_error = 126; RET_STD(1, 0); return;
+        }
+    RET_STD(1, guest_strdup(n));
 }
 static void k_FreeLibrary(CPU *c) { RET_STD(1, 1); }
 static void k_GetProcAddress(CPU *c) {
+    if (!ARG(0)) { last_error = 126; RET_STD(2, 0); return; }
     char name[256];
     if (ARG(1) < 0x10000) snprintf(name, sizeof name, "#%u", ARG(1)); else snprintf(name, sizeof name, "%s", STR(ARG(1)));
-    RET_STD(2, imp_register(ARG(0) ? STR(ARG(0)) : "?", name));
+    const char *mod = rt_module_name(ARG(0));
+    RET_STD(2, imp_register(mod ? mod : ARG(0) ? STR(ARG(0)) : "?", name));
 }
 static void k_FormatMessageA(CPU *c) { RET_STD(7, 0); }
 
@@ -1025,11 +1039,243 @@ static const Impl impls[] = {
     { NULL, NULL }
 };
 
+/* ---------- DLLs do jogo (FMOD, Bink): o que elas pedem ao sistema ---------- */
+uint32_t rt_module_handle(const char *dll);
+const char *rt_module_name(uint32_t base);
+uint32_t rt_find_export(const char *dll, const char *name);
+
+/* funções que só precisam devolver um valor fixo (stdcall com n args) */
+typedef struct { const char *name; int nargs; uint32_t ret; } Stub;
+static const Stub stubs[] = {
+    /* KERNEL32 */
+    {"UnhandledExceptionFilter",1,0}, {"DisableThreadLibraryCalls",1,1}, {"OpenFile",3,0xFFFFFFFFu},
+    {"OpenFileMappingA",3,0}, {"CreateFileMappingA",6,0}, {"MapViewOfFile",5,0}, {"OpenEventA",3,0},
+    {"UnmapViewOfFile",1,1}, {"DeviceIoControl",8,0}, {"HeapCreate",3,1}, {"HeapDestroy",1,1},
+    /* USER32 (janela única, sem GDI) */
+    {"GetWindow",2,0}, {"GetTopWindow",1,0}, {"GetWindowLongA",2,0}, {"ChangeDisplaySettingsA",2,0},
+    {"GetClassLongA",2,0}, {"SetCursor",1,0}, {"ScreenToClient",2,1}, {"IsWindowVisible",1,1},
+    {"IsIconic",1,0}, {"EndPaint",2,1},
+    /* GDI32 */
+    {"GetDIBits",7,0}, {"GetPixel",3,0}, {"SetPixel",4,0}, {"DeleteObject",1,1}, {"SelectObject",2,0},
+    {"CreateCompatibleDC",1,0}, {"CreateCompatibleBitmap",3,0}, {"SetStretchBltMode",2,1}, {"DeleteDC",1,1},
+    {"CreateDIBSection",6,0}, {"StretchBlt",11,0},
+    /* ADVAPI32: registro vazio */
+    {"RegOpenKeyExA",5,2}, {"RegQueryValueExA",6,2}, {"RegEnumKeyA",4,259}, {"RegOpenKeyA",3,2}, {"RegCloseKey",1,0},
+    /* ole32 */
+    {"PropVariantClear",1,0}, {"CoTaskMemFree",1,0}, {"CoUninitialize",0,0}, {"CLSIDFromString",2,0x800401F3u},
+    /* WINMM: por enquanto nenhum dispositivo de áudio (FMOD cai no modo mudo) */
+    {"waveOutGetNumDevs",0,0}, {"waveInGetNumDevs",0,0}, {"waveOutOpen",6,6}, {"waveInOpen",6,6},
+    {"waveOutGetDevCapsA",3,6}, {"waveInGetDevCapsA",3,6}, {"waveOutClose",1,0}, {"waveInClose",1,0},
+    {"waveOutReset",1,0}, {"waveInReset",1,0}, {"waveInStart",1,0}, {"waveOutWrite",3,6},
+    {"waveOutPrepareHeader",3,6}, {"waveOutUnprepareHeader",3,0}, {"waveInPrepareHeader",3,6},
+    {"waveInUnprepareHeader",3,0}, {"waveInAddBuffer",3,6}, {"waveOutGetPosition",3,6}, {"waveOutRestart",1,0},
+    {"waveOutPause",1,0}, {"waveOutSetVolume",2,0}, {"timeBeginPeriod",1,0}, {"timeEndPeriod",1,0},
+    {"timeSetEvent",5,0}, {"timeKillEvent",1,0}, {"mciSendCommandA",4,1},
+    /* WSOCK32: rede desligada */
+    {"listen",2,0xFFFFFFFFu}, {"WSACancelAsyncRequest",1,0xFFFFFFFFu}, {"WSAAsyncGetHostByName",5,0},
+    /* MSACM32: sem codecs ACM */
+    {"acmStreamPrepareHeader",3,1}, {"acmStreamConvert",3,1}, {"acmStreamUnprepareHeader",3,1},
+    {"acmFormatSuggest",5,1}, {"acmStreamOpen",8,1}, {"acmStreamSize",4,1},
+    {NULL,0,0}
+};
+static void stub_fn(CPU *c) { const Stub *s = &stubs[imp_cur_data()]; RET_STD(s->nargs, s->ret); }
+
+static void k_SetLastError(CPU *c) { last_error = ARG(0); RET_STD(1, 0); }
+static void k_MultiByteToWideChar(CPU *c) {
+    uint32_t src = ARG(2), dst = ARG(4); int n = (int)ARG(3), cap = (int)ARG(5);
+    if (n < 0) n = (int)strlen(STR(src)) + 1;
+    if (!cap) { RET_STD(6, n); return; }
+    int k = n < cap ? n : cap;
+    for (int i = 0; i < k; i++) WR16(dst + 2 * i, RD8(src + i));
+    RET_STD(6, k);
+}
+static void k_CreateFileW(CPU *c) {
+    char tmp[1024]; int i = 0;
+    for (; i < 1023 && RD16(ARG(0) + 2 * i); i++) tmp[i] = (char)RD16(ARG(0) + 2 * i);
+    tmp[i] = 0;
+    uint32_t g = guest_strdup(tmp);
+    WR32(c->esp + 4, g);
+    k_CreateFileA(c);
+    rt_free(g);
+}
+static void put_str(uint32_t buf, uint32_t n, const char *s) {
+    if (n) { snprintf(STR(buf), n, "%s", s); }
+}
+static void k_GetSystemDirectoryA(CPU *c) { put_str(ARG(0), ARG(1), "C:\\Windows\\system32"); RET_STD(2, 19); }
+static void k_GetWindowsDirectoryA(CPU *c) { put_str(ARG(0), ARG(1), "C:\\Windows"); RET_STD(2, 10); }
+static void k_GetTempPathA(CPU *c) { put_str(ARG(1), ARG(0), "C:\\Users\\Player\\Temp\\"); RET_STD(2, 21); }
+static void k_HeapAlloc(CPU *c) {
+    uint32_t p = rt_malloc(ARG(2));
+    if (ARG(1) & 8) memset(M + p, 0, ARG(2));
+    RET_STD(3, p);
+}
+static void k_HeapFree(CPU *c) { rt_free(ARG(2)); RET_STD(3, 1); }
+static void k_LocalAlloc(CPU *c) { uint32_t p = rt_malloc(ARG(1)); memset(M + p, 0, ARG(1)); RET_STD(2, p); }
+static void k_GetModuleHandleA(CPU *c) {
+    if (!ARG(0)) { RET_STD(1, g_image_base); return; }
+    uint32_t h = rt_module_handle(STR(ARG(0)));
+    if (!h && !strncasecmp(STR(ARG(0)), "pure", 4)) h = g_image_base;
+    RET_STD(1, h);
+}
+static void k_GetModuleFileNameA(CPU *c) {
+    const char *m = rt_module_name(ARG(0));
+    char p[300];
+    snprintf(p, sizeof p, "C:\\Pure\\%s", m ? m : "Pure.exe");
+    put_str(ARG(1), ARG(2), p);
+    uint32_t n = (uint32_t)strlen(p);
+    RET_STD(3, n < ARG(2) ? n : ARG(2));
+}
+static void k_RaiseException(CPU *c) {
+    fprintf(stderr, "[rt] RaiseException(0x%08x) retorno 0x%08x\n", ARG(0), RD32(c->esp));
+    exit(8);
+}
+static void u_GetActiveWindow(CPU *c) { c->eax = HWND_MAIN; }
+static void u_GetWindowThreadProcessId(CPU *c) { if (ARG(1)) WR32(ARG(1), 1); RET_STD(2, 4); }
+static void u_BeginPaint(CPU *c) { memset(M + ARG(1), 0, 64); RET_STD(2, 0); }
+static void u_GetSystemMetrics(CPU *c) { uint32_t i = ARG(0); RET_STD(1, i == 0 ? 1280 : i == 1 ? 720 : 0); }
+static void u_GetWindowRect(CPU *c) { WR32(ARG(1), 0); WR32(ARG(1) + 4, 0); WR32(ARG(1) + 8, 1280); WR32(ARG(1) + 12, 720); RET_STD(2, 1); }
+static void u_CharLowerBuffA(CPU *c) { for (uint32_t i = 0; i < ARG(1); i++) WR8(ARG(0) + i, (uint8_t)tolower(RD8(ARG(0) + i))); RET_STD(2, ARG(1)); }
+
+/* MSVCR80 */
+static double darg(CPU *c, int off) { double d; memcpy(&d, M + c->esp + 4 + off, 8); return d; }
+#define D1(name, expr) static void c_##name(CPU *c) { double x = darg(c, 0); FPUSH(c, (expr)); RET_C(0); }
+D1(fabs, fabs(x)) D1(acos, acos(x)) D1(cos, cos(x)) D1(sin, sin(x)) D1(sqrt, sqrt(x)) D1(exp, exp(x))
+D1(log, log(x)) D1(log10, log10(x)) D1(atan, atan(x)) D1(tan, tan(x))
+static void c_pow(CPU *c) { FPUSH(c, pow(darg(c, 0), darg(c, 8))); RET_C(0); }
+static void c_atan2(CPU *c) { FPUSH(c, atan2(darg(c, 0), darg(c, 8))); RET_C(0); }
+static void c_frexp(CPU *c) { int e; double r = frexp(darg(c, 0), &e); WR32(ARG(2), (uint32_t)e); FPUSH(c, r); RET_C(0); }
+static void c_ldexp(CPU *c) { FPUSH(c, ldexp(darg(c, 0), (int)ARG(2))); RET_C(0); }
+CI1(_CIlog10, log10(x))
+static void c_abs(CPU *c) { int32_t v = (int32_t)ARG(0); RET_C(v < 0 ? -v : v); }
+static void c_memcmp(CPU *c) { RET_C(memcmp(M + ARG(0), M + ARG(1), ARG(2))); }
+static void c_memchr(CPU *c) { uint8_t *p = memchr(M + ARG(0), (int)ARG(1) & 0xFF, ARG(2)); RET_C(p ? (uint32_t)(p - M) : 0); }
+static void c_strcat(CPU *c) { strcat(STR(ARG(0)), STR(ARG(1))); RET_C(ARG(0)); }
+static void c_strcpy(CPU *c) { strcpy(STR(ARG(0)), STR(ARG(1))); RET_C(ARG(0)); }
+static void c_getenv(CPU *c) { RET_C(0); }
+static void c_calloc(CPU *c) { uint32_t n = ARG(0) * ARG(1), p = rt_malloc(n); memset(M + p, 0, n); RET_C(p); }
+static void c_srand(CPU *c) { srand(ARG(0)); RET_C(0); }
+static void c__mkdir(CPU *c) { char p[4096]; map_path(STR(ARG(0)), p, sizeof p); RET_C(mkdir(p, 0755) ? 0xFFFFFFFFu : 0); }
+static void c__fullpath(CPU *c) {
+    uint32_t b = ARG(0) ? ARG(0) : rt_malloc(260);
+    put_str(b, ARG(0) ? ARG(2) : 260, STR(ARG(1)));
+    RET_C(b);
+}
+static void c_wcstombs(CPU *c) {
+    uint32_t d = ARG(0), s = ARG(1), n = ARG(2), i = 0;
+    for (; RD16(s + 2 * i) && (!d || i < n); i++) if (d) WR8(d + i, (uint8_t)RD16(s + 2 * i));
+    if (d && i < n) WR8(d + i, 0);
+    RET_C(i);
+}
+static void c_wcstoul(CPU *c) {
+    char tmp[64]; int i = 0;
+    for (; i < 63 && RD16(ARG(0) + 2 * i); i++) tmp[i] = (char)RD16(ARG(0) + 2 * i);
+    tmp[i] = 0; char *e; unsigned long v = strtoul(tmp, &e, (int)ARG(2));
+    if (ARG(1)) WR32(ARG(1), ARG(0) + 2 * (uint32_t)(e - tmp));
+    RET_C((uint32_t)v);
+}
+static void c__stat64i32(CPU *c) {
+    char p[4096]; map_path(STR(ARG(0)), p, sizeof p);
+    struct stat st;
+    if (stat(p, &st)) { RET_C(0xFFFFFFFFu); return; }
+    uint32_t b = ARG(1); memset(M + b, 0, 48);
+    WR16(b + 6, S_ISDIR(st.st_mode) ? 0x41FF : 0x81FF); WR16(b + 8, 1);
+    WR32(b + 20, (uint32_t)st.st_size);
+    WR64(b + 24, (uint64_t)st.st_atime); WR64(b + 32, (uint64_t)st.st_mtime); WR64(b + 40, (uint64_t)st.st_ctime);
+    RET_C(0);
+}
+/* sscanf: cada conversão é feita pelo sscanf do host, uma por vez */
+static void c_sscanf(CPU *c) {
+    const char *in = STR(ARG(0)), *f = STR(ARG(1));
+    uint32_t ap = c->esp + 12; int count = 0;
+    while (*f) {
+        if (*f != '%') {
+            if (isspace((unsigned char)*f)) { while (isspace((unsigned char)*in)) in++; f++; continue; }
+            if (*in != *f) break;
+            in++; f++; continue;
+        }
+        if (f[1] == '%') { if (*in != '%') break; in++; f += 2; continue; }
+        char spec[32]; int k = 0; spec[k++] = *f++;
+        int skip = 0; if (*f == '*') { skip = 1; spec[k++] = *f++; }
+        while (*f && strchr("0123456789hlL", *f) && k < 20) spec[k++] = *f++;
+        char conv = *f++; spec[k++] = conv;
+        int is_long = strstr(spec, "l") != NULL;
+        strcpy(spec + k, "%n"); int used = 0;
+        if (conv == 'n') { if (!skip) WR32(RD32(ap), (uint32_t)(in - STR(ARG(0)))); ap += 4; continue; }
+        if (skip) { if (sscanf(in, spec, &used) < 0) break; in += used; continue; }
+        uint32_t dst = RD32(ap); ap += 4;
+        if (conv == 'f' || conv == 'e' || conv == 'g') {
+            double d; char sp2[32]; snprintf(sp2, sizeof sp2, "%%lf%%n");
+            if (sscanf(in, sp2, &d, &used) != 1) break;
+            if (is_long) memcpy(M + dst, &d, 8); else { float fl = (float)d; memcpy(M + dst, &fl, 4); }
+        } else if (conv == 's' || conv == '[' || conv == 'c') {
+            if (sscanf(in, spec, STR(dst), &used) != 1) break;
+        } else {
+            long long v; char sp2[32]; snprintf(sp2, sizeof sp2, "%%ll%c%%n", conv == 'i' ? 'i' : conv);
+            if (sscanf(in, sp2, &v, &used) != 1) break;
+            if (strstr(spec, "hh")) WR8(dst, (uint8_t)v); else if (strchr(spec, 'h')) WR16(dst, (uint16_t)v);
+            else if (strstr(spec, "ll")) WR64(dst, (uint64_t)v); else WR32(dst, (uint32_t)v);
+        }
+        in += used; count++;
+    }
+    RET_C(count);
+}
+/* _findfirst64i32: struct { attrib; pad; time_create, access, write (64 bits); size; name[260] } */
+static int find_next_crt(Handle *h, uint32_t out) {
+    struct dirent *e;
+    while (h->dir && (e = readdir(h->dir))) {
+        if (!glob_match(h->pattern, e->d_name)) continue;
+        char full[8192]; snprintf(full, sizeof full, "%s/%s", h->dirpath, e->d_name);
+        struct stat st; stat(full, &st);
+        memset(M + out, 0, 296);
+        WR32(out, S_ISDIR(st.st_mode) ? 0x10 : 0x20);
+        WR64(out + 24, (uint64_t)st.st_mtime);
+        WR32(out + 32, (uint32_t)st.st_size);
+        snprintf(STR(out + 36), 260, "%s", e->d_name);
+        return 1;
+    }
+    return 0;
+}
+static void c__findfirst64i32(CPU *c) {
+    char p[4096]; map_path(STR(ARG(0)), p, sizeof p);
+    char *slash = strrchr(p, '/');
+    uint32_t h = h_new(H_FIND); Handle *f = h_get(h);
+    if (slash) { *slash = 0; snprintf(f->dirpath, sizeof f->dirpath, "%s", p); snprintf(f->pattern, sizeof f->pattern, "%s", slash + 1); }
+    f->dir = opendir(f->dirpath);
+    if (!f->dir || !find_next_crt(f, ARG(1))) { if (f->dir) closedir(f->dir); f->type = H_FREE; RET_C(0xFFFFFFFFu); return; }
+    RET_C(h);
+}
+static void c__findnext64i32(CPU *c) { Handle *h = h_get(ARG(0)); RET_C(h && find_next_crt(h, ARG(1)) ? 0 : 0xFFFFFFFFu); }
+static void c__findclose(CPU *c) { Handle *h = h_get(ARG(0)); if (h) { if (h->dir) closedir(h->dir); h->type = H_FREE; } RET_C(0); }
+static void c_zero(CPU *c) { RET_C(0); }
+static void c___CxxFrameHandler3(CPU *c) { fprintf(stderr, "[rt] __CxxFrameHandler3 chamado (exceção C++)\n"); exit(8); }
+
+static const Impl impls2[] = {
+#define K(n) { #n, k_##n }
+    K(SetLastError), K(MultiByteToWideChar), K(CreateFileW), K(GetSystemDirectoryA), K(GetWindowsDirectoryA),
+    K(GetTempPathA), K(HeapAlloc), K(HeapFree), K(LocalAlloc), K(GetModuleHandleA), K(GetModuleFileNameA),
+    K(RaiseException),
+#undef K
+#define U(n) { #n, u_##n }
+    U(GetActiveWindow), U(GetWindowThreadProcessId), U(BeginPaint), U(GetSystemMetrics), U(GetWindowRect),
+    U(CharLowerBuffA),
+#undef U
+#define C(n) { #n, c_##n }
+    C(fabs), C(acos), C(cos), C(sin), C(sqrt), C(exp), C(log), C(log10), C(atan), C(tan), C(pow), C(atan2),
+    C(frexp), C(ldexp), C(_CIlog10), C(abs), C(memcmp), C(memchr), C(strcat), C(strcpy), C(getenv), C(calloc),
+    C(srand), C(_mkdir), C(_fullpath), C(wcstombs), C(wcstoul), C(_stat64i32), C(sscanf), C(_findfirst64i32),
+    C(_findnext64i32), C(_findclose), C(__CxxFrameHandler3),
+#undef C
+    { "_malloc_crt", c_malloc }, { "??3@YAXPAX@Z", c_free }, { "__clean_type_info_names_internal", c_zero },
+    { "__CppXcptFilter", c_zero },
+    { NULL, NULL }
+};
+
 /* imports que são variáveis, não funções */
 static uint32_t data_import(const char *name) {
     if (!strcmp(name, "__argv")) return g_argv;
     if (!strcmp(name, "__argc")) return g_argc_var;
     if (!strcmp(name, "_acmdln")) return g_acmdln;
+    if (!strcmp(name, "_encoded_null")) { static uint32_t z; if (!z) { z = rt_malloc(4); WR32(z, 0); } return z; }
     if (!strcmp(name, "_adjust_fdiv")) { uint32_t p = rt_malloc(4); WR32(p, 0); return p; }
     return 0;
 }
@@ -1060,6 +1306,8 @@ static const char *ws2_ordinal(const char *dll, const char *name) {
 }
 
 uint32_t imp_register(const char *dll, const char *name) {
+    uint32_t ex = rt_find_export(dll, name);  /* DLL do jogo recompilada */
+    if (ex) return ex;
     name = ws2_ordinal(dll, name);
     uint32_t d = data_import(name);
     if (d) return d;
@@ -1069,6 +1317,8 @@ uint32_t imp_register(const char *dll, const char *name) {
     Import *im = &imps[nimps];
     im->dll = strdup(dll); im->name = strdup(name);
     for (const Impl *p = impls; p->name; p++) if (!strcmp(p->name, name)) { im->fn = p->fn; break; }
+    if (!im->fn) for (const Impl *p = impls2; p->name; p++) if (!strcmp(p->name, name)) { im->fn = p->fn; break; }
+    if (!im->fn) for (const Stub *p = stubs; p->name; p++) if (!strcmp(p->name, name)) { im->fn = stub_fn; im->data = (uint32_t)(p - stubs); break; }
     if (!im->fn) im->fn = d3d_lookup(name);
     return THUNK_BASE + 4 * nimps++;
 }

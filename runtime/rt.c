@@ -3,14 +3,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <pthread.h>
 #include "rt.h"
 
 uint8_t *M;
 
-extern const FuncEntry g_funcs[];
-extern const unsigned g_nfuncs;
+/* Tabelas de funções recompiladas, uma por módulo (o exe e as DLLs do
+   próprio jogo). Módulos não gerados ficam com símbolo fraco nulo. */
+extern const FuncTable g_table_pure;
+extern const FuncTable g_table_fmodex __attribute__((weak));
+extern const FuncTable g_table_fmod_event __attribute__((weak));
+extern const FuncTable g_table_binkw32 __attribute__((weak));
+static FuncEntry *g_funcs;
+static unsigned g_nfuncs;
+
+static int fe_cmp(const void *a, const void *b) {
+    uint32_t x = ((const FuncEntry *)a)->addr, y = ((const FuncEntry *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+static void merge_tables(void) {
+    const FuncTable *t[] = { &g_table_pure, &g_table_fmodex, &g_table_fmod_event, &g_table_binkw32 };
+    unsigned n = 0;
+    for (size_t i = 0; i < 4; i++) if (t[i]) n += t[i]->n;
+    g_funcs = malloc(n * sizeof *g_funcs);
+    for (size_t i = 0; i < 4; i++) if (t[i]) { memcpy(g_funcs + g_nfuncs, t[i]->funcs, t[i]->n * sizeof *g_funcs); g_nfuncs += t[i]->n; }
+    qsort(g_funcs, g_nfuncs, sizeof *g_funcs, fe_cmp);
+}
 
 /* ---------- memória ---------- */
 
@@ -146,7 +166,48 @@ static uint16_t rd16f(const uint8_t *b, uint32_t o) { uint16_t v; memcpy(&v, b +
 
 uint32_t g_image_base, g_entry;
 
-static void load_pe(const char *path) {
+/* DLLs do jogo recompiladas junto com o exe. Ficam em endereços fixos
+   (os mesmos passados ao recomp/gen.py com --base). */
+typedef struct { const char *name; uint32_t base; const FuncTable *table; uint32_t entry, size; int loaded; } Module;
+static Module mods[] = {
+    { "fmodex.dll",     0x03000000u, &g_table_fmodex,     0, 0, 0 },
+    { "fmod_event.dll", 0x03200000u, &g_table_fmod_event, 0, 0, 0 },
+    { "binkw32.dll",    0x03300000u, &g_table_binkw32,    0, 0, 0 },
+};
+#define NMODS (sizeof mods / sizeof mods[0])
+
+static Module *mod_by_name(const char *dll) {
+    const char *b = strrchr(dll, '\\'); if (b) dll = b + 1;
+    for (size_t i = 0; i < NMODS; i++) {
+        size_t n = strlen(mods[i].name) - 4; /* sem ".dll" */
+        if (mods[i].loaded && !strncasecmp(dll, mods[i].name, n) && (!dll[n] || !strcasecmp(dll + n, ".dll")))
+            return &mods[i];
+    }
+    return NULL;
+}
+uint32_t rt_module_handle(const char *dll) { Module *m = mod_by_name(dll); return m ? m->base : 0; }
+const char *rt_module_name(uint32_t base) {
+    for (size_t i = 0; i < NMODS; i++) if (mods[i].loaded && mods[i].base == base) return mods[i].name;
+    return NULL;
+}
+uint32_t rt_find_export(const char *dll, const char *name) {
+    Module *m = mod_by_name(dll);
+    if (!m) return 0;
+    uint32_t b = m->base, pe = b + RD32(b + 0x3C);
+    uint32_t ed = RD32(pe + 24 + 96);
+    if (!ed) return 0;
+    ed += b;
+    uint32_t nfun = RD32(ed + 20), nnames = RD32(ed + 24);
+    uint32_t funs = b + RD32(ed + 28), names = b + RD32(ed + 32), ords = b + RD32(ed + 36);
+    uint32_t idx = 0xFFFFFFFFu;
+    if (name[0] == '#') idx = (uint32_t)atoi(name + 1) - RD32(ed + 16);
+    else for (uint32_t i = 0; i < nnames; i++)
+        if (!strcmp(STR(b + RD32(names + 4 * i)), name)) { idx = RD16(ords + 2 * i); break; }
+    if (idx >= nfun) return 0;
+    return b + RD32(funs + 4 * idx);
+}
+
+static void load_pe(const char *path, uint32_t base) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); exit(2); }
     fseek(f, 0, SEEK_END);
@@ -159,7 +220,9 @@ static void load_pe(const char *path) {
     uint16_t nsec = rd16f(b, pe + 6);
     uint16_t optsz = rd16f(b, pe + 20);
     uint32_t opt = pe + 24;
-    g_image_base = rd32f(b, opt + 28);
+    uint32_t pref = rd32f(b, opt + 28);
+    if (!base) base = pref;
+    g_image_base = base;
     g_entry = g_image_base + rd32f(b, opt + 16);
     uint32_t hdrsize = rd32f(b, opt + 60);
     memcpy(M + g_image_base, b, hdrsize);
@@ -171,6 +234,20 @@ static void load_pe(const char *path) {
         if (!vsize) cp = rawsz;
         memcpy(M + g_image_base + va, b + rawptr, cp);
     }
+    /* realocações (DLLs fora do endereço preferido) */
+    uint32_t delta = base - pref, rel = rd32f(b, opt + 96 + 5 * 8), relsz = rd32f(b, opt + 96 + 5 * 8 + 4);
+    if (delta && rel) {
+        for (uint32_t p = base + rel; p < base + rel + relsz;) {
+            uint32_t page = RD32(p), bs = RD32(p + 4);
+            if (bs < 8) break;
+            for (uint32_t k = 8; k < bs; k += 2) {
+                uint16_t e = RD16(p + k);
+                if ((e >> 12) == 3) { uint32_t a = base + page + (e & 0xFFF); WR32(a, RD32(a) + delta); }
+            }
+            p += bs;
+        }
+    }
+    WR32(base + rd32f(b, 0x3C) + 24 + 28, base);
     /* imports: cada entrada da IAT aponta para um thunk mágico */
     uint32_t imp_rva = rd32f(b, opt + 96 + 8);
     for (uint32_t d = g_image_base + imp_rva; RD32(d + 12); d += 20) {
@@ -227,11 +304,30 @@ int main(int argc, char **argv) {
     g_trace_calls = getenv("ATV_TRACE_CALLS") != NULL;
     char exe[4096];
     snprintf(exe, sizeof exe, "%s/Pure.exe", argv[1]);
+    merge_tables();
     imp_init();
-    load_pe(exe);
+    /* DLLs do jogo: carregadas na ordem de dependência */
+    for (size_t i = 0; i < NMODS; i++) {
+        if (!mods[i].table) continue;
+        char p[4096];
+        snprintf(p, sizeof p, "%s/%s", argv[1], mods[i].name);
+        load_pe(p, mods[i].base);
+        mods[i].entry = g_entry;
+        mods[i].loaded = 1;
+        fprintf(stderr, "[rt] %s carregada em 0x%08x\n", mods[i].name, mods[i].base);
+    }
+    load_pe(exe, 0);
+    uint32_t exe_entry = g_entry;
     memset(M + PEB_ADDR, 0, 0x1000);
     CPU *c = calloc(1, sizeof(CPU));
     rt_cpu_init(c, 4u << 20);
+    for (size_t i = 0; i < NMODS; i++) {
+        if (!mods[i].loaded) continue;
+        uint32_t args[3] = { mods[i].base, 1 /* DLL_PROCESS_ATTACH */, 0 };
+        uint32_t r = rt_guest_call(c, mods[i].entry, 3, args);
+        fprintf(stderr, "[rt] DllMain(%s) = %u\n", mods[i].name, r);
+    }
+    g_entry = exe_entry;
     fprintf(stderr, "[rt] Pure.exe carregado em 0x%08x, entrada 0x%08x, %u funções\n",
             g_image_base, g_entry, g_nfuncs);
     PUSH(c, EXIT_ADDR);

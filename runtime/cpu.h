@@ -18,6 +18,7 @@ typedef struct CPU {
 
 typedef void (*GuestFn)(CPU *c);
 typedef struct { uint32_t addr; GuestFn fn; } FuncEntry;
+typedef struct { const FuncEntry *funcs; unsigned n; } FuncTable;
 
 extern uint8_t *M; /* base da memória do convidado (4 GB reservados) */
 
