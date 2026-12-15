@@ -47,15 +47,62 @@ class Unsupported(Exception):
     pass
 
 
+TERMINATORS = ("ret", "jmp", "hlt", "int3", "iretd", "ljmp", "ud2")
+
+
+def is_cond_branch(m):
+    return (m.startswith("j") and m != "jmp") or m in ("loop", "loope", "loopne")
+
+
 class FuncGen:
-    def __init__(self, g, faddr, blocks, extra=()):
+    """Gera C para uma função, descobrindo os blocos por descida recursiva a
+    partir da entrada (não depende dos tamanhos de bloco do angr)."""
+
+    def __init__(self, g, faddr):
         self.g = g
         self.faddr = faddr
-        self.extra = sorted(extra)
-        self.blocks = blocks
-        self.starts = {a for a, _ in blocks}
         self.out = []
         self.ins = None
+        self.insns = {}
+        self.starts = set()
+        self.external = set()  # destinos fora desta função
+        self.discover()
+
+    def discover(self):
+        g = self.g
+        work = [self.faddr]
+        self.starts.add(self.faddr)
+        while work:
+            a = work.pop()
+            while a not in self.insns:
+                ins = g.decode(a)
+                if ins is None:
+                    break
+                self.insns[a] = ins
+                m = ins.mnemonic
+                nxt = a + ins.size
+                if len(self.insns) > 60000:
+                    return
+                if is_cond_branch(m) or m == "jmp" or m == "call":
+                    op = ins.operands[0] if ins.operands else None
+                    if op is not None and op.type == X86_OP_IMM:
+                        t = op.imm & 0xFFFFFFFF
+                        if m == "call" or (t in g.fset and t != self.faddr):
+                            self.external.add(t)
+                        else:
+                            if t not in self.starts:
+                                self.starts.add(t)
+                                work.append(t)
+                    elif m == "jmp":
+                        for t in g.jt.get(a, []):
+                            if t not in g.fset and t not in self.starts:
+                                self.starts.add(t)
+                                work.append(t)
+                if m == "jmp" or m.endswith("ret") or m in TERMINATORS:
+                    break
+                if is_cond_branch(m):
+                    self.starts.add(nxt)
+                a = nxt
 
     # ---------- operandos ----------
     def addr(self, op):
@@ -91,6 +138,8 @@ class FuncGen:
                 return f"((c->{REG8H[n]}>>8)&0xFFu)"
             raise Unsupported("reg " + n)
         if op.type == X86_OP_MEM:
+            if size not in (1, 2, 4, 8):
+                raise Unsupported(f"mem{size}")
             return f"RD{8 * size}({self.addr(op)})"
         raise Unsupported("op")
 
@@ -111,6 +160,8 @@ class FuncGen:
                 return f"c->{r}=(c->{r}&0xFFFF00FFu)|(((uint32_t)({val})&0xFFu)<<8);"
             raise Unsupported("reg " + n)
         if op.type == X86_OP_MEM:
+            if size not in (1, 2, 4, 8):
+                raise Unsupported(f"mem{size}")
             return f"WR{8 * size}({self.addr(op)},{val});"
         raise Unsupported("wr")
 
@@ -133,62 +184,40 @@ class FuncGen:
         return self.g.tail(target)
 
     def gen(self):
-        if self.extra:
-            # corpo único com várias entradas, escolhidas por um switch
-            self.out.append(f"static void B_{self.faddr:x}(CPU *c, uint32_t entry) {{")
-            cases = " ".join(f"case 0x{t:x}u: goto L_{t:x};" for t in self.extra)
-            self.e(f"switch (entry) {{ {cases} default: break; }}")
-        else:
-            self.out.append(f"void F_{self.faddr:x}(CPU *c) {{")
-        if self.faddr != self.blocks[0][0]:
+        self.out.append(f"void F_{self.faddr:x}(CPU *c) {{")
+        order = sorted(self.starts)
+        if not order or order[0] != self.faddr:
             self.e(f"goto L_{self.faddr:x};")
-        for i, (baddr, bsize) in enumerate(self.blocks):
-            self.out.append(f" L_{baddr:x}:;")
-            insns = self.decode_block(baddr, bsize)
+        for i, lead in enumerate(order):
+            self.out.append(f" L_{lead:x}:;")
+            a = lead
             ended = False
-            for ins in insns:
+            while True:
+                ins = self.insns.get(a)
+                if ins is None:
+                    self.e(f'UNIMPL(c,0x{a:x}u,"código não decodificado");')
+                    ended = True
+                    break
                 self.ins = ins
-                ended = False
                 try:
                     ended = self.insn(ins)
                 except Unsupported as ex:
                     self.g.unsup[ins.mnemonic] += 1
                     self.e(f'UNIMPL(c,0x{ins.address:x}u,"{ins.mnemonic} {ins.op_str} ({ex})");')
                     ended = True
+                a += ins.size
+                m = ins.mnemonic
+                if ended or m == "jmp" or m.endswith("ret") or m in TERMINATORS:
+                    ended = True
+                    break
+                if a in self.starts:
+                    break
             if not ended:
-                nxt = baddr + bsize
-                if insns:
-                    last = insns[-1]
-                    nxt = last.address + last.size
-                follow = self.blocks[i + 1][0] if i + 1 < len(self.blocks) else None
-                if follow != nxt:
-                    self.e(self.goto_or_tail(nxt))
+                follow = order[i + 1] if i + 1 < len(order) else None
+                if follow != a:
+                    self.e(self.goto_or_tail(a))
         self.out.append("}")
-        if self.extra:
-            for t in [self.faddr] + self.extra:
-                self.out.append(f"void F_{t:x}(CPU *c) {{ B_{self.faddr:x}(c, 0x{t:x}u); }}")
         return "\n".join(self.out)
-
-    def decode_block(self, baddr, bsize):
-        """Decodifica o bloco sem confiar cegamente no tamanho do angr: se ele
-        cortou uma instrução ao meio, segue até um limite válido."""
-        out = []
-        a = baddr
-        end = baddr + bsize
-        while True:
-            ins = next(self.g.md.disasm(self.g.code(a, 16), a, 1), None)
-            if ins is None:
-                break
-            out.append(ins)
-            a += ins.size
-            m = ins.mnemonic
-            if m in ("ret", "jmp", "hlt", "int3", "repz ret", "rep ret", "iretd", "ljmp") or m.startswith("j"):
-                break
-            if a >= end and (a in self.starts or a == end):
-                break
-            if len(out) > 4000:
-                break
-        return out
 
     # ---------- instruções ----------
     def insn(self, ins):
@@ -595,92 +624,97 @@ class Gen:
         self.md = Cs(CS_ARCH_X86, CS_MODE_32)
         self.md.detail = True
         a = json.load(open(analysis))
-        self.funcs = sorted(a["functions"], key=lambda f: f["addr"])
-        self.fset = {f["addr"] for f in self.funcs}
         self.jt = {int(k, 16): v for k, v in a["jump_tables"].items()}
         self.x87 = X87()
         self.unsup = collections.Counter()
-        self.find_extra_entries()
+        self.code_ranges = [(self.base + s.VirtualAddress, self.base + s.VirtualAddress + s.Misc_VirtualSize)
+                            for s in self.pe.sections if s.Characteristics & 0x20000000]
+        entry = self.base + self.pe.OPTIONAL_HEADER.AddressOfEntryPoint
+        angr_funcs = {f["addr"] for f in a["functions"]}
+        ptr_seeds = set(self.pointer_seeds())
+        self.roots = angr_funcs | ptr_seeds | {entry}
+        # "fortes": inícios de função confiáveis. Saltos para eles viram
+        # chamadas de cauda; saltos para outros endereços são seguidos.
+        self.fset = ptr_seeds | {entry}
+        self.fset |= self.collect_call_targets(self.roots)
+        self.roots |= self.fset
 
-    def find_extra_entries(self):
-        """Destinos de jmp/call que caem no meio de outra função (comum no
-        código mutado da seção .yourmom) viram pontos de entrada extras."""
-        md = Cs(CS_ARCH_X86, CS_MODE_32)
-        starts = {}
-        for f in self.funcs:
-            for a, sz in f["blocks"]:
-                starts.setdefault(a, f["addr"])
-        ranges = sorted((a, a + sz, f["addr"]) for f in self.funcs for a, sz in f["blocks"])
-        import bisect
-        los = [r[0] for r in ranges]
-        targets = set()
-        for f in self.funcs:
-            for a, sz in f["blocks"]:
-                for _, _, m, op in md.disasm_lite(self.code(a, sz), a):
-                    if (m == "call" or m.startswith("j")) and op.startswith("0x"):
-                        targets.add(int(op, 16))
-        self.extra = collections.defaultdict(set)
-        for t in targets:
-            if t in self.fset:
-                continue
-            k = bisect.bisect_right(los, t) - 1
-            if k >= 0 and ranges[k][0] <= t < ranges[k][1]:
-                fa = ranges[k][2]
-                # só conta se o salto vem de fora da função
-                self.extra[fa].add(t)
-        # um alvo dentro da própria função já é rótulo; filtra depois em split
-        self.all_entries = set(self.fset)
-        for fa, ts in self.extra.items():
-            self.all_entries |= ts
+    def in_code(self, v):
+        return any(lo <= v < hi for lo, hi in self.code_ranges)
 
-    def split_blocks(self, blocks, cuts):
+    def pointer_seeds(self):
+        import struct
         out = []
-        for a, sz in blocks:
-            inner = sorted(t for t in cuts if a < t < a + sz)
-            if not inner:
-                out.append((a, sz))
-                continue
-            # corta respeitando os limites de instrução
-            pts = [a]
-            ins_starts = {i[0] for i in Cs(CS_ARCH_X86, CS_MODE_32).disasm_lite(self.code(a, sz), a)}
-            for t in inner:
-                if t in ins_starts:
-                    pts.append(t)
-            pts.append(a + sz)
-            for x, y in zip(pts, pts[1:]):
-                out.append((x, y - x))
+        for s in self.pe.sections:
+            name = s.Name.rstrip(b"\0")
+            d = s.get_data()
+            if name in (b".rdata", b".data"):
+                for i in range(0, len(d) - 3, 4):
+                    v = struct.unpack_from("<I", d, i)[0]
+                    if self.in_code(v):
+                        prev = self.img[v - self.base - 1]
+                        if v % 16 == 0 or prev in (0xCC, 0xC3, 0xC2, 0x90):
+                            out.append(v)
+            elif s.Characteristics & 0x20000000:
+                # constantes no código (push imm32 / mov reg, imm32) que
+                # apontam para início de função: callbacks e threads
+                for i in range(len(d) - 4):
+                    op = d[i]
+                    if op == 0x68 or 0xB8 <= op <= 0xBF:
+                        v = struct.unpack_from("<I", d, i + 1)[0]
+                        if v % 16 == 0 and self.in_code(v) and self.img[v - self.base - 1] in (0xCC, 0xC3, 0xC2, 0x90):
+                            out.append(v)
         return out
+
+    def collect_call_targets(self, roots):
+        md = Cs(CS_ARCH_X86, CS_MODE_32)
+        targets = set()
+        seen = set()
+        for r in roots:
+            work = [r]
+            while work:
+                a = work.pop()
+                while a not in seen and self.in_code(a):
+                    seen.add(a)
+                    ins = next(md.disasm_lite(self.code(a, 16), a, 1), None)
+                    if ins is None:
+                        break
+                    _, sz, m, op = ins
+                    nxt = a + sz
+                    if op.startswith("0x") and (m == "call" or m.startswith("j") or m.startswith("loop")):
+                        t = int(op, 16)
+                        if m == "call":
+                            if self.in_code(t):
+                                targets.add(t)
+                        else:
+                            work.append(t)
+                    if m == "jmp" or m.endswith("ret") or m in TERMINATORS:
+                        break
+                    a = nxt
+        return targets
+
+    def decode(self, a):
+        if not self.in_code(a):
+            return None
+        return next(self.md.disasm(self.code(a, 16), a, 1), None)
 
     def code(self, addr, size):
         off = addr - self.base
         return self.img[off:off + size]
 
     def call(self, t):
-        if t in self.all_entries:
+        if t in self.roots:
             return f"F_{t:x}(c);"
         return f"CALL_ADDR(c,0x{t:x}u);"
 
     def tail(self, t):
-        if t in self.all_entries:
+        if t in self.roots:
             return f"{{ F_{t:x}(c); return; }}"
         return f"{{ CALL_ADDR(c,0x{t:x}u); return; }}"
 
     def run(self, outdir, per_file):
         os.makedirs(outdir, exist_ok=True)
-        work = []  # (função, blocos, entradas extras)
-        entries = []
-        for f in self.funcs:
-            blocks = [tuple(b) for b in f["blocks"]]
-            ex = self.extra.get(f["addr"], set())
-            if ex:
-                blocks = self.split_blocks(blocks, ex)
-            starts = {b[0] for b in blocks}
-            ex = sorted(t for t in ex if t in starts and t != f["addr"])
-            work.append((f["addr"], blocks, ex))
-            entries.append(f["addr"])
-            entries.extend(ex)
-        entries = sorted(set(entries))
-        self.all_entries = set(entries)
+        entries = sorted(self.roots)
         decls = [f"void F_{e:x}(CPU *c);" for e in entries]
         with open(os.path.join(outdir, "funcs.h"), "w") as h:
             h.write("#pragma once\n#include \"cpu.h\"\n" + "\n".join(decls) + "\n")
@@ -690,15 +724,18 @@ class Gen:
                 t.write(f"  {{0x{e:x}u, F_{e:x}}},\n")
             t.write(f"}};\nconst unsigned g_nfuncs = {len(entries)};\n")
         n = 0
-        for k in range(0, len(work), per_file):
-            chunk = work[k:k + per_file]
+        total = 0
+        for k in range(0, len(entries), per_file):
+            chunk = entries[k:k + per_file]
             with open(os.path.join(outdir, f"part_{n:04d}.c"), "w") as fo:
                 fo.write("#include \"funcs.h\"\n#include \"x86ops.h\"\n\n")
-                for fa, blocks, ex in chunk:
-                    fo.write(FuncGen(self, fa, blocks, ex).gen())
+                for fa in chunk:
+                    fg = FuncGen(self, fa)
+                    total += len(fg.insns)
+                    fo.write(fg.gen())
                     fo.write("\n\n")
             n += 1
-        print(f"{len(self.funcs)} funções, {len(entries)} pontos de entrada, em {n} arquivos")
+        print(f"{len(entries)} funções ({len(self.fset)} confiáveis), {total} instruções, em {n} arquivos")
         print("instruções não suportadas:", self.unsup.most_common(40))
 
 

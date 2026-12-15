@@ -4,15 +4,18 @@ Recompilação estática do jogo **PURE** (2008, PC) para rodar de forma nativa 
 ARM64 (Android). O projeto **não contém nem distribui nenhum arquivo do jogo**:
 o código é gerado na máquina de quem já tem a própria cópia do `Pure.exe`.
 
-> Estado atual: **Fase 1 (protótipo no PC)**. O código recompilado já inicia o
-> runtime do C (MSVCR80), roda os construtores globais e cria as primeiras
-> threads do jogo. Ainda não há gráficos, áudio nem controles.
+> Estado atual: **Fase 1 (protótipo no PC)**. O código recompilado inicia o
+> runtime do C (MSVCR80), roda os construtores globais, cria as threads do
+> jogo, procura o save em `userdata/` e chega à criação da janela
+> (`LoadIconA`). Ainda não há gráficos, áudio nem controles.
 
 ## Como funciona
 
-1. `recomp/analyze.py` analisa o `Pure.exe` (angr) e descobre funções, blocos e
-   tabelas de salto. A saída tem só endereços.
-2. `recomp/gen.py` traduz cada função x86-32 para C. Cada instrução vira uma
+1. `recomp/analyze.py` analisa o `Pure.exe` (angr) e descobre inícios de
+   função e tabelas de salto. A saída tem só endereços.
+2. `recomp/gen.py` refaz a descoberta de blocos por descida recursiva (o angr
+   erra em código mutado), acha ponteiros para funções em tabelas e no código,
+   e traduz cada função x86-32 para C. Cada instrução vira uma
    operação sobre o estado da CPU (`runtime/cpu.h`). A FPU x87 é traduzida
    pela codificação do opcode (`runtime/x86ops.h`).
 3. `runtime/` é o "sistema operacional" do jogo: carrega o exe na memória,
