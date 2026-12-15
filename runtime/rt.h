@@ -26,7 +26,14 @@ void rt_callback_return(CPU *c, uint32_t t);
 void rt_cpu_init(CPU *c, uint32_t stack_size);
 void rt_set_game_dir(const char *dir);
 
+typedef void (*ImpFn)(CPU *c);
 void imp_init(void);
+/* registra uma função do host com um dado extra (ex.: nº de argumentos) */
+uint32_t imp_register_host(const char *dll, const char *name, ImpFn fn, uint32_t data);
+uint32_t imp_cur_data(void);
+extern int g_trace;
+/* Direct3D 9 / D3DX */
+ImpFn d3d_lookup(const char *name);
 uint32_t imp_register(const char *dll, const char *name);
 void imp_dispatch(CPU *c, uint32_t idx);
 

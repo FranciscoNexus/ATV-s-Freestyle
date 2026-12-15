@@ -116,6 +116,12 @@ void rt_call(CPU *c, uint32_t t) {
 void rt_unimpl(CPU *c, uint32_t addr, const char *what) {
     fprintf(stderr, "[rt] instrução não suportada em 0x%08x: %s (eax=%08x esp=%08x)\n",
             addr, what, c->eax, c->esp);
+    fprintf(stderr, "[rt] pilha:");
+    for (int i = 0; i < 64; i++) {
+        uint32_t v = RD32(c->esp + 4 * i);
+        if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
+    }
+    fprintf(stderr, "\n");
     exit(5);
 }
 

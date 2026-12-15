@@ -6,8 +6,9 @@ o código é gerado na máquina de quem já tem a própria cópia do `Pure.exe`.
 
 > Estado atual: **Fase 1 (protótipo no PC)**. O código recompilado inicia o
 > runtime do C (MSVCR80), roda os construtores globais, cria as threads do
-> jogo, procura o save em `userdata/`, cria a janela e para em `Direct3DCreate9`, onde começa a camada gráfica.
-> Ainda não há gráficos, áudio nem controles.
+> jogo, procura o save em `userdata/`, cria a janela, cria o dispositivo gráfico num Direct3D 9 "nulo"
+> (`runtime/d3d9_null.c`, aceita tudo sem desenhar), lê os primeiros arquivos de
+> `Data/` e para em `DirectInput8Create`. Ainda não há imagem, áudio nem controles.
 
 ## Como funciona
 

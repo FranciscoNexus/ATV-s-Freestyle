@@ -17,12 +17,14 @@
 #include "rt.h"
 #include "x86ops.h"
 
-typedef void (*ImpFn)(CPU *c);
 typedef struct { const char *dll, *name; ImpFn fn; uint32_t data; } Import;
 
 static Import imps[MAX_IMPORTS];
 static uint32_t nimps;
 static int trace_imports;
+int g_trace;
+static __thread uint32_t cur_data;
+uint32_t imp_cur_data(void) { return cur_data; }
 
 /* ---------- utilidades ---------- */
 
@@ -46,7 +48,8 @@ void rt_set_game_dir(const char *dir) {
     const char *u = getenv("ATV_USER_DIR");
     snprintf(user_dir, sizeof user_dir, "%s", u ? u : "./userdata");
     mkdir(user_dir, 0755);
-    trace_imports = getenv("ATV_TRACE") != NULL;
+    trace_imports = getenv("ATV_TRACE") ? atoi(getenv("ATV_TRACE")) : 0;
+    g_trace = trace_imports;
 }
 
 /* Resolve um componente sem diferenciar maiúsculas (NTFS não diferencia). */
@@ -1037,7 +1040,21 @@ void imp_init(void) {
     g_errno_var = rt_malloc(4); g_fmode = rt_malloc(4); g_commode = rt_malloc(4);
 }
 
+/* WS2_32 importado por ordinal */
+static const char *ws2_ordinal(const char *dll, const char *name) {
+    static const struct { int o; const char *n; } t[] = {
+        {1,"accept"},{2,"bind"},{3,"closesocket"},{4,"connect"},{6,"getsockname"},{8,"htonl"},{9,"htons"},
+        {10,"inet_addr"},{11,"inet_ntoa"},{12,"ioctlsocket"},{14,"ntohl"},{15,"ntohs"},{16,"recv"},
+        {17,"recvfrom"},{18,"select"},{19,"send"},{20,"sendto"},{21,"setsockopt"},{23,"socket"},
+        {52,"gethostbyname"},{111,"WSAGetLastError"},{115,"WSAStartup"},{116,"WSACleanup"},{151,"__WSAFDIsSet"} };
+    if (name[0] != '#' || strncasecmp(dll, "ws2_32", 6)) return name;
+    int o = atoi(name + 1);
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].o == o) return t[i].n;
+    return name;
+}
+
 uint32_t imp_register(const char *dll, const char *name) {
+    name = ws2_ordinal(dll, name);
     uint32_t d = data_import(name);
     if (d) return d;
     for (uint32_t i = 0; i < nimps; i++)
@@ -1046,12 +1063,21 @@ uint32_t imp_register(const char *dll, const char *name) {
     Import *im = &imps[nimps];
     im->dll = strdup(dll); im->name = strdup(name);
     for (const Impl *p = impls; p->name; p++) if (!strcmp(p->name, name)) { im->fn = p->fn; break; }
+    if (!im->fn) im->fn = d3d_lookup(name);
+    return THUNK_BASE + 4 * nimps++;
+}
+
+uint32_t imp_register_host(const char *dll, const char *name, ImpFn fn, uint32_t data) {
+    if (nimps >= MAX_IMPORTS) { fprintf(stderr, "[rt] imports demais\n"); exit(6); }
+    Import *im = &imps[nimps];
+    im->dll = strdup(dll); im->name = strdup(name); im->fn = fn; im->data = data;
     return THUNK_BASE + 4 * nimps++;
 }
 
 void imp_dispatch(CPU *c, uint32_t idx) {
     Import *im = &imps[idx];
-    if (trace_imports) fprintf(stderr, "[imp] %s!%s\n", im->dll, im->name);
+    if (trace_imports > 0 && !(trace_imports == 1 && strchr(im->dll, ':'))) fprintf(stderr, "[imp] %s!%s\n", im->dll, im->name);
+    cur_data = im->data;
     if (!im->fn) {
         fprintf(stderr, "[rt] import não implementado: %s!%s (retorno 0x%08x)\n", im->dll, im->name, RD32(c->esp));
         exit(10);

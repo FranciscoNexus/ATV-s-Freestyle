@@ -27,6 +27,7 @@ REG16 = {"ax": "eax", "cx": "ecx", "dx": "edx", "bx": "ebx", "sp": "esp",
          "bp": "ebp", "si": "esi", "di": "edi"}
 REG8L = {"al": "eax", "cl": "ecx", "dl": "edx", "bl": "ebx"}
 REG8H = {"ah": "eax", "ch": "ecx", "dh": "edx", "bh": "ebx"}
+SEGREGS = {"cs": 0x1B, "ss": 0x23, "ds": 0x23, "es": 0x23, "fs": 0x3B, "gs": 0}
 MASK = {1: "0xFFu", 2: "0xFFFFu", 4: "0xFFFFFFFFu"}
 CTYPE = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}
 STYPE = {1: "int8_t", 2: "int16_t", 4: "int32_t"}
@@ -94,7 +95,10 @@ class FuncGen:
                                 self.starts.add(t)
                                 work.append(t)
                     elif m == "jmp":
-                        for t in g.jt.get(a, []):
+                        tbl = g.jt.get(a) or g.guess_table(ins, self.faddr)
+                        if tbl and a not in g.jt:
+                            g.jt[a] = tbl
+                        for t in tbl or []:
                             if t not in g.fset and t not in self.starts:
                                 self.starts.add(t)
                                 work.append(t)
@@ -136,6 +140,8 @@ class FuncGen:
                 return f"(c->{REG8L[n]}&0xFFu)"
             if n in REG8H:
                 return f"((c->{REG8H[n]}>>8)&0xFFu)"
+            if n in SEGREGS:
+                return f"0x{SEGREGS[n]:x}u"
             raise Unsupported("reg " + n)
         if op.type == X86_OP_MEM:
             if size not in (1, 2, 4, 8):
@@ -693,6 +699,26 @@ class Gen:
                     a = nxt
         return targets
 
+    def guess_table(self, ins, faddr):
+        """jmp dword ptr [reg*4 + TABELA]: lê as entradas enquanto apontarem
+        para código perto da função (tabelas que o angr não resolveu)."""
+        if not ins.operands or ins.operands[0].type != X86_OP_MEM:
+            return None
+        mem = ins.operands[0].mem
+        if mem.base != X86_REG_INVALID or mem.index == X86_REG_INVALID or mem.scale != 4:
+            return None
+        tab = mem.disp & 0xFFFFFFFF
+        out = []
+        for i in range(1024):
+            off = tab + 4 * i - self.base
+            if off < 0 or off + 4 > len(self.img):
+                break
+            v = int.from_bytes(self.img[off:off + 4], "little")
+            if not self.in_code(v) or abs(v - ins.address) > 0x20000:
+                break
+            out.append(v)
+        return out or None
+
     def decode(self, a):
         if not self.in_code(a):
             return None
@@ -713,29 +739,46 @@ class Gen:
         return f"{{ CALL_ADDR(c,0x{t:x}u); return; }}"
 
     def run(self, outdir, per_file):
+        """Escreve um arquivo por faixa de 32 KB de endereços. Cada arquivo
+        declara só as funções que usa, então uma mudança local recompila
+        poucos arquivos."""
+        import re
         os.makedirs(outdir, exist_ok=True)
         entries = sorted(self.roots)
-        decls = [f"void F_{e:x}(CPU *c);" for e in entries]
-        with open(os.path.join(outdir, "funcs.h"), "w") as h:
-            h.write("#pragma once\n#include \"cpu.h\"\n" + "\n".join(decls) + "\n")
-        with open(os.path.join(outdir, "table.c"), "w") as t:
-            t.write("#include \"funcs.h\"\nconst FuncEntry g_funcs[] = {\n")
-            for e in entries:
-                t.write(f"  {{0x{e:x}u, F_{e:x}}},\n")
-            t.write(f"}};\nconst unsigned g_nfuncs = {len(entries)};\n")
-        n = 0
+        buckets = collections.defaultdict(list)
+        for e in entries:
+            buckets[e >> 15].append(e)
         total = 0
-        for k in range(0, len(entries), per_file):
-            chunk = entries[k:k + per_file]
-            with open(os.path.join(outdir, f"part_{n:04d}.c"), "w") as fo:
-                fo.write("#include \"funcs.h\"\n#include \"x86ops.h\"\n\n")
-                for fa in chunk:
-                    fg = FuncGen(self, fa)
-                    total += len(fg.insns)
-                    fo.write(fg.gen())
-                    fo.write("\n\n")
-            n += 1
-        print(f"{len(entries)} funções ({len(self.fset)} confiáveis), {total} instruções, em {n} arquivos")
+        written = set()
+        ref = re.compile(r"\bF_([0-9a-f]+)\(")
+        for bk, chunk in sorted(buckets.items()):
+            bodies = []
+            for fa in chunk:
+                fg = FuncGen(self, fa)
+                total += len(fg.insns)
+                bodies.append(fg.gen())
+            text = "\n\n".join(bodies)
+            used = sorted({int(x, 16) for x in ref.findall(text)})
+            protos = "\n".join(f"void F_{u:x}(CPU *c);" for u in used)
+            name = f"part_{bk << 15:08x}.c"
+            written.add(name)
+            content = f"#include \"x86ops.h\"\n\n{protos}\n\n{text}\n"
+            path = os.path.join(outdir, name)
+            if not (os.path.exists(path) and open(path).read() == content):
+                with open(path, "w") as fo:
+                    fo.write(content)
+        for old in os.listdir(outdir):
+            if old.startswith("part_") and old not in written:
+                os.remove(os.path.join(outdir, old))
+        decls = "\n".join(f"void F_{e:x}(CPU *c);" for e in entries)
+        table = ["#include \"cpu.h\"", decls, "const FuncEntry g_funcs[] = {"]
+        table += [f"  {{0x{e:x}u, F_{e:x}}}," for e in entries]
+        table.append(f"}};\nconst unsigned g_nfuncs = {len(entries)};\n")
+        content = "\n".join(table)
+        path = os.path.join(outdir, "table.c")
+        if not (os.path.exists(path) and open(path).read() == content):
+            open(path, "w").write(content)
+        print(f"{len(entries)} funções ({len(self.fset)} confiáveis), {total} instruções, em {len(written)} arquivos")
         print("instruções não suportadas:", self.unsup.most_common(40))
 
 
