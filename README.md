@@ -8,7 +8,8 @@ o código é gerado na máquina de quem já tem a própria cópia do `Pure.exe`.
 > runtime do C (MSVCR80), roda os construtores globais, cria as threads do
 > jogo, procura o save em `userdata/`, cria a janela, cria o dispositivo gráfico num Direct3D 9 "nulo"
 > (`runtime/d3d9_null.c`, aceita tudo sem desenhar), lê os primeiros arquivos de
-> `Data/` e para em `DirectInput8Create`. Ainda não há imagem, áudio nem controles.
+> `Data/`, prepara a corrida `WY_R1` e para em `FMOD_EventSystem_Create` (áudio).
+> Ainda não há imagem, áudio nem controles.
 
 ## Como funciona
 

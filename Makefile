@@ -8,7 +8,7 @@ OBJDIR = build/obj
 
 GEN_SRC = $(wildcard $(GEN)/part_*.c) $(GEN)/table.c
 GEN_OBJ = $(patsubst $(GEN)/%.c,$(OBJDIR)/gen/%.o,$(GEN_SRC))
-RT_SRC = runtime/rt.c runtime/imports.c runtime/d3d9_null.c
+RT_SRC = runtime/rt.c runtime/imports.c runtime/d3d9_null.c runtime/input_null.c
 RT_OBJ = $(patsubst runtime/%.c,$(OBJDIR)/rt/%.o,$(RT_SRC))
 
 build/atv: $(GEN_OBJ) $(RT_OBJ)

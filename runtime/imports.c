@@ -576,6 +576,10 @@ static void u_MessageBoxA(CPU *c) { fprintf(stderr, "[MessageBox] %s: %s\n", ARG
 static void u_ShowCursor(CPU *c) { RET_STD(1, 0); }
 static void wi_InternetGetConnectedState(CPU *c) { if (ARG(0)) WR32(ARG(0), 0); RET_STD(2, 0); }
 static void o_CoInitialize(CPU *c) { RET_STD(1, 0); }
+static void o_CoCreateInstance(CPU *c) { if (ARG(4)) WR32(ARG(4), 0); RET_STD(5, 0x80040154u); }
+static void o_CoSetProxyBlanket(CPU *c) { RET_STD(8, 0); }
+static void o_SysAllocString(CPU *c) { RET_STD(1, 0); }
+static void o_SysFreeString(CPU *c) { RET_STD(1, 0); }
 
 /* ---------- janela (provisório: sem SDL ainda) ---------- */
 #define HWND_MAIN 0x00010010u
@@ -986,6 +990,8 @@ static const Impl impls[] = {
     { "socket", n_socket }, { "WSASocketA", n_WSASocketA }, { "gethostbyname", n_gethostbyname },
     { "closesocket", n_closesocket }, { "htons", n_htons }, { "ntohs", n_ntohs }, { "htonl", n_htonl },
     { "ntohl", n_ntohl }, { "inet_addr", n_inet_addr }, { "CoInitialize", o_CoInitialize },
+    { "CoCreateInstance", o_CoCreateInstance }, { "CoSetProxyBlanket", o_CoSetProxyBlanket },
+    { "SysAllocString", o_SysAllocString }, { "SysFreeString", o_SysFreeString },
 #define C(n) { #n, c_##n }
     C(__set_app_type), C(__p__fmode), C(__p__commode), C(__setusermatherr), C(_configthreadlocale),
     C(_crt_debugger_hook), C(__getmainargs), C(_initterm), C(_initterm_e), C(_onexit), C(__dllonexit),

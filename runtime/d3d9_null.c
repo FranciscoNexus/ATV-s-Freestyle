@@ -460,8 +460,15 @@ static void x_Float16To32Array(CPU *c) {
     RET_STD(3, out);
 }
 
+void input_DirectInput8Create(CPU *c);
+void input_XInput2(CPU *c);
+void input_XInput3(CPU *c);
+
 ImpFn d3d_lookup(const char *name) {
     static const struct { const char *n; ImpFn f; } t[] = {
+        { "DirectInput8Create", input_DirectInput8Create },
+        { "XInputGetState", input_XInput2 }, { "XInputSetState", input_XInput2 },
+        { "XInputGetCapabilities", input_XInput3 }, { "#2", input_XInput2 }, { "#3", input_XInput2 },
         { "Direct3DCreate9", x_Direct3DCreate9 },
         { "D3DXCreateTextureFromFileInMemory", x_CreateTexFromMem },
         { "D3DXCreateCubeTextureFromFileInMemory", x_CreateCubeFromMem },
