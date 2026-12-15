@@ -1,0 +1,235 @@
+/* Runtime: memória do convidado, carregador do exe, despacho de chamadas. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include "rt.h"
+
+uint8_t *M;
+
+extern const FuncEntry g_funcs[];
+extern const unsigned g_nfuncs;
+
+/* ---------- memória ---------- */
+
+static uint32_t heap_next = HEAP_BASE;
+static pthread_mutex_t heap_mu = PTHREAD_MUTEX_INITIALIZER;
+
+uint32_t rt_valloc(uint32_t size) {
+    pthread_mutex_lock(&heap_mu);
+    uint32_t a = (heap_next + 0xFFFFu) & ~0xFFFFu;
+    heap_next = a + ((size + 0xFFFu) & ~0xFFFu);
+    pthread_mutex_unlock(&heap_mu);
+    if (heap_next > HEAP_END) { fprintf(stderr, "sem memória do convidado\n"); exit(3); }
+    memset(M + a, 0, size);
+    return a;
+}
+
+/* Alocador simples por classes de tamanho (potências de 2), com cabeçalho
+   de 8 bytes guardando a classe. Suficiente para o protótipo. */
+static uint32_t freelist[32];
+uint32_t rt_malloc(uint32_t size) {
+    if (size == 0) size = 1;
+    int cls = 4;
+    while ((1u << cls) < size + 8) cls++;
+    pthread_mutex_lock(&heap_mu);
+    uint32_t blk = freelist[cls];
+    if (blk) freelist[cls] = RD32(blk + 8);
+    pthread_mutex_unlock(&heap_mu);
+    if (!blk) {
+        if (cls >= 16) blk = rt_valloc(1u << cls);
+        else {
+            pthread_mutex_lock(&heap_mu);
+            blk = (heap_next + 15u) & ~15u;
+            heap_next = blk + (1u << cls);
+            pthread_mutex_unlock(&heap_mu);
+        }
+    }
+    WR32(blk, (uint32_t)cls);
+    WR32(blk + 4, size);
+    return blk + 8;
+}
+void rt_free(uint32_t p) {
+    if (!p) return;
+    uint32_t blk = p - 8, cls = RD32(blk);
+    if (cls < 4 || cls > 31) return;
+    pthread_mutex_lock(&heap_mu);
+    WR32(blk + 8, freelist[cls]);
+    freelist[cls] = blk;
+    pthread_mutex_unlock(&heap_mu);
+}
+uint32_t rt_msize(uint32_t p) { return p ? RD32(p - 4) : 0; }
+uint32_t rt_realloc(uint32_t p, uint32_t size) {
+    if (!p) return rt_malloc(size);
+    uint32_t old = rt_msize(p);
+    uint32_t n = rt_malloc(size);
+    memcpy(M + n, M + p, old < size ? old : size);
+    rt_free(p);
+    return n;
+}
+
+/* ---------- despacho ---------- */
+
+static GuestFn find_func(uint32_t a) {
+    unsigned lo = 0, hi = g_nfuncs;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (g_funcs[mid].addr < a) lo = mid + 1; else hi = mid;
+    }
+    if (lo < g_nfuncs && g_funcs[lo].addr == a) return g_funcs[lo].fn;
+    return NULL;
+}
+
+int g_trace_calls;
+void rt_call(CPU *c, uint32_t t) {
+    if (g_trace_calls) fprintf(stderr, "[call] %08x esp=%08x\n", t, c->esp);
+    if (t >= THUNK_BASE && t < THUNK_BASE + 4 * MAX_IMPORTS) {
+        imp_dispatch(c, (t - THUNK_BASE) / 4);
+        return;
+    }
+    if (t >= CALLBACK_BASE && t < CALLBACK_BASE + 0x1000) {
+        rt_callback_return(c, t);
+        return;
+    }
+    GuestFn f = find_func(t);
+    if (!f && RD8(t) == 0xFF && RD8(t + 1) == 0x25) {
+        /* thunk "jmp dword ptr [IAT]" que a análise não listou como função */
+        rt_call(c, RD32(RD32(t + 2)));
+        return;
+    }
+    if (!f) {
+        fprintf(stderr, "[rt] sem função no endereço 0x%08x (esp=0x%08x, ret=0x%08x)\n",
+                t, c->esp, RD32(c->esp));
+        fprintf(stderr, "[rt] pilha:");
+        for (int i = 0; i < 24; i++) {
+            uint32_t v = RD32(c->esp + 4 * i);
+            if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
+        }
+        fprintf(stderr, "\n");
+        exit(4);
+    }
+    f(c);
+}
+
+void rt_unimpl(CPU *c, uint32_t addr, const char *what) {
+    fprintf(stderr, "[rt] instrução não suportada em 0x%08x: %s (eax=%08x esp=%08x)\n",
+            addr, what, c->eax, c->esp);
+    exit(5);
+}
+
+/* Chama uma função do convidado a partir do host (callbacks, threads).
+   Empilha um endereço de retorno especial e roda até ele ser alcançado. */
+void rt_callback_return(CPU *c, uint32_t t) { (void)c; (void)t; }
+
+uint32_t rt_guest_call(CPU *c, uint32_t fn, int nargs, const uint32_t *args) {
+    for (int i = nargs - 1; i >= 0; i--) PUSH(c, args[i]);
+    PUSH(c, CALLBACK_BASE);
+    uint32_t sp_after = c->esp + 4;
+    rt_call(c, fn);
+    /* stdcall já removeu os argumentos; cdecl não: restaura de qualquer jeito */
+    if (c->esp != sp_after + 4u * nargs) c->esp = sp_after + 4u * nargs;
+    return c->eax;
+}
+
+/* ---------- carregador do PE ---------- */
+
+static uint32_t rd32f(const uint8_t *b, uint32_t o) { uint32_t v; memcpy(&v, b + o, 4); return v; }
+static uint16_t rd16f(const uint8_t *b, uint32_t o) { uint16_t v; memcpy(&v, b + o, 2); return v; }
+
+uint32_t g_image_base, g_entry;
+
+static void load_pe(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); exit(2); }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc((size_t)n);
+    if (fread(b, 1, (size_t)n, f) != (size_t)n) { perror("fread"); exit(2); }
+    fclose(f);
+    uint32_t pe = rd32f(b, 0x3C);
+    uint16_t nsec = rd16f(b, pe + 6);
+    uint16_t optsz = rd16f(b, pe + 20);
+    uint32_t opt = pe + 24;
+    g_image_base = rd32f(b, opt + 28);
+    g_entry = g_image_base + rd32f(b, opt + 16);
+    uint32_t hdrsize = rd32f(b, opt + 60);
+    memcpy(M + g_image_base, b, hdrsize);
+    uint32_t sec = opt + optsz;
+    for (int i = 0; i < nsec; i++, sec += 40) {
+        uint32_t vsize = rd32f(b, sec + 8), va = rd32f(b, sec + 12);
+        uint32_t rawsz = rd32f(b, sec + 16), rawptr = rd32f(b, sec + 20);
+        uint32_t cp = rawsz < vsize ? rawsz : vsize;
+        if (!vsize) cp = rawsz;
+        memcpy(M + g_image_base + va, b + rawptr, cp);
+    }
+    /* imports: cada entrada da IAT aponta para um thunk mágico */
+    uint32_t imp_rva = rd32f(b, opt + 96 + 8);
+    for (uint32_t d = g_image_base + imp_rva; RD32(d + 12); d += 20) {
+        const char *dll = (const char *)(M + g_image_base + RD32(d + 12));
+        uint32_t ilt = RD32(d) ? RD32(d) : RD32(d + 16);
+        uint32_t iat = g_image_base + RD32(d + 16);
+        for (uint32_t k = 0;; k++) {
+            uint32_t ent = RD32(g_image_base + ilt + 4 * k);
+            if (!ent) break;
+            char ord[16];
+            const char *name;
+            if (ent & 0x80000000u) { snprintf(ord, sizeof ord, "#%u", ent & 0xFFFF); name = ord; }
+            else name = (const char *)(M + g_image_base + ent + 2);
+            WR32(iat + 4 * k, imp_register(dll, name));
+        }
+    }
+    free(b);
+}
+
+/* ---------- threads e TEB ---------- */
+
+static int next_tid = 1;
+static pthread_mutex_t tid_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void rt_cpu_init(CPU *c, uint32_t stack_size) {
+    memset(c, 0, sizeof *c);
+    pthread_mutex_lock(&tid_mu);
+    c->thread_id = next_tid++;
+    pthread_mutex_unlock(&tid_mu);
+    uint32_t stack = rt_valloc(stack_size);
+    uint32_t teb = rt_valloc(0x1000);
+    WR32(teb + 0x00, 0xFFFFFFFFu);          /* cadeia SEH vazia */
+    WR32(teb + 0x04, stack + stack_size);   /* topo da pilha */
+    WR32(teb + 0x08, stack);                /* limite da pilha */
+    WR32(teb + 0x18, teb);                  /* ponteiro para si mesmo */
+    WR32(teb + 0x24, (uint32_t)c->thread_id * 4);
+    WR32(teb + 0x30, PEB_ADDR);
+    WR32(teb + 0x2C, rt_valloc(0x1000));   /* array TLS */
+    c->fs_base = teb;
+    c->esp = stack + stack_size - 16;
+    c->fcw = 0x27F; /* precisão dupla, como o CRT do MSVC */
+    c->top = 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "uso: %s <pasta do Pure>\n", argv[0]);
+        return 1;
+    }
+    M = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (M == MAP_FAILED) { perror("mmap"); return 1; }
+    rt_set_game_dir(argv[1]);
+    g_trace_calls = getenv("ATV_TRACE_CALLS") != NULL;
+    char exe[4096];
+    snprintf(exe, sizeof exe, "%s/Pure.exe", argv[1]);
+    imp_init();
+    load_pe(exe);
+    memset(M + PEB_ADDR, 0, 0x1000);
+    CPU *c = calloc(1, sizeof(CPU));
+    rt_cpu_init(c, 4u << 20);
+    fprintf(stderr, "[rt] Pure.exe carregado em 0x%08x, entrada 0x%08x, %u funções\n",
+            g_image_base, g_entry, g_nfuncs);
+    PUSH(c, EXIT_ADDR);
+    rt_call(c, g_entry);
+    fprintf(stderr, "[rt] a entrada retornou eax=%u\n", c->eax);
+    return (int)c->eax;
+}
