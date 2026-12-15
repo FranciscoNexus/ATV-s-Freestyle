@@ -574,6 +574,49 @@ static void u_ShowCursor(CPU *c) { RET_STD(1, 0); }
 static void wi_InternetGetConnectedState(CPU *c) { if (ARG(0)) WR32(ARG(0), 0); RET_STD(2, 0); }
 static void o_CoInitialize(CPU *c) { RET_STD(1, 0); }
 
+/* ---------- janela (provisório: sem SDL ainda) ---------- */
+#define HWND_MAIN 0x00010010u
+static uint32_t g_wndproc;
+static int g_win_w = 1280, g_win_h = 720;
+static void u_LoadIconA(CPU *c) { RET_STD(2, 0x20001); }
+static void u_LoadCursorA(CPU *c) { RET_STD(2, 0x20002); }
+static void g_GetStockObject(CPU *c) { RET_STD(1, 0x20003); }
+static void u_RegisterClassA(CPU *c) { g_wndproc = RD32(ARG(0) + 4); RET_STD(1, 0xC001); }
+static void u_UnregisterClassA(CPU *c) { RET_STD(2, 1); }
+static void u_CreateWindowExA(CPU *c) {
+    if (trace_imports) fprintf(stderr, "[rt] CreateWindowExA '%s' %dx%d\n", ARG(2) ? STR(ARG(2)) : "", (int)ARG(6), (int)ARG(7));
+    RET_STD(12, HWND_MAIN);
+}
+static void u_DestroyWindow(CPU *c) { RET_STD(1, 1); }
+static void u_ShowWindow(CPU *c) { RET_STD(2, 0); }
+static void u_RedrawWindow(CPU *c) { RET_STD(4, 1); }
+static void u_MoveWindow(CPU *c) { RET_STD(6, 1); }
+static void u_SetWindowLongA(CPU *c) { RET_STD(3, 0); }
+static void u_GetMenu(CPU *c) { RET_STD(1, 0); }
+static void u_AdjustWindowRectEx(CPU *c) { RET_STD(4, 1); }
+static void u_GetClientRect(CPU *c) {
+    uint32_t r = ARG(1); WR32(r, 0); WR32(r + 4, 0); WR32(r + 8, (uint32_t)g_win_w); WR32(r + 12, (uint32_t)g_win_h);
+    RET_STD(2, 1);
+}
+static void u_ClientToScreen(CPU *c) { RET_STD(2, 1); }
+static void u_GetCursorPos(CPU *c) { WR32(ARG(0), 0); WR32(ARG(0) + 4, 0); RET_STD(1, 1); }
+static void u_SetCursorPos(CPU *c) { RET_STD(2, 1); }
+static void u_SetCapture(CPU *c) { RET_STD(1, 0); }
+static void u_GetCapture(CPU *c) { RET_STD(0, 0); }
+static void u_ReleaseCapture(CPU *c) { RET_STD(0, 1); }
+static void u_GetForegroundWindow(CPU *c) { RET_STD(0, HWND_MAIN); }
+static void u_GetDesktopWindow(CPU *c) { RET_STD(0, 0x00010001u); }
+static void u_PeekMessageA(CPU *c) { RET_STD(5, 0); }
+static void u_TranslateMessage(CPU *c) { RET_STD(1, 0); }
+static void u_DispatchMessageA(CPU *c) { RET_STD(1, 0); }
+static void u_DefWindowProcA(CPU *c) { RET_STD(4, 0); }
+static void u_PostQuitMessage(CPU *c) { RET_STD(1, 0); }
+static void u_GetKeyboardState(CPU *c) { memset(M + ARG(0), 0, 256); RET_STD(1, 1); }
+static void u_SetKeyboardState(CPU *c) { RET_STD(1, 1); }
+static void u_GetKeyboardLayout(CPU *c) { RET_STD(1, 0x04090409u); }
+static void u_MapVirtualKeyA(CPU *c) { RET_STD(2, 0); }
+static void u_MessageBoxW(CPU *c) { fprintf(stderr, "[MessageBoxW]\n"); RET_STD(4, 1); }
+
 /* ---------- rede: desativada (foco no modo campanha) ---------- */
 static void n_WSAStartup(CPU *c) { RET_STD(2, 10091); /* WSASYSNOTREADY */ }
 static void n_WSACleanup(CPU *c) { RET_STD(0, 0); }
@@ -926,6 +969,15 @@ static const Impl impls[] = {
     { "timeGetTime", w_timeGetTime }, { "SHCreateDirectoryExA", s_SHCreateDirectoryExA },
     { "SHGetFolderPathA", s_SHGetFolderPathA }, { "PathAppendA", sh_PathAppendA },
     { "MessageBoxA", u_MessageBoxA }, { "ShowCursor", u_ShowCursor },
+#define U(n) { #n, u_##n }
+    U(LoadIconA), U(LoadCursorA), U(RegisterClassA), U(UnregisterClassA), U(CreateWindowExA), U(DestroyWindow),
+    U(ShowWindow), U(RedrawWindow), U(MoveWindow), U(SetWindowLongA), U(GetMenu), U(AdjustWindowRectEx),
+    U(GetClientRect), U(ClientToScreen), U(GetCursorPos), U(SetCursorPos), U(SetCapture), U(GetCapture),
+    U(ReleaseCapture), U(GetForegroundWindow), U(GetDesktopWindow), U(PeekMessageA), U(TranslateMessage),
+    U(DispatchMessageA), U(DefWindowProcA), U(PostQuitMessage), U(GetKeyboardState), U(SetKeyboardState),
+    U(GetKeyboardLayout), U(MapVirtualKeyA), U(MessageBoxW),
+#undef U
+    { "GetStockObject", g_GetStockObject },
     { "InternetGetConnectedState", wi_InternetGetConnectedState },
     { "WSAStartup", n_WSAStartup }, { "WSACleanup", n_WSACleanup }, { "WSAGetLastError", n_WSAGetLastError },
     { "socket", n_socket }, { "WSASocketA", n_WSASocketA }, { "gethostbyname", n_gethostbyname },
