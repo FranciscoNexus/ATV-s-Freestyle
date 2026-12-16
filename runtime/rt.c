@@ -122,6 +122,7 @@ void rt_call(CPU *c, uint32_t t) {
     if (!f) {
         fprintf(stderr, "[rt] sem função no endereço 0x%08x (esp=0x%08x, ret=0x%08x)\n",
                 t, c->esp, RD32(c->esp));
+        fprintf(stderr, "[rt] eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x\n", c->eax, c->ecx, c->edx, c->ebx, c->esi, c->edi);
         fprintf(stderr, "[rt] pilha:");
         for (int i = 0; i < 24; i++) {
             uint32_t v = RD32(c->esp + 4 * i);

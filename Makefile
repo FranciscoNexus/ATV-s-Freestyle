@@ -9,11 +9,27 @@ OBJDIR = build/obj
 GEN_DIRS = $(wildcard $(GENROOT)/gen $(GENROOT)/gen_*)
 GEN_SRC = $(foreach d,$(GEN_DIRS),$(wildcard $(d)/part_*.c) $(d)/table.c)
 GEN_OBJ = $(patsubst $(GENROOT)/%.c,$(OBJDIR)/%.o,$(GEN_SRC))
-RT_SRC = runtime/rt.c runtime/imports.c runtime/d3d9_null.c runtime/input_null.c
+# D3D=null (nada é desenhado) ou D3D=dxvk (Direct3D 9 -> Vulkan via DXVK nativo)
+D3D ?= null
+DXVK_SRC ?= /tmp/dxvk
+DXVK_BUILD ?= /tmp/dxvk-build
+CXX ?= g++
+RT_SRC = runtime/rt.c runtime/imports.c runtime/input_null.c runtime/hlsl_mini.c
 RT_OBJ = $(patsubst runtime/%.c,$(OBJDIR)/rt/%.o,$(RT_SRC))
+ifeq ($(D3D),dxvk)
+D3D_OBJ = $(OBJDIR)/rt/d3d9_dxvk.o
+D3D_LIBS = -L$(DXVK_BUILD)/src/d3d9 -ldxvk_d3d9 -Wl,-rpath,$(abspath $(DXVK_BUILD))/src/d3d9 -lSDL2 -lstdc++
+else
+D3D_OBJ = $(OBJDIR)/rt/d3d9_null.o
+D3D_LIBS =
+endif
 
-build/atv: $(GEN_OBJ) $(RT_OBJ)
-	$(CC) -o $@ $^ -lm -lpthread
+build/atv: $(GEN_OBJ) $(RT_OBJ) $(D3D_OBJ)
+	$(CC) -o $@ $^ -lm -lpthread $(D3D_LIBS)
+
+$(OBJDIR)/rt/d3d9_dxvk.o: runtime/d3d9_dxvk.cpp runtime/*.h
+	@mkdir -p $(dir $@)
+	$(CXX) -std=c++17 -g -O2 -Iruntime -I$(DXVK_SRC)/include/native/directx -I$(DXVK_SRC)/include/native/windows -fno-strict-aliasing -Wall -Wno-unused-function -c $< -o $@
 
 $(OBJDIR)/%.o: $(GENROOT)/%.c runtime/cpu.h runtime/x86ops.h
 	@mkdir -p $(dir $@)

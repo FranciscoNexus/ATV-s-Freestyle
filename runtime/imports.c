@@ -1340,3 +1340,6 @@ void imp_dispatch(CPU *c, uint32_t idx) {
     }
     im->fn(c);
 }
+
+/* caminho Windows do jogo -> caminho no host (usado pela ponte gráfica) */
+void rt_map_path(const char *win, char *out, size_t n) { map_path(win, out, n); }
