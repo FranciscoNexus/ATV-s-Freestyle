@@ -532,11 +532,8 @@ static void statement(Gen *g) {
         }
         Val v = expr(g);
         expect(g, ";");
-        {
-        } else {
-            Val o = output_temp(g, g->ret_sem, g->ret_n);
-            store(g, o, NULL, v);
-        }
+        Val o = output_temp(g, g->ret_sem, g->ret_n);
+        store(g, o, NULL, v);
         free_scratch(g, v);
         return;
     }
