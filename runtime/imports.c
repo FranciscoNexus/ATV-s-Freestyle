@@ -1586,7 +1586,8 @@ static void *wd_main(void *u) {
     unsigned lastf = 0; int still = 0, reported = 0;
     uint32_t lastcalls[WD_MAX] = {0};
     for (;;) {
-        sleep(1);
+        /* dorme 1 s de verdade (sinais como o SIGPROF interrompem o sleep) */
+        { struct timespec r = { 1, 0 }; while (nanosleep(&r, &r) != 0 && errno == EINTR) {} }
         { static int secs, test = -1; secs++; if (test < 0) test = getenv("ATV_WD_TEST") ? atoi(getenv("ATV_WD_TEST")) : 0;
           if (test && secs == test) wd_dump("teste do vigia"); }
         if (!&g_frame) continue;

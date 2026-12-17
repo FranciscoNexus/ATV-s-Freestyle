@@ -46,6 +46,7 @@ public class MainActivity extends SDLActivity {
         try {
             android.system.Os.setenv("ATV_GAME_DIR", dir, true);
             if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
+            if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
         } catch (Exception e) { }
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
@@ -124,6 +125,10 @@ public class MainActivity extends SDLActivity {
             if (hud != null) hud.setVisibility(on ? View.VISIBLE : View.GONE);
             hudItem.setText(hudLabel());
         });
+        profItem = item(profLabel(), v -> {
+            prefs.edit().putBoolean("prof", !prefs.getBoolean("prof", false)).apply();
+            profItem.setText(profLabel());
+        });
         item("Criar atalho na tela inicial", v -> startActivity(new Intent(this, ShortcutActivity.class)));
         item("Trocar pasta do jogo", v -> {
             Intent i = new Intent("com.atvsfreestyle.TROCAR_PASTA");
@@ -137,6 +142,9 @@ public class MainActivity extends SDLActivity {
         addContentView(menu, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
+    private TextView profItem;
+    /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */
+    private String profLabel() { return "Medir uso do processador: " + (prefs.getBoolean("prof", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
 
     private void openMenu() {

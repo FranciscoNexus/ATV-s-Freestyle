@@ -150,13 +150,28 @@ uint32_t rt_realloc(uint32_t p, uint32_t size) {
 
 /* ---------- despacho ---------- */
 
-static GuestFn find_func(uint32_t a) {
+/* cache direto das chamadas indiretas (vtables, ponteiros de função): cada
+   vaga guarda endereço<<32 | índice+1 num único uint64, lido/gravado de forma
+   atômica, então threads diferentes nunca veem uma vaga pela metade */
+#define FCACHE_BITS 15
+static uint64_t fcache[1u << FCACHE_BITS];
+static GuestFn find_func_slow(uint32_t a, unsigned *idx);
+static inline GuestFn find_func(uint32_t a) {
+    uint32_t h = ((a >> 2) ^ (a >> 15)) & ((1u << FCACHE_BITS) - 1);
+    uint64_t v = __atomic_load_n(&fcache[h], __ATOMIC_RELAXED);
+    if ((uint32_t)(v >> 32) == a && (uint32_t)v) return g_funcs[(uint32_t)v - 1].fn;
+    unsigned idx;
+    GuestFn f = find_func_slow(a, &idx);
+    if (f) __atomic_store_n(&fcache[h], ((uint64_t)a << 32) | (idx + 1), __ATOMIC_RELAXED);
+    return f;
+}
+static GuestFn find_func_slow(uint32_t a, unsigned *idx) {
     unsigned lo = 0, hi = g_nfuncs;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;
         if (g_funcs[mid].addr < a) lo = mid + 1; else hi = mid;
     }
-    if (lo < g_nfuncs && g_funcs[lo].addr == a) return g_funcs[lo].fn;
+    if (lo < g_nfuncs && g_funcs[lo].addr == a) { *idx = lo; return g_funcs[lo].fn; }
     return NULL;
 }
 

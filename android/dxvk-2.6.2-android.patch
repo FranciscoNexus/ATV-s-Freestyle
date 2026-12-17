@@ -150,6 +150,75 @@ index 45da633..3ed5b70 100644
      if (status == VK_SUCCESS) {
        PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
        waitForSwapchainFence(nextSync);
+diff --git a/src/util/sync/sync_recursive.cpp b/src/util/sync/sync_recursive.cpp
+index 85af613..5253a4d 100644
+--- a/src/util/sync/sync_recursive.cpp
++++ b/src/util/sync/sync_recursive.cpp
+@@ -1,17 +1,49 @@
+ #include "sync_recursive.h"
+ #include "sync_spinlock.h"
+ 
++#ifdef __linux__
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
++
+ namespace dxvk::sync {
+ 
+   void RecursiveSpinlock::lock() {
++#ifdef __linux__
++    // ATV: espera curta girando e depois dorme no futex, em vez de girar e
++    // ceder a CPU sem parar (o jogo chama o D3D de duas threads; no celular a
++    // que esperava gastava um núcleo inteiro)
++    for (uint32_t i = 0; i < 200; i++) {
++      if (likely(try_lock()))
++        return;
++      #if defined(__x86_64__) || defined(__i386__)
++      __builtin_ia32_pause();
++      #elif defined(__aarch64__)
++      __asm__ volatile("yield");
++      #endif
++    }
++    m_waiters.fetch_add(1, std::memory_order_acq_rel);
++    while (!try_lock()) {
++      uint32_t cur = m_owner.load(std::memory_order_acquire);
++      if (cur != 0)
++        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&m_owner), FUTEX_WAIT_PRIVATE, cur, nullptr, nullptr, 0);
++    }
++    m_waiters.fetch_sub(1, std::memory_order_acq_rel);
++#else
+     spin(2000, [this] { return try_lock(); });
++#endif
+   }
+ 
+ 
+   void RecursiveSpinlock::unlock() {
+-    if (likely(m_counter == 0))
+-      m_owner.store(0, std::memory_order_release);
+-    else
++    if (likely(m_counter == 0)) {
++      m_owner.store(0, std::memory_order_seq_cst);
++#ifdef __linux__
++      if (m_waiters.load(std::memory_order_seq_cst))
++        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&m_owner), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
++#endif
++    } else
+       m_counter -= 1;
+   }
+ 
+diff --git a/src/util/sync/sync_recursive.h b/src/util/sync/sync_recursive.h
+index 1bb64db..2cd4675 100644
+--- a/src/util/sync/sync_recursive.h
++++ b/src/util/sync/sync_recursive.h
+@@ -26,6 +26,7 @@ namespace dxvk::sync {
+ 
+     std::atomic<uint32_t> m_owner   = { 0u };
+     uint32_t              m_counter = { 0u };
++    std::atomic<uint32_t> m_waiters = { 0u }; // ATV: threads dormindo no futex
+     
+   };
+ 
 diff --git a/src/wsi/sdl2/wsi_platform_sdl2.cpp b/src/wsi/sdl2/wsi_platform_sdl2.cpp
 index 203cb6d..d8c0255 100644
 --- a/src/wsi/sdl2/wsi_platform_sdl2.cpp

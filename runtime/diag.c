@@ -63,13 +63,26 @@ static void on_prof(int sig, siginfo_t *si, void *ucv) {
     uint32_t i = __atomic_fetch_add(&prof_n, 1, __ATOMIC_RELAXED);
     if (i < PROF_MAX / 2) { prof_buf[2 * i] = tid; prof_buf[2 * i + 1] = pc; }
 }
+static void prof_start(const char *dir);
 static void *prof_writer(void *u) {
     (void)u;
     for (;;) {
         sleep(20);
         uint32_t n = prof_n; if (n > PROF_MAX / 2) n = PROF_MAX / 2;
         FILE *f = fopen(prof_path, "wb");
-        if (f) { fwrite(prof_buf, 16, n, f); fclose(f); }
+        if (f) {
+            /* cabeçalho: endereço onde o programa (ou libmain.so) foi carregado */
+            Dl_info di; uint64_t hdr[2] = { ~0ull, 0 };
+            if (dladdr((void *)prof_start, &di)) hdr[1] = (uint64_t)(uintptr_t)di.dli_fbase;
+            fwrite(hdr, 8, 2, f);
+            fwrite(prof_buf, 16, n, f); fclose(f);
+        }
+        /* mapa de bibliotecas carregadas, para dar nome aos endereços fora do programa */
+        char mp[1300]; snprintf(mp, sizeof mp, "%s.maps", prof_path);
+        FILE *in = fopen("/proc/self/maps", "r"), *out = fopen(mp, "w");
+        if (in && out) { char line[512]; while (fgets(line, sizeof line, in)) if (strstr(line, " r-xp ")) fputs(line, out); }
+        if (in) fclose(in);
+        if (out) fclose(out);
     }
     return NULL;
 }
@@ -79,7 +92,8 @@ static void prof_start(const char *dir) {
     struct sigaction sa; memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_prof; sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGPROF, &sa, NULL);
-    struct itimerval it = { { 0, 1000 }, { 0, 1000 } };
+    int us = atoi(getenv("ATV_PROF")); if (us < 250 || us > 100000) us = 1000;
+    struct itimerval it = { { 0, us }, { 0, us } };
     setitimer(ITIMER_PROF, &it, NULL);
     pthread_t t; pthread_create(&t, NULL, prof_writer, NULL);
 }
