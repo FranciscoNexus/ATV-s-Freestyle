@@ -299,18 +299,55 @@ static void s_CreateDevice(CPU *c, Obj *o) {
 static void s_GetAdapterMonitor(CPU *c, Obj *o) { RET_STD(2, 1); }
 /* Lista fixa de modos de vídeo: a janela é sempre redimensionada pelo
    host (no celular, a tela inteira), então o jogo só precisa de opções. */
-static const uint32_t MODES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1366, 768}, {1600, 900}, {1920, 1080} };
-static const uint32_t NMODES = sizeof MODES / sizeof MODES[0];
-static void s_GetAdapterModeCount(CPU *c, Obj *o) { RET_STD(3, ARG(2) == D3DFMT_X8R8G8B8 ? NMODES : 0); }
+/* modos oferecidos ao jogo: lista fixa até 4K, mais a resolução nativa da
+   tela (no celular, ex.: 2712x1220), em ordem crescente de área */
+static uint32_t MODES[24][2];
+static uint32_t NMODES;
+static void init_modes(void) {
+    if (NMODES) return;
+    /* Alturas oferecidas; a largura segue a proporção da tela (no celular,
+       ~20:9), para a imagem preencher a tela sem esticar (o jogo abre o
+       campo de visão nas laterais). Sem tela conhecida, usa 16:9. */
+    static const uint32_t hs[] = { 480, 540, 600, 720, 768, 900, 1080, 1260, 1440, 1800, 2160 };
+    uint32_t nw = 0, nh = 0;
+    SDL_DisplayMode dm;
+    if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0) {
+        nw = (uint32_t)(dm.w > dm.h ? dm.w : dm.h); nh = (uint32_t)(dm.w > dm.h ? dm.h : dm.w);
+    }
+    double asp = 16.0 / 9.0;
+#ifdef __ANDROID__
+    if (nw && nh) asp = (double)nw / nh;
+#endif
+    if (getenv("ATV_ASPECT_16_9")) asp = 16.0 / 9.0;
+    for (uint32_t h : hs) {
+        uint32_t w = ((uint32_t)(h * asp + 1.0)) & ~1u;
+        if (nh && h == nh) continue;
+        if (nw && nh && h > nh) { /* acima da nativa: fica, para quem quiser supersampling */ }
+        MODES[NMODES][0] = w; MODES[NMODES][1] = h; NMODES++;
+    }
+    if (nw && nh) {
+        uint32_t i = NMODES++;
+        while (i > 0 && MODES[i - 1][1] > nh) { MODES[i][0] = MODES[i - 1][0]; MODES[i][1] = MODES[i - 1][1]; i--; }
+        MODES[i][0] = nw; MODES[i][1] = nh;
+    }
+    diag("d3d", "tela %ux%u (proporção %.3f); %u resoluções oferecidas, de %ux%u a %ux%u", nw, nh, asp, NMODES,
+         MODES[0][0], MODES[0][1], MODES[NMODES - 1][0], MODES[NMODES - 1][1]);
+}
+static void s_GetAdapterModeCount(CPU *c, Obj *o) { init_modes(); RET_STD(3, ARG(2) == D3DFMT_X8R8G8B8 ? NMODES : 0); }
 static void s_EnumAdapterModes(CPU *c, Obj *o) {
+    init_modes();
     uint32_t i = ARG(3), p = ARG(4);
     if (ARG(2) != D3DFMT_X8R8G8B8 || i >= NMODES) { RET_STD(5, D3DERR_INVALIDCALL); return; }
     WR32(p, MODES[i][0]); WR32(p + 4, MODES[i][1]); WR32(p + 8, 60); WR32(p + 12, D3DFMT_X8R8G8B8);
     RET_STD(5, S_OK);
 }
+/* "resolução da área de trabalho": 1080p (a 0.13 informava 720p e o jogo
+   já listava 1080p, então ele não esconde modos maiores que este) */
 static void s_GetAdapterDisplayMode(CPU *c, Obj *o) {
+    init_modes();
     uint32_t p = ARG(2);
-    WR32(p, 1280); WR32(p + 4, 720); WR32(p + 8, 60); WR32(p + 12, D3DFMT_X8R8G8B8);
+    uint32_t k = 0; for (uint32_t i = 0; i < NMODES; i++) if (MODES[i][1] == 1080) k = i;
+    WR32(p, MODES[k][0]); WR32(p + 4, MODES[k][1]); WR32(p + 8, 60); WR32(p + 12, D3DFMT_X8R8G8B8);
     RET_STD(3, S_OK);
 }
 
@@ -328,12 +365,22 @@ extern "C" void ds_pause(int) __attribute__((weak));
 extern "C" int ds_diag_state(char *buf, int n) __attribute__((weak));
 /* Start do controle: congela o jogo (a última imagem fica na tela e o relógio do
    jogo para); outro Start descongela */
+/* Congelar: no PC pelo Start do controle; no Android pelo menu lateral do
+   app (Select, botão voltar ou borda da tela), que chama nativeSetMenu. */
+static volatile int g_menu_req;
+#ifdef __ANDROID__
+#include <jni.h>
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetMenu(JNIEnv *, jclass, jboolean on) { g_menu_req = on ? 1 : 0; }
+#endif
 static void start_freeze(void) {
     static int prev;
     int now = pad_start_held();
     int edge = now && !prev; prev = now;
+#ifdef __ANDROID__
+    edge = g_menu_req;
+#endif
     if (!edge) return;
-    fprintf(stderr, "[d3d] congelado pelo Start\n");
+    fprintf(stderr, "[d3d] congelado\n");
     g_frozen = 1;
     if (ds_pause) ds_pause(1);
     Uint64 t0 = SDL_GetTicks64();
@@ -342,9 +389,13 @@ static void start_freeze(void) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev))
             if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
+#ifdef __ANDROID__
+        if (!g_menu_req) break;
+#else
         now = pad_start_held();
         if (now && !prev) { prev = now; break; }
         prev = now;
+#endif
     }
     g_pause_ns += (SDL_GetTicks64() - t0) * 1000000ull;
     if (ds_pause) ds_pause(0);
@@ -357,7 +408,6 @@ static float g_ft[FT_N];
 static volatile unsigned g_ft_pos;
 static volatile Uint64 g_ft_last_ms;
 #ifdef __ANDROID__
-#include <jni.h>
 extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeFrameStats(JNIEnv *env, jclass, jfloatArray out) {
     jsize cap = env->GetArrayLength(out);
     unsigned pos = g_ft_pos, n = pos < FT_N ? pos : FT_N;

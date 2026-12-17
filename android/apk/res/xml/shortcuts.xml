@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="criar_atalho" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/criar_atalho" android:shortcutLongLabel="@string/criar_atalho">
+        <intent android:action="com.atvsfreestyle.CRIAR_ATALHO"
+            android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.ShortcutActivity" />
+    </shortcut>
     <shortcut android:shortcutId="trocar_pasta" android:enabled="true"
         android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/trocar_pasta" android:shortcutLongLabel="@string/trocar_pasta">

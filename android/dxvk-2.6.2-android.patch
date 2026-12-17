@@ -1,3 +1,38 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index c451009..ec49486 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -7578,7 +7578,8 @@ namespace dxvk {
+         cVertexDecl       = std::move(vertexDecl),
+         cVertexShader     = std::move(vertexShader),
+         cStreamsInstanced = m_instancedData,
+-        cStreamFreq       = streamFreq
++        cStreamFreq       = streamFreq,
++        cAtvDev           = m_dxvkDevice.ptr()
+       ] (DxvkContext* ctx) {
+         cIaState.streamsInstanced = cStreamsInstanced;
+         cIaState.streamsUsed      = 0;
+@@ -7614,6 +7615,20 @@ namespace dxvk {
+               attrib.binding = uint32_t(element.Stream);
+               attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
+               attrib.offset  = element.Offset;
++#ifdef __ANDROID__
++              {
++                /* ATV: avisa (uma vez por formato) quando a GPU não aceita o
++                   formato de vértice; esses desenhos somem no celular */
++                static uint32_t warned[64];
++                uint32_t t = uint32_t(element.Type) & 63u;
++                if (!warned[t]) {
++                  warned[t] = 1;
++                  auto ff = cAtvDev->getFormatFeatures(attrib.format);
++                  Logger::warn(str::format("ATV: vertice D3DDECLTYPE ", uint32_t(element.Type), " -> ", attrib.format,
++                    (ff.buffer & VK_FORMAT_FEATURE_2_VERTEX_BUFFER_BIT) ? " suportado" : " NAO SUPORTADO pela GPU"));
++                }
++              }
++#endif
+ 
+               cIaState.streamsUsed |= 1u << attrib.binding;
+               break;
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
 index 45da633..3ed5b70 100644
 --- a/src/dxvk/dxvk_presenter.cpp

@@ -69,19 +69,15 @@ public class HudOverlay extends View {
             }
             lastCpuTicks = ticks; lastWall = now;
         } catch (Exception e) { cpu = "--"; }
-        /* GPU (Adreno/kgsl) */
-        String g = readLine("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage");
-        if (g != null) gpu = g.replaceAll("[^0-9]", "") + "%";
-        else {
-            String b = readLine("/sys/class/kgsl/kgsl-3d0/gpubusy");
-            if (b != null) {
-                try {
-                    String[] p = b.trim().split("\\s+");
-                    long busy = Long.parseLong(p[0]), tot = Long.parseLong(p[1]);
-                    gpu = tot > 0 ? Math.round(100.0 * busy / tot) + "%" : "0%";
-                } catch (Exception e) { gpu = "--"; }
-            } else gpu = "--";
+        /* GPU (Adreno/kgsl): várias fontes; usa a primeira que já mostrou
+           algum valor acima de zero (no HyperOS algumas ficam sempre em 0) */
+        int gbest = -1;
+        for (int k = 0; k < GPU_SRC.length; k++) {
+            int v = gpuRead(k);
+            if (v > 0) gpuSeen[k] = true;
+            if (v >= 0 && (gbest < 0 || gpuSeen[k])) { gbest = v; if (gpuSeen[k]) break; }
         }
+        gpu = gbest >= 0 ? gbest + "%" : "--";
         /* RAM do aparelho */
         try {
             ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
@@ -127,6 +123,27 @@ public class HudOverlay extends View {
             for (int i = nft - 1; i >= 0 && sum < 1000f; i--) { sum += ft[i]; n++; }
             fps = sum > 0 ? String.valueOf(Math.round(n * 1000f / sum)) : "--";
         }
+    }
+
+    private static final String[] GPU_SRC = {
+        "/sys/class/kgsl/kgsl-3d0/gpubusy",
+        "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+        "/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load",
+        "/sys/kernel/gpu/gpu_busy",
+    };
+    private final boolean[] gpuSeen = new boolean[GPU_SRC.length];
+    private int gpuRead(int k) {
+        String b = readLine(GPU_SRC[k]);
+        if (b == null) return -1;
+        try {
+            if (k == 0) {
+                String[] p = b.trim().split("\\s+");
+                long busy = Long.parseLong(p[0]), tot = Long.parseLong(p[1]);
+                return tot > 0 ? (int) Math.min(100, Math.round(100.0 * busy / tot)) : 0;
+            }
+            String d = b.replaceAll("[^0-9]", "");
+            return d.isEmpty() ? -1 : Math.min(100, Integer.parseInt(d));
+        } catch (Exception e) { return -1; }
     }
 
     private static String readLine(String path) {

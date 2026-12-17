@@ -199,7 +199,13 @@ static void pad_real_keys(uint8_t *keys) {
     if (BT(LEFTSTICK)) keys[0x1D] = 0x80;  /* preload (Ctrl) */
     if (BT(LEFTSHOULDER)) keys[0x1E] = 0x80;  /* variação (A) */
     if (BT(RIGHTSHOULDER)) keys[0x10] = 0x80; /* especial (Q) */
+#ifdef __ANDROID__
+    /* Start abre o menu de pausa do jogo (Esc); o Select fica com o app
+       (congela e abre o menu lateral, tratado no Java) */
+    if (BT(START)) keys[0x01] = 0x80;
+#else
     if (BT(BACK)) keys[0x01] = 0x80;
+#endif
     if (race) {
         if (BT(A)) keys[0x02] = 0x80;
         if (BT(B)) keys[0x03] = 0x80;

@@ -48,6 +48,7 @@ class Unsupported(Exception):
     pass
 
 
+FLAGOPT_OFF = bool(os.environ.get("ATV_NO_FLAGOPT"))
 TERMINATORS = ("ret", "jmp", "hlt", "int3", "iretd", "ljmp", "ud2")
 
 
@@ -108,6 +109,33 @@ class FuncGen:
                 if is_cond_branch(m):
                     self.starts.add(nxt)
                 a = nxt
+
+    # ---------- vivacidade dos flags ----------
+    # Os flags calculados por uma instrução estão mortos se, seguindo o fluxo
+    # linear, outra instrução reescreve todos eles (ou há call/ret, que no
+    # código compilado não passam flags) antes de qualquer leitura, sem
+    # cruzar início de bloco. Só instruções que com certeza não leem nem
+    # escrevem flags podem ficar no meio. ATV_NO_FLAGOPT=1 desliga.
+    FLAG_KILL = ("add", "sub", "and", "or", "xor", "cmp", "test", "neg")
+    FLAG_NEUTRAL = ("mov", "movzx", "movsx", "lea", "push", "pop", "nop")
+
+    def flags_dead(self, ins):
+        if FLAGOPT_OFF:
+            return False
+        a = ins.address + ins.size
+        for _ in range(24):
+            if a in self.starts:
+                return False
+            n = self.insns.get(a)
+            if n is None:
+                return False
+            m = n.mnemonic
+            if m in self.FLAG_KILL or m == "call" or m in ("ret", "repz ret", "rep ret", "bnd ret"):
+                return True
+            if m not in self.FLAG_NEUTRAL:
+                return False
+            a += n.size
+        return False
 
     # ---------- operandos ----------
     def addr(self, op):
@@ -284,10 +312,17 @@ class FuncGen:
                 b = f"0x{ops[1].imm & ((1 << (8 * s)) - 1):x}u"
             fn = {"add": "ADD", "sub": "SUB", "adc": "ADC", "sbb": "SBB",
                   "and": "AND", "or": "OR", "xor": "XOR", "cmp": "SUB", "test": "AND"}[m]
+            dead = m not in ("adc", "sbb") and self.flags_dead(ins)
             if (m in ("xor", "sub")) and ops[0].type == X86_OP_REG and ops[1].type == X86_OP_REG \
                     and ops[0].reg == ops[1].reg:
                 e(self.wr(ops[0], "0"))
-                e(f"c->cf=0;c->of=0;c->zf=1;c->sf=0;c->pfres=0;")
+                if not dead:
+                    e(f"c->cf=0;c->of=0;c->zf=1;c->sf=0;c->pfres=0;")
+            elif dead and m in ("cmp", "test"):
+                pass
+            elif dead:
+                op = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^"}[m]
+                e(self.rw(ops[0], lambda v: f"({v}){op}({b})"))
             elif m in ("cmp", "test"):
                 e(f"{fn}{8*s}(c,{self.rd(ops[0])},{b});")
             else:
@@ -297,6 +332,8 @@ class FuncGen:
             fn = {"inc": "INC", "dec": "DEC", "neg": "NEG", "not": "NOT"}[m]
             if m == "not":
                 e(self.rw(ops[0], lambda v: f"(~({v}))"))
+            elif m in ("inc", "dec") and self.flags_dead(ins):
+                e(self.rw(ops[0], lambda v: f"({v}){'+' if m == 'inc' else '-'}1u"))
             else:
                 e(self.rw(ops[0], lambda v: f"{fn}{8*s}(c,{v})"))
         elif m in ("shl", "sal", "shr", "sar", "rol", "ror", "rcl", "rcr"):

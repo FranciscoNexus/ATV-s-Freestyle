@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.atvsfreestyle"
-    android:versionCode="13"
-    android:versionName="0.13-teste"
+    android:versionCode="14"
+    android:versionName="0.14-teste"
     android:installLocation="auto">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
     <uses-feature android:glEsVersion="0x00020000" />
@@ -36,6 +36,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity>
+        <activity android:name=".ShortcutActivity"
+            android:exported="true"
+            android:label="Criar atalho"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="com.atvsfreestyle.CRIAR_ATALHO" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <activity android:name=".MainActivity"
             android:exported="false"
