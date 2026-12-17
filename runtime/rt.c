@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include "rt.h"
+#include "diag.h"
 
 uint8_t *M;
 
@@ -186,6 +187,7 @@ void rt_call(CPU *c, uint32_t t) {
             if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
         }
         fprintf(stderr, "\n");
+        diag("falha", "sem função no endereço 0x%08x (ret=0x%08x)", t, RD32(c->esp));
         exit(4);
     }
     f(c);
@@ -200,6 +202,7 @@ void rt_unimpl(CPU *c, uint32_t addr, const char *what) {
         if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
     }
     fprintf(stderr, "\n");
+    diag("falha", "instrução não suportada em 0x%08x: %s", addr, what);
     exit(5);
 }
 
@@ -370,6 +373,7 @@ int main(int argc, char **argv) {
     snprintf(udir, sizeof udir, "%s/userdata", ext);
     snprintf(logp, sizeof logp, "%s/atv.log", logdir);
     freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
+    diag_open(logdir);
     setenv("ATV_USER_DIR", udir, 1);
     setenv("DXVK_WSI_DRIVER", "SDL2", 1);
     setenv("DXVK_LOG_PATH", logdir, 1);
@@ -391,6 +395,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "uso: %s <pasta do Pure>\n", argv[0]);
         return 1;
     }
+    diag_open(NULL);
     M = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (M == MAP_FAILED) { perror("mmap"); return 1; }

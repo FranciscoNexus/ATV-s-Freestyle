@@ -7,6 +7,7 @@
 #include <math.h>
 #include <SDL2/SDL.h>
 #include "rt.h"
+#include "diag.h"
 
 void rt_set_event(uint32_t h); /* imports.c */
 
@@ -124,6 +125,7 @@ typedef struct { const char *name; ImpFn fn; uint32_t nargs; } DsMethod;
 static void ds_ok(CPU *c) { RET_STD(imp_cur_data(), 0); }
 static void ds_addref(CPU *c) { uint32_t r = RD32(ARG(0) + 4) + 1; WR32(ARG(0) + 4, r); RET_STD(1, r); }
 static void ds_release(CPU *c) { uint32_t r = RD32(ARG(0) + 4); if (r) r--; WR32(ARG(0) + 4, r); RET_STD(1, r); }
+static void dsb_release_fn(CPU *c);
 static uint32_t ds_build(const char *iface, const DsMethod *ms, int n) {
     uint32_t v = rt_malloc(4u * (uint32_t)n);
     for (int i = 0; i < n; i++)
@@ -131,11 +133,12 @@ static uint32_t ds_build(const char *iface, const DsMethod *ms, int n) {
     return v;
 }
 /* objeto: [0] vtable, [4] refs, [8] índice do buffer (buffers) */
-#define DSB_MAX 32
+#define DSB_MAX 128
 static struct DsBuf {
     uint32_t obj, mem, size, play, primary, playing, looping;
     uint16_t ch, bits; uint32_t rate, freq; /* freq: SetFrequency (0 = original) */
     double fpos; float gain_l, gain_r; int32_t vol, pan;
+    uint32_t free_slot, ended, nplay, nstop, nsetpos;
 } dsb[DSB_MAX];
 static int ndsb;
 static SDL_AudioDeviceID ds_dev;
@@ -159,7 +162,7 @@ static void ds_audio_cb(void *ud, Uint8 *out, int len) {
     memset(mix, 0, sizeof(float) * 2 * (size_t)frames);
     for (int i = 0; i < ndsb; i++) {
         struct DsBuf *b = &dsb[i];
-        if (b->primary || !b->playing || !b->size) continue;
+        if (b->primary || b->free_slot || !b->playing || !b->size) continue;
         int bpf = b->ch * b->bits / 8; if (bpf <= 0) continue;
         uint32_t nfr = b->size / (uint32_t)bpf; if (!nfr) continue;
         double step = (double)(b->freq ? b->freq : b->rate) / DS_OUT_RATE;
@@ -168,7 +171,7 @@ static void ds_audio_cb(void *ud, Uint8 *out, int len) {
         for (int f = 0; f < frames; f++) {
             uint32_t k = (uint32_t)fp;
             if (k >= nfr) {
-                if (!b->looping) { b->playing = 0; break; }
+                if (!b->looping) { b->playing = 0; b->ended = 1; fp = 0; break; }
                 fp -= nfr; k = (uint32_t)fp; if (k >= nfr) { fp = 0; k = 0; }
             }
             const uint8_t *q = src + k * (uint32_t)bpf;
@@ -179,7 +182,7 @@ static void ds_audio_cb(void *ud, Uint8 *out, int len) {
             mix[2 * f] += l * b->gain_l; mix[2 * f + 1] += r * b->gain_r;
             fp += step;
         }
-        if (fp >= nfr) fp = b->looping ? fp - nfr * (uint32_t)(fp / nfr) : nfr;
+        if (fp >= nfr) fp = b->looping ? fp - nfr * (uint32_t)(fp / nfr) : 0;
         b->fpos = fp;
         b->play = ((uint32_t)fp % nfr) * (uint32_t)bpf;
     }
@@ -193,13 +196,13 @@ static void ds_audio_cb(void *ud, Uint8 *out, int len) {
 static int ds_open_device(void) {
     if (ds_dev) return 1;
     if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        fprintf(stderr, "[audio] SDL audio: %s\n", SDL_GetError()); return 0;
+        fprintf(stderr, "[audio] SDL audio: %s\n", SDL_GetError()); diag("som", "SDL audio falhou: %s", SDL_GetError()); return 0;
     }
     SDL_AudioSpec want, have; memset(&want, 0, sizeof want);
     want.freq = DS_OUT_RATE; want.channels = 2; want.samples = 1024; want.callback = ds_audio_cb;
     want.format = AUDIO_S16LSB;
     ds_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (!ds_dev) { fprintf(stderr, "[audio] SDL_OpenAudioDevice: %s\n", SDL_GetError()); return 0; }
+    if (!ds_dev) { fprintf(stderr, "[audio] SDL_OpenAudioDevice: %s\n", SDL_GetError()); diag("som", "não abriu a saída de som: %s", SDL_GetError()); return 0; }
     fprintf(stderr, "[audio] DirectSound -> SDL %dHz %dch (mistura)\n", have.freq, have.channels);
     SDL_PauseAudioDevice(ds_dev, 0);
     return 1;
@@ -261,8 +264,12 @@ static void dsb_Play(CPU *c) {
     if (b && !b->primary) {
         ds_open_device();
         if (ds_dev) SDL_LockAudioDevice(ds_dev);
-        b->looping = (ARG(3) & 1) != 0; b->playing = 1;
+        int was = b->playing;
+        b->looping = (ARG(3) & 1) != 0; b->playing = 1; b->ended = 0; b->nplay++;
         if (ds_dev) SDL_UnlockAudioDevice(ds_dev);
+        if (!was && (b->nplay <= 3 || b->nplay % 100 == 0))
+            diag("som", "Play buffer %d (%u Hz, %u bytes, %s, vol %d) vez %u", (int)(b - dsb), b->rate, b->size,
+                 b->looping ? "loop" : "uma vez", b->vol, b->nplay);
     } else if (b) b->playing = 1;
     RET_STD(4, 0);
 }
@@ -271,7 +278,7 @@ static void dsb_SetCurrentPosition(CPU *c) {
     if (b && b->size) {
         int bpf = b->ch * b->bits / 8;
         if (ds_dev) SDL_LockAudioDevice(ds_dev);
-        b->play = ARG(1) % b->size; b->fpos = bpf > 0 ? (double)(b->play / (uint32_t)bpf) : 0;
+        b->play = ARG(1) % b->size; b->fpos = bpf > 0 ? (double)(b->play / (uint32_t)bpf) : 0; b->nsetpos++; b->ended = 0;
         if (ds_dev) SDL_UnlockAudioDevice(ds_dev);
     }
     RET_STD(2, 0);
@@ -284,12 +291,48 @@ static void dsb_SetFormat(CPU *c) {
     if (b && fx) { b->ch = RD16(fx + 2); b->rate = RD32(fx + 4); b->bits = RD16(fx + 14); }
     RET_STD(2, 0);
 }
-static void dsb_Stop(CPU *c) { struct DsBuf *b = buf_of(ARG(0)); if (b) b->playing = 0; RET_STD(1, 0); }
+static void dsb_Stop(CPU *c) {
+    struct DsBuf *b = buf_of(ARG(0));
+    if (b) {
+        if (b->playing && (++b->nstop <= 3 || b->nstop % 100 == 0))
+            diag("som", "Stop buffer %d vez %u", (int)(b - dsb), b->nstop);
+        b->playing = 0;
+    }
+    RET_STD(1, 0);
+}
+static void dsb_release_fn(CPU *c) {
+    uint32_t r = RD32(ARG(0) + 4); if (r) r--; WR32(ARG(0) + 4, r);
+    if (!r) {
+        struct DsBuf *b = buf_of(ARG(0));
+        if (b && b->obj == ARG(0)) {
+            if (ds_dev) SDL_LockAudioDevice(ds_dev);
+            b->playing = 0; b->free_slot = 1; b->obj = 0;
+            if (ds_dev) SDL_UnlockAudioDevice(ds_dev);
+            if (b->mem) rt_free(b->mem);
+            b->mem = 0; b->size = 0;
+            diag("som", "buffer %d liberado", (int)(b - dsb));
+        }
+    }
+    RET_STD(1, r);
+}
+/* resumo para a linha [estado] do diag.log */
+int ds_diag_state(char *buf, int n) {
+    int tot = 0, play = 0, k = 0;
+    k += snprintf(buf + k, (size_t)n - (size_t)k, "%s", ds_dev ? (SDL_GetAudioDeviceStatus(ds_dev) == SDL_AUDIO_PLAYING ? "saída ok" : "saída parada") : "sem saída");
+    for (int i = 0; i < ndsb; i++) {
+        struct DsBuf *b = &dsb[i];
+        if (b->free_slot || b->primary) continue;
+        tot++;
+        if (b->playing) { play++; if (k < n - 40) k += snprintf(buf + k, (size_t)n - (size_t)k, " | #%d %uHz vol%d", i, b->freq ? b->freq : b->rate, b->vol); }
+    }
+    if (k < n - 30) snprintf(buf + k, (size_t)n - (size_t)k, " | %d de %d tocando", play, tot);
+    return play;
+}
 static void dsb_GetVolume(CPU *c) { struct DsBuf *b = buf_of(ARG(0)); WR32(ARG(1), b ? (uint32_t)b->vol : 0); RET_STD(2, 0); }
 static void dsb_GetPan(CPU *c) { struct DsBuf *b = buf_of(ARG(0)); WR32(ARG(1), b ? (uint32_t)b->pan : 0); RET_STD(2, 0); }
 static void dsb_GetFrequency(CPU *c) { struct DsBuf *b = buf_of(ARG(0)); WR32(ARG(1), b ? (b->freq ? b->freq : b->rate) : 44100); RET_STD(2, 0); }
 static const DsMethod M_DSB[] = {
-    { "QueryInterface", dsb_QueryInterface, 3 }, { "AddRef", ds_addref, 1 }, { "Release", ds_release, 1 },
+    { "QueryInterface", dsb_QueryInterface, 3 }, { "AddRef", ds_addref, 1 }, { "Release", dsb_release_fn, 1 },
     { "GetCaps", dsb_GetCaps, 2 }, { "GetCurrentPosition", dsb_GetCurrentPosition, 3 }, { "GetFormat", dsb_GetFormat, 4 },
     { "GetVolume", dsb_GetVolume, 2 }, { "GetPan", dsb_GetPan, 2 }, { "GetFrequency", dsb_GetFrequency, 2 },
     { "GetStatus", dsb_GetStatus, 2 }, { "Initialize", 0, 3 }, { "Lock", dsb_Lock, 8 }, { "Play", dsb_Play, 4 },
@@ -309,16 +352,25 @@ static void ds_QueryInterface(CPU *c) {
 static void ds_CreateSoundBuffer(CPU *c) {
     uint32_t d = ARG(1), out = ARG(2);
     uint32_t flags = RD32(d + 4), bytes = RD32(d + 8), fx = RD32(d + 16);
-    if (ndsb >= DSB_MAX) { RET_STD(4, 0x8007000Eu); return; }
-    struct DsBuf *b = &dsb[ndsb]; memset(b, 0, sizeof *b);
+    int slot = -1;
+    for (int i = 0; i < ndsb; i++) if (dsb[i].free_slot) { slot = i; break; }
+    if (slot < 0 && ndsb >= DSB_MAX) {
+        if (diag_once("dsbmax")) diag("som", "limite de %d buffers de som atingido; som novo não toca", DSB_MAX);
+        RET_STD(4, 0x8007000Eu); return;
+    }
+    if (slot < 0) slot = ndsb++;
+    if (ds_dev) SDL_LockAudioDevice(ds_dev);
+    struct DsBuf *b = &dsb[slot]; memset(b, 0, sizeof *b);
+    if (ds_dev) SDL_UnlockAudioDevice(ds_dev);
     b->primary = (flags & 1) != 0;
     b->ch = 2; b->bits = 16; b->rate = 44100;
     if (fx) { b->ch = RD16(fx + 2); b->rate = RD32(fx + 4); b->bits = RD16(fx + 14); }
     b->gain_l = b->gain_r = 1.0f;
     if (!b->primary && bytes) { b->size = bytes; b->mem = rt_malloc(bytes); memset(M + b->mem, b->bits == 8 ? 0x80 : 0, bytes); }
-    uint32_t o = rt_malloc(16); WR32(o, vt_dsb); WR32(o + 4, 1); WR32(o + 8, (uint32_t)ndsb); WR32(o + 12, 0);
-    b->obj = o; ndsb++;
+    uint32_t o = rt_malloc(16); WR32(o, vt_dsb); WR32(o + 4, 1); WR32(o + 8, (uint32_t)slot); WR32(o + 12, 0);
+    b->obj = o;
     fprintf(stderr, "[audio] CreateSoundBuffer flags=%08x bytes=%u %uHz %uch %ubits\n", flags, bytes, b->rate, b->ch, b->bits);
+    diag("som", "buffer %d criado: %s, %u bytes, %u Hz, %u canais, %u bits", slot, b->primary ? "primário" : "secundário", bytes, b->rate, b->ch, b->bits);
     WR32(out, o);
     RET_STD(4, 0);
 }

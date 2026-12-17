@@ -1,0 +1,116 @@
+/* Log de diagnóstico (diag.log): tudo o que pode explicar um bug que não
+   derruba o jogo. Fica ao lado do atv.log (ATVsFreestyle/logs no celular;
+   no PC em ATV_LOG_DIR ou na pasta atual). ATV_NO_DIAG=1 desliga.
+
+   Categorias:
+     [arquivo]  arquivo que o jogo tentou abrir e não existe
+     [stub]     função do Windows só simulada (primeira chamada de cada)
+     [d3d]      falhas do Direct3D/D3DX (criação de texturas, formatos, shaders)
+     [som]      buffers de som (criar/tocar/parar/posição) e quantos tocam
+     [debug]    mensagens que o próprio jogo escreve (OutputDebugString)
+     [estado]   a cada 5 s: quadro, fps, sons tocando
+     [falha]    sinal fatal com a pilha do host (funções recompiladas) */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#include <signal.h>
+#include <time.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#include <unwind.h>
+#include "diag.h"
+
+static FILE *df;
+static int dlines, dinit;
+static pthread_mutex_t dmu = PTHREAD_MUTEX_INITIALIZER;
+static struct timespec t0;
+#define DIAG_MAX_LINES 40000
+
+extern unsigned g_frame __attribute__((weak));
+
+static double now_s(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)(t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
+}
+
+static void on_fatal(int sig, siginfo_t *si, void *uc);
+
+void diag_open(const char *dir) {
+    if (dinit) return;
+    dinit = 1;
+    if (getenv("ATV_NO_DIAG")) return;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    char p[1200];
+    if (!dir || !*dir) dir = getenv("ATV_LOG_DIR");
+    snprintf(p, sizeof p, "%s/diag.log", dir && *dir ? dir : ".");
+    df = fopen(p, "w");
+    if (!df) return;
+    setvbuf(df, NULL, _IOLBF, 0);
+    time_t now = time(NULL); char ts[64]; strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", localtime(&now));
+    fprintf(df, "ATV's Freestyle - log de diagnóstico - %s\n", ts);
+    fprintf(df, "(tempo em segundos desde a abertura; q = quadro)\n");
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_fatal; sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
+    static char altstack[65536];
+    stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0 };
+    sigaltstack(&ss, NULL);
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
+}
+
+void diag(const char *cat, const char *fmt, ...) {
+    if (!dinit) diag_open(NULL);
+    if (!df) return;
+    pthread_mutex_lock(&dmu);
+    if (dlines < DIAG_MAX_LINES) {
+        fprintf(df, "%8.2f q%-6u [%s] ", now_s(), &g_frame ? g_frame : 0, cat);
+        va_list ap; va_start(ap, fmt); vfprintf(df, fmt, ap); va_end(ap);
+        fputc('\n', df);
+        if (++dlines == DIAG_MAX_LINES) fprintf(df, "(limite de linhas atingido)\n");
+    }
+    pthread_mutex_unlock(&dmu);
+}
+
+/* registra só a primeira ocorrência de cada chave (até 4096 chaves) */
+int diag_once(const char *key) {
+    static char *seen[4096]; static int n;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    int r = 1;
+    pthread_mutex_lock(&mu);
+    for (int i = 0; i < n; i++) if (!strcmp(seen[i], key)) { r = 0; break; }
+    if (r) { if (n < 4096) seen[n++] = strdup(key); else r = 0; }
+    pthread_mutex_unlock(&mu);
+    return r;
+}
+
+/* ---------- falha fatal: pilha do host ---------- */
+struct bt { void **v; int n, max; };
+static _Unwind_Reason_Code bt_cb(struct _Unwind_Context *ctx, void *arg) {
+    struct bt *b = arg;
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc && b->n < b->max) b->v[b->n++] = (void *)pc;
+    return b->n < b->max ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+static void on_fatal(int sig, siginfo_t *si, void *uc) {
+    (void)uc;
+    if (df) {
+        fprintf(df, "%8.2f q%-6u [falha] sinal %d em %p\n", now_s(), &g_frame ? g_frame : 0, sig, si ? si->si_addr : 0);
+        void *v[48]; struct bt b = { v, 0, 48 };
+        _Unwind_Backtrace(bt_cb, &b);
+        for (int i = 0; i < b.n; i++) {
+            Dl_info inf;
+            if (dladdr(v[i], &inf) && inf.dli_sname)
+                fprintf(df, "    %s+0x%lx\n", inf.dli_sname, (unsigned long)((char *)v[i] - (char *)inf.dli_saddr));
+            else if (dladdr(v[i], &inf) && inf.dli_fname)
+                fprintf(df, "    %s+0x%lx\n", strrchr(inf.dli_fname, '/') ? strrchr(inf.dli_fname, '/') + 1 : inf.dli_fname,
+                        (unsigned long)((char *)v[i] - (char *)inf.dli_fbase));
+            else fprintf(df, "    %p\n", v[i]);
+        }
+        fflush(df);
+    }
+    raise(sig);
+}

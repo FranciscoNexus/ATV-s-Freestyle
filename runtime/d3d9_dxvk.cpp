@@ -21,6 +21,7 @@
 
 extern "C" {
 #include "rt.h"
+#include "diag.h"
 ImpFn d3d_lookup(const char *name);
 void input_DirectInput8Create(CPU *c);
 void input_XInputGetState(CPU *c);
@@ -78,9 +79,20 @@ static int g_trace_d3d;
 static Obj *obj_of(uint32_t g) {
     if (!g) return nullptr;
     uint32_t id = RD32(g + 12);
-    return id < g_objs.size() ? g_objs[id] : nullptr;
+    Obj *o = id < g_objs.size() ? g_objs[id] : nullptr;
+    /* objeto já liberado (memória reaproveitada) ou ponteiro errado: o
+       Obj guarda o endereço do convidado e o tipo; os dois têm de bater */
+    if (o && (o->guest != g || !o->host || RD32(g + 8) != (uint32_t)o->kind)) return nullptr;
+    return o;
 }
-static IUnknown *host_of(uint32_t g) { Obj *o = obj_of(g); return o ? o->host : nullptr; }
+static IUnknown *host_of(uint32_t g) {
+    Obj *o = obj_of(g);
+    if (!o && g) {
+        char k[40]; snprintf(k, sizeof k, "inval:%08x", g);
+        if (diag_once(k)) diag("d3d", "objeto D3D inválido 0x%08x passado ao Direct3D (já liberado?); trocado por nulo", g);
+    }
+    return o ? o->host : nullptr;
+}
 
 static Kind kind_of_resource(IUnknown *u) {
     switch (((IDirect3DResource9 *)u)->GetType()) {
@@ -116,6 +128,13 @@ static Kind kind_from_letter(char l, IUnknown *h) {
 }
 static void forget(Obj *o) {
     g_by_host.erase(o->host);
+    /* o mesmo objeto do host pode ter sido embrulhado duas vezes (tipos
+       diferentes); o outro embrulho não pode ficar apontando para memória
+       liberada */
+    for (Obj *x : g_objs) if (x != o && x->host == o->host) {
+        diag("d3d", "embrulho duplicado de um objeto liberado (tipo %d e %d)", (int)o->kind, (int)x->kind);
+        x->host = nullptr;
+    }
     for (auto &l : o->locks) rt_free(l.shadow);
     if (o->shadow) rt_free(o->shadow);
     WR32(o->guest, 0);
@@ -180,7 +199,19 @@ static void generic(CPU *c, Obj *o, int idx, const D3DSig &s) {
         switch (s.sig[j]) {
         case 'u': a[j] = v; break;
         case 'p': a[j] = v ? (uint64_t)(uintptr_t)(M + v) : 0; break;
-        case 'i': a[j] = (uint64_t)(uintptr_t)host_of(v); break;
+        case 'i': {
+            IUnknown *hh = host_of(v);
+            /* SetTexture só aceita texturas: outro tipo derruba a DXVK */
+            if (hh && s.name[0] == 'S' && !strcmp(s.name, "SetTexture")) {
+                Obj *oo = obj_of(v);
+                if (oo->kind != K_TEX && oo->kind != K_CUBE && oo->kind != K_VTEX) {
+                    char key[48]; snprintf(key, sizeof key, "settex:%d", (int)oo->kind);
+                    if (diag_once(key)) diag("d3d", "SetTexture recebeu um objeto que não é textura (tipo %d); trocado por nulo", (int)oo->kind);
+                    hh = nullptr;
+                }
+            }
+            a[j] = (uint64_t)(uintptr_t)hh; break;
+        }
         case 'O': outg[nout] = v; a[j] = v ? (uint64_t)(uintptr_t)&outs[nout] : 0; nout++; break;
         case 'h': a[j] = 0; break;
         case 'w': a[j] = (uint64_t)(uintptr_t)host_window(); break;
@@ -192,6 +223,17 @@ static void generic(CPU *c, Obj *o, int idx, const D3DSig &s) {
     uint32_t r = (uint32_t)vcall(o->host, idx, a);
     /* falhas de Create* sempre vão para o log; ATV_TEXLOG=1 lista toda textura criada */
     static int texlog = getenv("ATV_TEXLOG") != nullptr;
+    if ((int32_t)r < 0) {
+        /* toda falha de método D3D vai para o diag.log: a 1ª de cada método e
+           cada combinação diferente de argumentos em Create / Check */
+        char key[160];
+        if (!strncmp(s.name, "Create", 6) || !strncmp(s.name, "Check", 5))
+            snprintf(key, sizeof key, "d3d:%s:%u:%u:%u:%x:%x:%u", s.name, ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6));
+        else snprintf(key, sizeof key, "d3d:%s", s.name);
+        if (diag_once(key))
+            diag("d3d", "%s::%s(%u, %u, %u, 0x%x, 0x%x, %u) falhou: 0x%08x", IFACES[o->kind].name, s.name,
+                 ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), r);
+    }
     if (!strncmp(s.name, "Create", 6) && ((int32_t)r < 0 || (texlog && strstr(s.name, "Texture")))) {
         static int nfail;
         if ((int32_t)r >= 0 || nfail++ < 200)
@@ -212,8 +254,14 @@ static void br_dispatch(CPU *c) {
     int idx = (int)(d & 0xFF);
     Obj *o = obj_of(ARG(0));
     if (!o || !o->host) {
-        fprintf(stderr, "[d3d] %s método %d em objeto inválido 0x%08x\n", IFACES[k].name, idx, ARG(0));
-        exit(11);
+        /* objeto já liberado: em vez de fechar o jogo, registra e devolve erro */
+        const char *mn = IFACES[k].sig[idx].name;
+        char key[80]; snprintf(key, sizeof key, "objinv:%s:%s", IFACES[k].name, mn);
+        if (diag_once(key)) diag("d3d", "%s::%s chamado em objeto inválido 0x%08x (já liberado?)", IFACES[k].name, mn, ARG(0));
+        fprintf(stderr, "[d3d] %s::%s em objeto inválido 0x%08x\n", IFACES[k].name, mn, ARG(0));
+        bool ref = !strcmp(mn, "AddRef") || !strcmp(mn, "Release");
+        RET_STD(1 + (int)strlen(IFACES[k].sig[idx].sig), ref ? 0u : 0x8876086Cu);
+        return;
     }
     if (g_trace_d3d) fprintf(stderr, "[d3d] %s::%s\n", IFACES[o->kind].name, IFACES[k].sig[idx].name);
     Special sp = g_special[k][idx];
@@ -277,6 +325,7 @@ static void screenshot(IDirect3DDevice9 *dev);
 extern "C" int pad_start_held(void);
 extern "C" volatile uint64_t g_pause_ns;
 extern "C" void ds_pause(int) __attribute__((weak));
+extern "C" int ds_diag_state(char *buf, int n) __attribute__((weak));
 /* Start do controle: congela o jogo (a última imagem fica na tela e o relógio do
    jogo para); outro Start descongela */
 static void start_freeze(void) {
@@ -307,6 +356,17 @@ static void after_present(IDirect3DDevice9 *dev) {
         if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
     }
     start_freeze();
+    /* estado a cada 5 s no diag.log */
+    {
+        static Uint64 last; static unsigned lastf;
+        Uint64 now = SDL_GetTicks64();
+        if (!last) { last = now; lastf = g_frame; }
+        else if (now - last >= 5000) {
+            char snd[200] = "-"; if (ds_diag_state) ds_diag_state(snd, sizeof snd);
+            diag("estado", "%.1f fps | som: %s", (g_frame - lastf) * 1000.0 / (double)(now - last), snd);
+            last = now; lastf = g_frame;
+        }
+    }
     static const char *shots = getenv("ATV_SHOT");
     if (shots) {
         char key[32]; snprintf(key, sizeof key, ",%u,", g_frame);
@@ -327,6 +387,7 @@ static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
     HRESULT hr = dev->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                               ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr);
+    if (FAILED(hr) && diag_once("present")) diag("d3d", "Present falhou: 0x%08x", (unsigned)hr);
     after_present(dev);
     RET_STD(5, hr);
 }
@@ -867,13 +928,13 @@ static void x_CreateCubeFromMem(CPU *c) {
 static HRESULT tex_from_file(IDirect3DDevice9 *dev, const char *wpath, IUnknown **t, Kind *k) {
     char p[4096]; rt_map_path(wpath, p, sizeof p);
     FILE *f = fopen(p, "rb");
-    if (!f) { fprintf(stderr, "[d3d] textura não encontrada: %s\n", wpath); return D3DXERR_INVALIDDATA; }
+    if (!f) { fprintf(stderr, "[d3d] textura não encontrada: %s\n", wpath); diag("d3d", "textura não encontrada: %s (%s)", wpath, p); return D3DXERR_INVALIDDATA; }
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     std::vector<uint8_t> buf((size_t)n);
     size_t got = fread(buf.data(), 1, (size_t)n, f);
     fclose(f);
     HRESULT hr = tex_from_dds(dev, buf.data(), (uint32_t)got, false, t, k);
-    if (FAILED(hr)) { fprintf(stderr, "[d3d] textura em formato não suportado (só DDS): %s\n", wpath); *k = K_TEX; hr = white_texture(dev, t); }
+    if (FAILED(hr)) { fprintf(stderr, "[d3d] textura em formato não suportado (só DDS): %s\n", wpath); diag("d3d", "textura em formato não suportado, trocada por branca: %s", wpath); *k = K_TEX; hr = white_texture(dev, t); }
     return hr;
 }
 /* D3DXCreateTextureFromFileA(device, pSrcFile, ppTexture) */
@@ -941,6 +1002,7 @@ static void x_LoadSurfaceFromMemory(CPU *c) {
     } else {
         static int warned;
         if (!warned++) fprintf(stderr, "[d3d] D3DXLoadSurfaceFromMemory: conversão %u -> %u não suportada\n", sf, d.Format);
+        { char k[64]; snprintf(k, sizeof k, "lsfm:%u:%u", sf, (unsigned)d.Format); if (diag_once(k)) diag("d3d", "D3DXLoadSurfaceFromMemory: conversão %u -> %u não suportada (imagem fica vazia)", sf, (unsigned)d.Format); }
     }
     s->UnlockRect();
     RET_STD(10, S_OK);
@@ -971,6 +1033,7 @@ static void x_CompileShader(CPU *c) {
             return;
         }
         fprintf(stderr, "[d3d] D3DXCompileShader %s (%s) falhou: %s\n", entry, prof, err);
+        diag("d3d", "shader %s (%s) não compilou, usando substituto: %s", entry, prof, err);
     }
     /* Sem compilador HLSL: devolve um shader substituto válido, para o jogo
        seguir (a imagem fica errada nesses materiais até haver compilador). */

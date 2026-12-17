@@ -15,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "rt.h"
+#include "diag.h"
 #include "x86ops.h"
 
 typedef struct { const char *dll, *name; ImpFn fn; uint32_t data; } Import;
@@ -279,7 +280,13 @@ static void k_GetSystemInfo(CPU *c) {
 static void k_IsDebuggerPresent(CPU *c) { RET_STD(0, 0); }
 static void k_SetErrorMode(CPU *c) { RET_STD(1, 0); }
 static void k_SetUnhandledExceptionFilter(CPU *c) { RET_STD(1, 0); }
-static void k_OutputDebugStringA(CPU *c) { if (trace_imports) fprintf(stderr, "[debug] %s", STR(ARG(0))); RET_STD(1, 0); }
+static void k_OutputDebugStringA(CPU *c) {
+    if (trace_imports) fprintf(stderr, "[debug] %s", STR(ARG(0)));
+    static int n; char m[300]; snprintf(m, sizeof m, "%s", STR(ARG(0)));
+    size_t l = strlen(m); while (l && (m[l - 1] == '\n' || m[l - 1] == '\r')) m[--l] = 0;
+    if (n < 2000 && l) { n++; diag("debug", "%s", m); }
+    RET_STD(1, 0);
+}
 static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); if (ms) usleep(ms * 1000u); else sched_yield(); RET_STD(1, 0); }
 static void k_InterlockedIncrement(CPU *c) { RET_STD(1, __atomic_add_fetch(APTR(uint32_t, ARG(0)), 1, __ATOMIC_SEQ_CST)); }
 static void k_InterlockedDecrement(CPU *c) { RET_STD(1, __atomic_sub_fetch(APTR(uint32_t, ARG(0)), 1, __ATOMIC_SEQ_CST)); }
@@ -485,7 +492,10 @@ static void k_CreateFileA(CPU *c) {
     FILE *f = fopen(path, mode);
     if (!f && (access & 0x40000000u) && (disp == 4 || disp == 3)) f = fopen(path, "w+b");
     if (trace_imports) fprintf(stderr, "[rt] CreateFileA %s -> %s\n", STR(ARG(0)), f ? "ok" : "falhou");
-    if (!f) { last_error = 2; RET_STD(7, 0xFFFFFFFFu); return; }
+    if (!f) {
+        if (diag_once(STR(ARG(0)))) diag("arquivo", "CreateFile não achou: %s (%s)", STR(ARG(0)), path);
+        last_error = 2; RET_STD(7, 0xFFFFFFFFu); return;
+    }
     uint32_t h = h_new(H_FILE); h_get(h)->f = f;
     RET_STD(7, h);
 }
@@ -596,7 +606,10 @@ static void k_FindFirstFileA(CPU *c) {
     uint32_t h = h_new(H_FIND); Handle *f = h_get(h);
     if (slash) { *slash = 0; snprintf(f->dirpath, sizeof f->dirpath, "%s", p); snprintf(f->pattern, sizeof f->pattern, "%s", slash + 1); }
     f->dir = opendir(f->dirpath);
-    if (!f->dir || !find_next(f, ARG(1))) { f->type = H_FREE; last_error = 2; RET_STD(2, 0xFFFFFFFFu); return; }
+    if (!f->dir || !find_next(f, ARG(1))) {
+        if (diag_once(STR(ARG(0)))) diag("arquivo", "FindFirstFile sem resultado: %s", STR(ARG(0)));
+        f->type = H_FREE; last_error = 2; RET_STD(2, 0xFFFFFFFFu); return;
+    }
     RET_STD(2, h);
 }
 static void k_FindNextFileA(CPU *c) { Handle *h = h_get(ARG(0)); RET_STD(2, h && h->dir && find_next(h, ARG(1))); }
@@ -945,6 +958,7 @@ static uint32_t open_gfile(const char *wpath, const char *mode) {
     }
     FILE *f = fopen(p, mode);
     if (trace_imports) fprintf(stderr, "[rt] fopen %s (%s) -> %s\n", wpath, mode, f ? "ok" : "falhou");
+    if (!f && diag_once(wpath)) diag("arquivo", "fopen não achou: %s (%s)", wpath, mode);
     if (!f) return 0;
     for (uint32_t i = 3; i < MAX_FILES; i++) if (!gfiles[i]) {
         gfiles[i] = f;
@@ -1161,7 +1175,12 @@ static const Stub stubs[] = {
     {"acmFormatSuggest",5,1}, {"acmStreamOpen",8,1}, {"acmStreamSize",4,1},
     {NULL,0,0}
 };
-static void stub_fn(CPU *c) { const Stub *s = &stubs[imp_cur_data()]; RET_STD(s->nargs, s->ret); }
+static void stub_fn(CPU *c) {
+    const Stub *s = &stubs[imp_cur_data()];
+    static unsigned char seen[256]; uint32_t i = imp_cur_data();
+    if (i < 256 && !seen[i]) { seen[i] = 1; diag("stub", "%s (simulada, devolve %u; chamada de 0x%08x)", s->name, s->ret, RD32(c->esp)); }
+    RET_STD(s->nargs, s->ret);
+}
 
 static void k_SetLastError(CPU *c) { last_error = ARG(0); RET_STD(1, 0); }
 static void k_MultiByteToWideChar(CPU *c) {
@@ -1463,6 +1482,7 @@ void imp_dispatch(CPU *c, uint32_t idx) {
     cur_data = im->data;
     if (!im->fn) {
         fprintf(stderr, "[rt] import não implementado: %s!%s (retorno 0x%08x)\n", im->dll, im->name, RD32(c->esp));
+        diag("falha", "função do Windows não implementada: %s!%s", im->dll, im->name);
         exit(10);
     }
     im->fn(c);
