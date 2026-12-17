@@ -367,6 +367,7 @@ int main(int argc, char **argv) {
     snprintf(logp, sizeof logp, "%s/atv.log", ext);
     freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
     setenv("ATV_USER_DIR", udir, 1);
+    setenv("DXVK_WSI_DRIVER", "SDL2", 1);
     setenv("DXVK_LOG_PATH", ext, 0);
     setenv("DXVK_STATE_CACHE_PATH", ext, 0);
     /* 1º: pasta do app; 2º: /sdcard/ATVsFreestyle/Pure (precisa da permissão

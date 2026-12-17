@@ -657,7 +657,39 @@ static void u_GetKeyboardState(CPU *c) {
 }
 static void u_SetKeyboardState(CPU *c) { RET_STD(1, 1); }
 static void u_GetKeyboardLayout(CPU *c) { RET_STD(1, 0x04090409u); }
-static void u_MapVirtualKeyA(CPU *c) { RET_STD(2, 0); }
+/* MapVirtualKeyA com layout US: 0 VK->scan, 1 scan->VK, 2 VK->caractere, 3 scan->VK (L/R) */
+static const struct { uint8_t sc, vk; } MVK[] = {
+    { 0x01, 0x1B }, { 0x0E, 0x08 }, { 0x0F, 0x09 }, { 0x1C, 0x0D }, { 0x39, 0x20 }, { 0x1D, 0x11 }, { 0x2A, 0x10 },
+    { 0x36, 0x10 }, { 0x38, 0x12 }, { 0x4B, 0x25 }, { 0x48, 0x26 }, { 0x4D, 0x27 }, { 0x50, 0x28 }, { 0x47, 0x24 },
+    { 0x4F, 0x23 }, { 0x53, 0x2E }, { 0x52, 0x2D }, { 0x49, 0x21 }, { 0x51, 0x22 }, { 0x3A, 0x14 },
+    { 0x3B, 0x70 }, { 0x3C, 0x71 }, { 0x3D, 0x72 }, { 0x3E, 0x73 }, { 0x3F, 0x74 }, { 0x40, 0x75 }, { 0x41, 0x76 },
+    { 0x42, 0x77 }, { 0x43, 0x78 }, { 0x44, 0x79 }, { 0x57, 0x7A }, { 0x58, 0x7B },
+    { 0x02, '1' }, { 0x03, '2' }, { 0x04, '3' }, { 0x05, '4' }, { 0x06, '5' }, { 0x07, '6' }, { 0x08, '7' },
+    { 0x09, '8' }, { 0x0A, '9' }, { 0x0B, '0' }, { 0x0C, 0xBD }, { 0x0D, 0xBB },
+    { 0x10, 'Q' }, { 0x11, 'W' }, { 0x12, 'E' }, { 0x13, 'R' }, { 0x14, 'T' }, { 0x15, 'Y' }, { 0x16, 'U' },
+    { 0x17, 'I' }, { 0x18, 'O' }, { 0x19, 'P' }, { 0x1A, 0xDB }, { 0x1B, 0xDD }, { 0x1E, 'A' }, { 0x1F, 'S' },
+    { 0x20, 'D' }, { 0x21, 'F' }, { 0x22, 'G' }, { 0x23, 'H' }, { 0x24, 'J' }, { 0x25, 'K' }, { 0x26, 'L' },
+    { 0x27, 0xBA }, { 0x28, 0xDE }, { 0x29, 0xC0 }, { 0x2B, 0xDC }, { 0x2C, 'Z' }, { 0x2D, 'X' }, { 0x2E, 'C' },
+    { 0x2F, 'V' }, { 0x30, 'B' }, { 0x31, 'N' }, { 0x32, 'M' }, { 0x33, 0xBC }, { 0x34, 0xBE }, { 0x35, 0xBF },
+    { 0x37, 0x6A }, { 0x4A, 0x6D }, { 0x4E, 0x6B } };
+static void u_MapVirtualKeyA(CPU *c) {
+    uint32_t code = ARG(0), mode = ARG(1), r = 0;
+    size_t n = sizeof MVK / sizeof MVK[0];
+    if (mode == 0) {
+        if (code == 0xA0) code = 0x10; else if (code == 0xA2) code = 0x11; else if (code == 0xA4) code = 0x12;
+        if (code == 0xA1) r = 0x36; else if (code == 0xA3) r = 0x1D; else if (code == 0xA5) r = 0x38;
+        else for (size_t i = 0; i < n; i++) if (MVK[i].vk == code) { r = MVK[i].sc; break; }
+    } else if (mode == 1 || mode == 3) {
+        code &= 0xFF; if (code >= 0x80) code &= 0x7F; /* scan estendido (0xE0xx ou DIK 0x80|x) */
+        for (size_t i = 0; i < n; i++) if (MVK[i].sc == code) { r = MVK[i].vk; break; }
+        if (mode == 3) { if (code == 0x2A) r = 0xA0; else if (code == 0x36) r = 0xA1; else if (code == 0x1D) r = 0xA2; else if (code == 0x38) r = 0xA4; }
+    } else if (mode == 2) {
+        if ((code >= '0' && code <= '9') || (code >= 'A' && code <= 'Z')) r = code;
+        else if (code == 0x20 || code == 0x0D || code == 0x08 || code == 0x09 || code == 0x1B) r = code;
+    }
+    { static int k; if (getenv("ATV_PAD_DEBUG") && k++ < 40) fprintf(stderr, "[pad] MapVirtualKey(%x, %u) = %x\n", ARG(0), mode, r); }
+    RET_STD(2, r);
+}
 static void u_MessageBoxW(CPU *c) { fprintf(stderr, "[MessageBoxW]\n"); RET_STD(4, 1); }
 
 /* ---------- rede: desativada (foco no modo campanha) ---------- */
@@ -1352,8 +1384,33 @@ uint32_t imp_register_host(const char *dll, const char *name, ImpFn fn, uint32_t
     return THUNK_BASE + 4 * nimps++;
 }
 
+/* ATV_IMPSTAT_FROM=N: conta as chamadas de import (com o endereço de retorno)
+   entre os quadros N e N+100 e imprime um resumo; serve para ver em que o jogo
+   está parado. */
+extern unsigned g_frame __attribute__((weak));
+static void impstat(CPU *c, uint32_t idx) {
+    static int from = -2, done; static struct { uint32_t idx, ret, n; } tab[4096]; static int nt;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (from == -2) from = getenv("ATV_IMPSTAT_FROM") ? atoi(getenv("ATV_IMPSTAT_FROM")) : -1;
+    if (from < 0 || done || !&g_frame || g_frame < (unsigned)from) return;
+    pthread_mutex_lock(&mu);
+    if (g_frame >= (unsigned)from + 100 && !done) {
+        done = 1;
+        fprintf(stderr, "[impstat] quadros %d..%d\n", from, from + 100);
+        for (int i = 0; i < nt; i++) if (tab[i].n >= 20)
+            fprintf(stderr, "[impstat] %7u %s!%s ret=%08x\n", tab[i].n, imps[tab[i].idx].dll, imps[tab[i].idx].name, tab[i].ret);
+    } else if (!done) {
+        uint32_t ret = RD32(c->esp); int i;
+        for (i = 0; i < nt; i++) if (tab[i].idx == idx && tab[i].ret == ret) break;
+        if (i == nt && nt < 4096) { tab[nt].idx = idx; tab[nt].ret = ret; tab[nt].n = 0; nt++; }
+        if (i < 4096) tab[i].n++;
+    }
+    pthread_mutex_unlock(&mu);
+}
+
 void imp_dispatch(CPU *c, uint32_t idx) {
     Import *im = &imps[idx];
+    impstat(c, idx);
     if (trace_imports > 0 && !(trace_imports == 1 && strchr(im->dll, ':'))) fprintf(stderr, "[imp] %s!%s\n", im->dll, im->name);
     cur_data = im->data;
     if (!im->fn) {
