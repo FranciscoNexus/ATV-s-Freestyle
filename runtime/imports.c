@@ -614,7 +614,7 @@ static void k_LoadLibraryA(CPU *c) {
     if (h) { RET_STD(1, h); return; }
     /* saídas de áudio que não existem aqui: o FMOD tenta a próxima */
     static const char *absent[] = { "dsound3d", "openal32", "wmvcore", "avrt", "wnaspi32", NULL };
-    if ((!ds_DirectSoundCreate8 || !getenv("ATV_DSOUND")) && !strncasecmp(b, "dsound.", 7)) { /* DirectSound ainda experimental */ last_error = 126; RET_STD(1, 0); return; }
+    if ((!ds_DirectSoundCreate8 || getenv("ATV_NO_DSOUND")) && !strncasecmp(b, "dsound.", 7)) { /* ATV_NO_DSOUND=1 desliga o som */ last_error = 126; RET_STD(1, 0); return; }
     for (int i = 0; absent[i]; i++)
         if (!strncasecmp(b, absent[i], strlen(absent[i])) && (b[strlen(absent[i])] == '.' || !b[strlen(absent[i])])) {
             last_error = 126; RET_STD(1, 0); return;
@@ -1212,7 +1212,7 @@ static void k_RaiseException(CPU *c) {
     fprintf(stderr, "[rt] RaiseException(0x%08x) retorno 0x%08x\n", ARG(0), RD32(c->esp));
     exit(8);
 }
-static void u_GetActiveWindow(CPU *c) { c->eax = HWND_MAIN; }
+static void u_GetActiveWindow(CPU *c) { RET_STD(0, HWND_MAIN); }
 static void u_GetWindowThreadProcessId(CPU *c) { if (ARG(1)) WR32(ARG(1), 1); RET_STD(2, 4); }
 static void u_BeginPaint(CPU *c) { memset(M + ARG(1), 0, 64); RET_STD(2, 0); }
 static void u_GetSystemMetrics(CPU *c) { uint32_t i = ARG(0); RET_STD(1, i == 0 ? 1280 : i == 1 ? 720 : 0); }

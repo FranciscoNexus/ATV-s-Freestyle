@@ -268,6 +268,7 @@ static void s_Reset(CPU *c, Obj *o) {
 static void screenshot(IDirect3DDevice9 *dev);
 extern "C" int pad_start_held(void);
 extern "C" volatile uint64_t g_pause_ns;
+extern "C" void ds_pause(int) __attribute__((weak));
 /* Start do controle: congela o jogo (a última imagem fica na tela e o relógio do
    jogo para); outro Start descongela */
 static void start_freeze(void) {
@@ -276,6 +277,7 @@ static void start_freeze(void) {
     int edge = now && !prev; prev = now;
     if (!edge) return;
     fprintf(stderr, "[d3d] congelado pelo Start\n");
+    if (ds_pause) ds_pause(1);
     Uint64 t0 = SDL_GetTicks64();
     for (;;) {
         SDL_Delay(16);
@@ -287,6 +289,7 @@ static void start_freeze(void) {
         prev = now;
     }
     g_pause_ns += (SDL_GetTicks64() - t0) * 1000000ull;
+    if (ds_pause) ds_pause(0);
     fprintf(stderr, "[d3d] descongelado\n");
 }
 static void after_present(IDirect3DDevice9 *dev) {

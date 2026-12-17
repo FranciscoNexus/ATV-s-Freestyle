@@ -18,7 +18,7 @@ javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.ja
 cp "$NATIVE/libmain.so" "$SDL_BUILD/libSDL2.so" "$DXVK_BUILD/src/d3d9/libdxvk_d3d9.so" "$W/apk/lib/arm64-v8a/"
 cp "$W/base.apk" "$W/unaligned.apk"
 (cd "$W/dex" && zip -q -0 "$W/unaligned.apk" classes.dex)
-(cd "$W/apk" && zip -q -0 -r "$W/unaligned.apk" lib)
+(cd "$W/apk" && zip -q -9 -r "$W/unaligned.apk" lib) # comprimido: download menor (extractNativeLibs=true)
 "$BT/zipalign" -f -p 16 "$W/unaligned.apk" "$W/aligned.apk"
 if [ ! -f "$KS" ]; then
   keytool -genkeypair -keystore "$KS" -storepass atvteste -keypass atvteste -alias atv \
