@@ -2,6 +2,8 @@
 # Compila a biblioteca nativa (libmain.so) do APK de teste para arm64-v8a.
 # Uso: android/build_native.sh <GENROOT com gen/ e gen_*> <saída>
 # Requer: NDK em $NDK, SDL2 compilado em $SDL_BUILD, DXVK (d3d9) para Android em $DXVK_BUILD.
+# DXVK: use a v2.6.2 com android/dxvk-2.6.2-android.patch. As versões 3.x exigem
+# VK_KHR_maintenance5/6, que o driver da Adreno (ex.: 735) não tem.
 # O código gerado (gen*) vem do Pure.exe do usuário: o resultado é só para uso
 # pessoal e nunca vai para o repositório.
 set -euo pipefail

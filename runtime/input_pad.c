@@ -21,7 +21,7 @@ static const struct { const char *n; uint16_t b; } NAMES[] = {
 
 struct KeyMapEnt { SDL_Scancode s; uint8_t dik; };
 static uint8_t dik_from_name(const char *name);
-typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; uint8_t keys[4]; int nkeys; } Step;
+typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; uint8_t keys[4]; int nkeys; int allkeys; } Step;
 static Step steps[256];
 static int nsteps = -1;
 
@@ -37,6 +37,7 @@ static void parse_script(void) {
         char *save = NULL;
         for (char *m = strtok_r(names, "+", &save); m; m = strtok_r(NULL, "+", &save)) {
             if (!strcmp(m, "RT")) st.rt = 255;
+            if (!strcmp(m, "ALLKEYS")) st.allkeys = 1; /* teste: todas as teclas menos Esc/Enter/Tab/F1-F4 */
             else if (!strcmp(m, "LT")) st.lt = 255;
             for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
                 if (!strcmp(m, NAMES[i].n)) st.buttons |= NAMES[i].b;
@@ -176,6 +177,11 @@ void pad_keyboard(uint8_t *keys) {
             if (b & B_LEFT) keys[0xCB] = 0x80;
             if (b & B_RIGHT) keys[0xCD] = 0x80;
             for (int j = 0; j < steps[i].nkeys; j++) keys[steps[i].keys[j]] = 0x80;
+            if (steps[i].allkeys)
+                for (size_t k = 0; k < sizeof KEYMAP / sizeof KEYMAP[0]; k++) {
+                    uint8_t d = KEYMAP[k].dik;
+                    if (d != 0x01 && d != 0x1C && d != 0x9C && d != 0x0F && (d < 0x3B || d > 0x3E)) keys[d] = 0x80;
+                }
         }
 }
 
