@@ -160,8 +160,19 @@ static GuestFn find_func(uint32_t a) {
     return NULL;
 }
 
+static pthread_mutex_t fmod_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static int g_fmod_nolock = -1;
+static int fmod_lock(void) {
+    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_nsec += 250000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+    if (pthread_mutex_timedlock(&fmod_mu, &dl) == 0) return 1;
+    static int n; if (n++ < 20) diag("som", "trava do FMOD demorou mais de 250 ms; chamada segue sem ela");
+    return 0;
+}
+
 int g_trace_calls;
 void rt_call(CPU *c, uint32_t t) {
+    if (__builtin_expect(g_fmod_nolock < 0, 0)) g_fmod_nolock = getenv("ATV_FMOD_NOLOCK") != NULL;
     if (g_trace_calls) fprintf(stderr, "[call] %08x esp=%08x\n", t, c->esp);
     if (t >= THUNK_BASE && t < THUNK_BASE + 4 * MAX_IMPORTS) {
         imp_dispatch(c, (t - THUNK_BASE) / 4);
@@ -170,6 +181,17 @@ void rt_call(CPU *c, uint32_t t) {
     if (t >= CALLBACK_BASE && t < CALLBACK_BASE + 0x1000) {
         rt_callback_return(c, t);
         return;
+    }
+    int fmod_locked = 0;
+    if (t >= 0x03000000u && t < 0x03300000u && !g_fmod_nolock) {
+        /* O jogo chama o FMOD de duas threads (principal e a de áudio) sem
+           trava própria. No PC isso quase nunca colide; no celular a lista de
+           grupos de canais do FMOD ficava corrompida e a thread principal
+           girava para sempre. Serializa as chamadas jogo -> FMOD. Se a trava
+           demorar (algum retorno de chamada do FMOD esperando outra thread),
+           segue sem ela em vez de travar. */
+        uint32_t ra = RD32(c->esp);
+        if (ra >= 0x00400000u && ra < 0x00c00000u) fmod_locked = fmod_lock();
     }
     GuestFn f = find_func(t);
     if (!f && RD8(t) == 0xFF && RD8(t + 1) == 0x25) {
@@ -188,9 +210,23 @@ void rt_call(CPU *c, uint32_t t) {
         }
         fprintf(stderr, "\n");
         diag("falha", "sem função no endereço 0x%08x (ret=0x%08x)", t, RD32(c->esp));
+        {   /* chamada virtual: objeto em [esp+4] ou ecx; mostra a vtable */
+            uint32_t o1 = RD32(c->esp + 4), o2 = c->ecx;
+            uint32_t objs[2] = { o1, o2 };
+            for (int k = 0; k < 2; k++) {
+                uint32_t o = objs[k];
+                if (o < 0x10000 || o >= 0xF0000000u) continue;
+                uint32_t vt = RD32(o);
+                diag("falha", "  objeto %s 0x%08x: vtable 0x%08x [%08x %08x %08x %08x] campos %08x %08x %08x",
+                     k ? "ecx" : "[esp+4]", o, vt,
+                     vt >= 0x10000 ? RD32(vt) : 0, vt >= 0x10000 ? RD32(vt + 4) : 0, vt >= 0x10000 ? RD32(vt + 8) : 0, vt >= 0x10000 ? RD32(vt + 12) : 0,
+                     RD32(o + 4), RD32(o + 8), RD32(o + 12));
+            }
+        }
         exit(4);
     }
     f(c);
+    if (fmod_locked) pthread_mutex_unlock(&fmod_mu);
 }
 
 void rt_unimpl(CPU *c, uint32_t addr, const char *what) {

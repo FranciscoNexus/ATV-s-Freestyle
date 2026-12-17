@@ -39,6 +39,51 @@ static double now_s(void) {
 
 static void on_fatal(int sig, siginfo_t *si, void *uc);
 
+/* ATV_PROF=1: perfil por amostragem (SIGPROF a cada 1 ms de CPU). Grava pares
+   (thread, endereço do host) em prof.bin a cada 20 s; analisar com nm. */
+#include <sys/time.h>
+#include <errno.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#define PROF_MAX (1u << 22)
+static uint64_t *prof_buf; static volatile uint32_t prof_n;
+static char prof_path[1200];
+static void on_prof(int sig, siginfo_t *si, void *ucv) {
+    (void)sig; (void)si;
+    ucontext_t *uc = ucv; uint64_t pc;
+#if defined(__x86_64__)
+    pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__aarch64__)
+    pc = (uint64_t)uc->uc_mcontext.pc;
+#else
+    pc = 0;
+#endif
+    static __thread uint64_t tid;
+    if (!tid) { int e = errno; tid = (uint64_t)syscall(SYS_gettid); errno = e; }
+    uint32_t i = __atomic_fetch_add(&prof_n, 1, __ATOMIC_RELAXED);
+    if (i < PROF_MAX / 2) { prof_buf[2 * i] = tid; prof_buf[2 * i + 1] = pc; }
+}
+static void *prof_writer(void *u) {
+    (void)u;
+    for (;;) {
+        sleep(20);
+        uint32_t n = prof_n; if (n > PROF_MAX / 2) n = PROF_MAX / 2;
+        FILE *f = fopen(prof_path, "wb");
+        if (f) { fwrite(prof_buf, 16, n, f); fclose(f); }
+    }
+    return NULL;
+}
+static void prof_start(const char *dir) {
+    prof_buf = calloc(PROF_MAX, 8);
+    snprintf(prof_path, sizeof prof_path, "%s/prof.bin", dir);
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_prof; sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGPROF, &sa, NULL);
+    struct itimerval it = { { 0, 1000 }, { 0, 1000 } };
+    setitimer(ITIMER_PROF, &it, NULL);
+    pthread_t t; pthread_create(&t, NULL, prof_writer, NULL);
+}
+
 void diag_open(const char *dir) {
     if (dinit) return;
     dinit = 1;
@@ -60,6 +105,7 @@ void diag_open(const char *dir) {
     sigaltstack(&ss, NULL);
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
+    if (getenv("ATV_PROF")) prof_start(dir && *dir ? dir : ".");
 }
 
 void diag(const char *cat, const char *fmt, ...) {

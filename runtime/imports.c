@@ -309,30 +309,52 @@ static void k_VirtualFree(CPU *c) { if (ARG(2) & 0x8000u) rt_vfree(ARG(0)); RET_
 static void k_LocalFree(CPU *c) { rt_free(ARG(0)); RET_STD(1, 0); }
 
 /* seções críticas: o índice do mutex do host fica guardado no próprio CRITICAL_SECTION */
-#define MAX_CS 8192
+#define MAX_CS 65536
 static pthread_mutex_t cs_mu[MAX_CS];
-static uint32_t ncs = 1;
+static uint32_t ncs = 1, cs_free[MAX_CS], ncs_free;
 static pthread_mutex_t cs_alloc = PTHREAD_MUTEX_INITIALIZER;
+/* reserva: se as vagas acabarem, todos os CS restantes dividem este mutex
+   (mais lento, mas a exclusão continua valendo) */
+static pthread_mutex_t cs_spare = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+uint32_t rt_cs_count(void) { return ncs - 1 - ncs_free; }
 static pthread_mutex_t *cs_get(uint32_t a) {
     uint32_t id = RD32(a + 20);
     if (id == 0 || id >= MAX_CS || RD32(a) != 0xC5C5C5C5u) {
         pthread_mutex_lock(&cs_alloc);
         id = RD32(a + 20);
         if (id == 0 || id >= MAX_CS || RD32(a) != 0xC5C5C5C5u) {
-            id = ncs++;
-            pthread_mutexattr_t at; pthread_mutexattr_init(&at);
-            pthread_mutexattr_settype(&at, PTHREAD_MUTEX_RECURSIVE);
-            pthread_mutex_init(&cs_mu[id], &at);
+            if (ncs_free) id = cs_free[--ncs_free];
+            else if (ncs < MAX_CS) {
+                id = ncs++;
+                pthread_mutexattr_t at; pthread_mutexattr_init(&at);
+                pthread_mutexattr_settype(&at, PTHREAD_MUTEX_RECURSIVE);
+                pthread_mutex_init(&cs_mu[id], &at);
+            } else {
+                id = MAX_CS; /* sem vaga: usa o mutex reserva */
+                if (diag_once("cs_cheio")) diag("sync", "seções críticas esgotadas (%u); usando mutex compartilhado", MAX_CS);
+            }
             WR32(a, 0xC5C5C5C5u); WR32(a + 20, id);
         }
         pthread_mutex_unlock(&cs_alloc);
     }
-    return &cs_mu[id];
+    return id < MAX_CS ? &cs_mu[id] : &cs_spare;
 }
 static void k_InitializeCriticalSection(CPU *c) { WR32(ARG(0), 0); WR32(ARG(0) + 20, 0); cs_get(ARG(0)); RET_STD(1, 0); }
 static void k_EnterCriticalSection(CPU *c) { pthread_mutex_lock(cs_get(ARG(0))); RET_STD(1, 0); }
 static void k_LeaveCriticalSection(CPU *c) { pthread_mutex_unlock(cs_get(ARG(0))); RET_STD(1, 0); }
-static void k_DeleteCriticalSection(CPU *c) { RET_STD(1, 0); }
+/* DeleteCriticalSection devolve a vaga (antes vazava: depois de 8192 seções
+   o índice passava do fim da tabela e cada Enter criava um mutex novo) */
+static void k_DeleteCriticalSection(CPU *c) {
+    uint32_t a = ARG(0), id = RD32(a + 20);
+    if (RD32(a) == 0xC5C5C5C5u && id > 0 && id < MAX_CS) {
+        pthread_mutex_lock(&cs_alloc);
+        if (RD32(a) == 0xC5C5C5C5u && RD32(a + 20) == id && ncs_free < MAX_CS) {
+            cs_free[ncs_free++] = id; WR32(a, 0); WR32(a + 20, 0);
+        }
+        pthread_mutex_unlock(&cs_alloc);
+    }
+    RET_STD(1, 0);
+}
 
 /* mapeamento de memória anônimo (o FMOD monta seus semáforos com isso):
    CreateFileMappingA(INVALID_HANDLE_VALUE, sa, prot, tamAlto, tamBaixo, nome) */
@@ -1554,6 +1576,9 @@ static void wd_dump(const char *why) {
         st[k] = 0;
         diag("trava", "  thread %d (início 0x%08x): %s %s!%s (volta para 0x%08x), %u chamadas; pilha:%s", i, t->fn,
              t->in ? "DENTRO de" : "depois de", l >= 0 ? imps[l].dll : "-", l >= 0 ? imps[l].name : "-", t->ret, t->ncalls, st);
+        if (!t->in) /* rodando código do jogo: registradores ajudam a achar laços */
+            diag("trava", "    registradores: eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x",
+                 c->eax, c->ebx, c->ecx, c->edx, c->esi, c->edi, c->ebp, c->esp);
     }
 }
 static void *wd_main(void *u) {

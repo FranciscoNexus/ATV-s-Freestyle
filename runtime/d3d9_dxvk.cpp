@@ -73,7 +73,7 @@ static uint32_t g_vtbl[K_COUNT];
 typedef void (*Special)(CPU *c, Obj *o);
 static std::vector<Special> g_special[K_COUNT];
 static SDL_Window *g_window;
-extern "C" { unsigned g_frame; volatile int g_frozen; }
+extern "C" { unsigned g_frame; volatile int g_frozen; uint32_t rt_cs_count(void); }
 static int g_trace_d3d;
 
 static Obj *obj_of(uint32_t g) {
@@ -441,7 +441,7 @@ static void after_present(IDirect3DDevice9 *dev) {
         if (!last) { last = now; lastf = g_frame; }
         else if (now - last >= 5000) {
             char snd[200] = "-"; if (ds_diag_state) ds_diag_state(snd, sizeof snd);
-            diag("estado", "%.1f fps | som: %s", (g_frame - lastf) * 1000.0 / (double)(now - last), snd);
+            diag("estado", "%.1f fps | seções críticas %u | som: %s", (g_frame - lastf) * 1000.0 / (double)(now - last), rt_cs_count(), snd);
             last = now; lastf = g_frame;
         }
     }
