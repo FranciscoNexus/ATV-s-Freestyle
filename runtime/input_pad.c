@@ -1,0 +1,187 @@
+/* XInput: o jogo vê um controle de Xbox 360 no slot 0. Ele é alimentado por
+   (1) um controle real via SDL, (2) o teclado e (3) um roteiro de testes em
+   ATV_PAD="quadro:BOTOES:duração,..." (ex.: "2500:START:10,2700:A:10").
+   No Android, o controle virtual na tela vai alimentar o mesmo estado. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <SDL2/SDL.h>
+#include "rt.h"
+
+extern unsigned g_frame;
+
+enum { B_UP = 0x1, B_DOWN = 0x2, B_LEFT = 0x4, B_RIGHT = 0x8, B_START = 0x10, B_BACK = 0x20,
+       B_LTHUMB = 0x40, B_RTHUMB = 0x80, B_LB = 0x100, B_RB = 0x200,
+       B_A = 0x1000, B_B = 0x2000, B_X = 0x4000, B_Y = 0x8000 };
+
+static const struct { const char *n; uint16_t b; } NAMES[] = {
+    { "UP", B_UP }, { "DOWN", B_DOWN }, { "LEFT", B_LEFT }, { "RIGHT", B_RIGHT },
+    { "START", B_START }, { "BACK", B_BACK }, { "LB", B_LB }, { "RB", B_RB },
+    { "A", B_A }, { "B", B_B }, { "X", B_X }, { "Y", B_Y } };
+
+typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; } Step;
+static Step steps[256];
+static int nsteps = -1;
+
+static void parse_script(void) {
+    nsteps = 0;
+    const char *s = getenv("ATV_PAD");
+    if (!s) return;
+    char buf[4096], *outer = NULL; snprintf(buf, sizeof buf, "%s", s);
+    for (char *tok = strtok_r(buf, ",", &outer); tok && nsteps < 256; tok = strtok_r(NULL, ",", &outer)) {
+        Step st = { 0, 6, 0, 0, 0 };
+        char names[256] = "";
+        if (sscanf(tok, "%u:%255[^:]:%u", &st.frame, names, &st.dur) < 2) continue;
+        char *save = NULL;
+        for (char *m = strtok_r(names, "+", &save); m; m = strtok_r(NULL, "+", &save)) {
+            if (!strcmp(m, "RT")) st.rt = 255;
+            else if (!strcmp(m, "LT")) st.lt = 255;
+            for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
+                if (!strcmp(m, NAMES[i].n)) st.buttons |= NAMES[i].b;
+        }
+        steps[nsteps++] = st;
+    }
+}
+
+static SDL_GameController *pad;
+
+static int16_t clamp16(int v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+
+/* XINPUT_STATE: DWORD pacote; WORD botões; BYTE LT, RT; SHORT LX, LY, RX, RY */
+static void fill_state(uint32_t p) {
+    static uint32_t packet;
+    uint16_t btn = 0; uint8_t lt = 0, rt = 0; int lx = 0, ly = 0, rx = 0, ry = 0;
+    if (nsteps < 0) parse_script();
+    for (int i = 0; i < nsteps; i++)
+        if (g_frame >= steps[i].frame && g_frame < steps[i].frame + steps[i].dur) {
+            btn |= steps[i].buttons;
+            if (steps[i].lt) lt = steps[i].lt;
+            if (steps[i].rt) rt = steps[i].rt;
+        }
+    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER)) {
+        if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
+            if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
+        if (pad) {
+            static const struct { SDL_GameControllerButton s; uint16_t b; } MAP[] = {
+                { SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, B_DOWN },
+                { SDL_CONTROLLER_BUTTON_DPAD_LEFT, B_LEFT }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT },
+                { SDL_CONTROLLER_BUTTON_START, B_START }, { SDL_CONTROLLER_BUTTON_BACK, B_BACK },
+                { SDL_CONTROLLER_BUTTON_LEFTSTICK, B_LTHUMB }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, B_RTHUMB },
+                { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, B_LB }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, B_RB },
+                { SDL_CONTROLLER_BUTTON_A, B_A }, { SDL_CONTROLLER_BUTTON_B, B_B },
+                { SDL_CONTROLLER_BUTTON_X, B_X }, { SDL_CONTROLLER_BUTTON_Y, B_Y } };
+            for (size_t i = 0; i < sizeof MAP / sizeof MAP[0]; i++)
+                if (SDL_GameControllerGetButton(pad, MAP[i].s)) btn |= MAP[i].b;
+            lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+            ly = -SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+            rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
+            ry = -SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+            int a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7; if (a > lt) lt = (uint8_t)a;
+            a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7; if (a > rt) rt = (uint8_t)a;
+        }
+    }
+    if (SDL_WasInit(SDL_INIT_VIDEO)) {
+        const Uint8 *k = SDL_GetKeyboardState(NULL);
+        if (k[SDL_SCANCODE_UP]) ly = 32767;
+        if (k[SDL_SCANCODE_DOWN]) ly = -32768;
+        if (k[SDL_SCANCODE_LEFT]) lx = -32768;
+        if (k[SDL_SCANCODE_RIGHT]) lx = 32767;
+        if (k[SDL_SCANCODE_UP]) btn |= B_UP;
+        if (k[SDL_SCANCODE_DOWN]) btn |= B_DOWN;
+        if (k[SDL_SCANCODE_LEFT]) btn |= B_LEFT;
+        if (k[SDL_SCANCODE_RIGHT]) btn |= B_RIGHT;
+        if (k[SDL_SCANCODE_RETURN]) btn |= B_START | B_A;
+        if (k[SDL_SCANCODE_ESCAPE]) btn |= B_BACK | B_B;
+        if (k[SDL_SCANCODE_SPACE]) btn |= B_A;
+        if (k[SDL_SCANCODE_W]) rt = 255;
+        if (k[SDL_SCANCODE_S]) lt = 255;
+        if (k[SDL_SCANCODE_LSHIFT]) btn |= B_X;
+        if (k[SDL_SCANCODE_Q]) btn |= B_LB;
+        if (k[SDL_SCANCODE_E]) btn |= B_RB;
+    }
+    WR32(p, ++packet);
+    WR16(p + 4, btn); WR8(p + 6, lt); WR8(p + 7, rt);
+    WR16(p + 8, (uint16_t)clamp16(lx)); WR16(p + 10, (uint16_t)clamp16(ly));
+    WR16(p + 12, (uint16_t)clamp16(rx)); WR16(p + 14, (uint16_t)clamp16(ry));
+}
+
+void input_XInputGetState(CPU *c) {
+    static int n; if (getenv("ATV_PAD_DEBUG") && n++ < 5) fprintf(stderr, "[pad] GetState(%u)\n", ARG(0));
+    if (ARG(0) != 0) { RET_STD(2, 1167); return; }
+    fill_state(ARG(1));
+    RET_STD(2, 0);
+}
+void input_XInputSetState(CPU *c) {
+    static int n; if (getenv("ATV_PAD_DEBUG") && n++ < 5) fprintf(stderr, "[pad] SetState(%u, %08x)\n", ARG(0), ARG(1));
+ RET_STD(2, ARG(0) == 0 ? 0 : 1167); }
+/* XINPUT_CAPABILITIES: BYTE tipo, subtipo; WORD flags; XINPUT_GAMEPAD; XINPUT_VIBRATION */
+void input_XInputGetCapabilities(CPU *c) {
+    if (ARG(0) != 0) { RET_STD(3, 1167); return; }
+    uint32_t p = ARG(2);
+    memset(M + p, 0, 20);
+    WR8(p, 1); WR8(p + 1, 1); /* XINPUT_DEVTYPE_GAMEPAD, XINPUT_DEVSUBTYPE_GAMEPAD */
+    WR16(p + 4, 0xF3FF); WR8(p + 6, 255); WR8(p + 7, 255);
+    WR16(p + 8, 0xFFC0); WR16(p + 10, 0xFFC0); WR16(p + 12, 0xFFC0); WR16(p + 14, 0xFFC0);
+    WR16(p + 16, 0xFFFF); WR16(p + 18, 0xFFFF);
+    RET_STD(3, 0);
+}
+
+/* ---------- teclado do DirectInput (códigos DIK) ---------- */
+static const struct { SDL_Scancode s; uint8_t dik; } KEYMAP[] = {
+    { SDL_SCANCODE_ESCAPE, 0x01 }, { SDL_SCANCODE_1, 0x02 }, { SDL_SCANCODE_2, 0x03 }, { SDL_SCANCODE_3, 0x04 },
+    { SDL_SCANCODE_4, 0x05 }, { SDL_SCANCODE_5, 0x06 }, { SDL_SCANCODE_6, 0x07 }, { SDL_SCANCODE_7, 0x08 },
+    { SDL_SCANCODE_8, 0x09 }, { SDL_SCANCODE_9, 0x0A }, { SDL_SCANCODE_0, 0x0B }, { SDL_SCANCODE_BACKSPACE, 0x0E },
+    { SDL_SCANCODE_TAB, 0x0F }, { SDL_SCANCODE_Q, 0x10 }, { SDL_SCANCODE_W, 0x11 }, { SDL_SCANCODE_E, 0x12 },
+    { SDL_SCANCODE_R, 0x13 }, { SDL_SCANCODE_T, 0x14 }, { SDL_SCANCODE_Y, 0x15 }, { SDL_SCANCODE_U, 0x16 },
+    { SDL_SCANCODE_I, 0x17 }, { SDL_SCANCODE_O, 0x18 }, { SDL_SCANCODE_P, 0x19 }, { SDL_SCANCODE_RETURN, 0x1C },
+    { SDL_SCANCODE_LCTRL, 0x1D }, { SDL_SCANCODE_A, 0x1E }, { SDL_SCANCODE_S, 0x1F }, { SDL_SCANCODE_D, 0x20 },
+    { SDL_SCANCODE_F, 0x21 }, { SDL_SCANCODE_G, 0x22 }, { SDL_SCANCODE_H, 0x23 }, { SDL_SCANCODE_J, 0x24 },
+    { SDL_SCANCODE_K, 0x25 }, { SDL_SCANCODE_L, 0x26 }, { SDL_SCANCODE_LSHIFT, 0x2A }, { SDL_SCANCODE_Z, 0x2C },
+    { SDL_SCANCODE_X, 0x2D }, { SDL_SCANCODE_C, 0x2E }, { SDL_SCANCODE_V, 0x2F }, { SDL_SCANCODE_B, 0x30 },
+    { SDL_SCANCODE_N, 0x31 }, { SDL_SCANCODE_M, 0x32 }, { SDL_SCANCODE_RSHIFT, 0x36 }, { SDL_SCANCODE_LALT, 0x38 },
+    { SDL_SCANCODE_SPACE, 0x39 }, { SDL_SCANCODE_F1, 0x3B }, { SDL_SCANCODE_F2, 0x3C }, { SDL_SCANCODE_F3, 0x3D },
+    { SDL_SCANCODE_F4, 0x3E }, { SDL_SCANCODE_KP_ENTER, 0x9C }, { SDL_SCANCODE_RCTRL, 0x9D },
+    { SDL_SCANCODE_UP, 0xC8 }, { SDL_SCANCODE_LEFT, 0xCB }, { SDL_SCANCODE_RIGHT, 0xCD }, { SDL_SCANCODE_DOWN, 0xD0 },
+    { SDL_SCANCODE_HOME, 0xC7 }, { SDL_SCANCODE_END, 0xCF }, { SDL_SCANCODE_DELETE, 0xD3 } };
+
+/* estado atual das 256 teclas: teclado real + roteiro (START/A = Enter, B = Esc, setas) */
+void pad_keyboard(uint8_t *keys) {
+    memset(keys, 0, 256);
+    if (SDL_WasInit(SDL_INIT_VIDEO)) {
+        const Uint8 *k = SDL_GetKeyboardState(NULL);
+        for (size_t i = 0; i < sizeof KEYMAP / sizeof KEYMAP[0]; i++)
+            if (k[KEYMAP[i].s]) keys[KEYMAP[i].dik] = 0x80;
+    }
+    if (nsteps < 0) parse_script();
+    for (int i = 0; i < nsteps; i++)
+        if (g_frame >= steps[i].frame && g_frame < steps[i].frame + steps[i].dur) {
+            uint16_t b = steps[i].buttons;
+            if (b & (B_START | B_A)) keys[0x1C] = 0x80;
+            if (b & (B_B | B_BACK)) keys[0x01] = 0x80;
+            if (b & B_UP) keys[0xC8] = 0x80;
+            if (b & B_DOWN) keys[0xD0] = 0x80;
+            if (b & B_LEFT) keys[0xCB] = 0x80;
+            if (b & B_RIGHT) keys[0xCD] = 0x80;
+        }
+}
+
+/* ---------- GetKeyboardState do Windows (códigos VK) ---------- */
+void pad_vk_keyboard(uint8_t *vk) {
+    uint8_t dik[256]; pad_keyboard(dik);
+    static const struct { uint8_t dik, vk; } T[] = {
+        { 0x01, 0x1B }, { 0x0E, 0x08 }, { 0x0F, 0x09 }, { 0x1C, 0x0D }, { 0x9C, 0x0D }, { 0x39, 0x20 },
+        { 0x1D, 0x11 }, { 0x9D, 0x11 }, { 0x2A, 0x10 }, { 0x36, 0x10 }, { 0x38, 0x12 },
+        { 0xCB, 0x25 }, { 0xC8, 0x26 }, { 0xCD, 0x27 }, { 0xD0, 0x28 }, { 0xC7, 0x24 }, { 0xCF, 0x23 }, { 0xD3, 0x2E },
+        { 0x3B, 0x70 }, { 0x3C, 0x71 }, { 0x3D, 0x72 }, { 0x3E, 0x73 },
+        { 0x02, '1' }, { 0x03, '2' }, { 0x04, '3' }, { 0x05, '4' }, { 0x06, '5' }, { 0x07, '6' }, { 0x08, '7' },
+        { 0x09, '8' }, { 0x0A, '9' }, { 0x0B, '0' },
+        { 0x10, 'Q' }, { 0x11, 'W' }, { 0x12, 'E' }, { 0x13, 'R' }, { 0x14, 'T' }, { 0x15, 'Y' }, { 0x16, 'U' },
+        { 0x17, 'I' }, { 0x18, 'O' }, { 0x19, 'P' }, { 0x1E, 'A' }, { 0x1F, 'S' }, { 0x20, 'D' }, { 0x21, 'F' },
+        { 0x22, 'G' }, { 0x23, 'H' }, { 0x24, 'J' }, { 0x25, 'K' }, { 0x26, 'L' }, { 0x2C, 'Z' }, { 0x2D, 'X' },
+        { 0x2E, 'C' }, { 0x2F, 'V' }, { 0x30, 'B' }, { 0x31, 'N' }, { 0x32, 'M' } };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
+        if (dik[T[i].dik]) vk[T[i].vk] = 0x80;
+    if (dik[0x2A]) vk[0xA0] = 0x80;
+    if (dik[0x36]) vk[0xA1] = 0x80;
+    if (dik[0x1D]) vk[0xA2] = 0x80;
+}

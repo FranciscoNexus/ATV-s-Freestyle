@@ -396,9 +396,24 @@ static void k_CloseHandle(CPU *c) {
 
 /* threads */
 typedef struct { CPU *c; uint32_t fn, arg; Handle *h; } ThreadStart;
+static __thread Handle *cur_thread_h;
+static void thread_finish(Handle *h, uint32_t code) {
+    if (!h) return;
+    pthread_mutex_lock(&h->mu);
+    h->exit_code = code; h->signaled = 1;
+    pthread_cond_broadcast(&h->cv);
+    pthread_mutex_unlock(&h->mu);
+}
+/* ExitThread/_endthreadex: marca a thread como terminada e sai dela */
+static void k_ExitThread(CPU *c) {
+    if (!cur_thread_h) { fprintf(stderr, "[rt] ExitThread na thread principal\n"); exit((int)ARG(0)); }
+    thread_finish(cur_thread_h, ARG(0));
+    pthread_exit(NULL);
+}
 static void *thread_main(void *p) {
     ThreadStart *ts = p;
     cur_cpu = ts->c;
+    cur_thread_h = ts->h;
     uint32_t args[1] = { ts->arg };
     uint32_t r = rt_guest_call(ts->c, ts->fn, 1, args);
     pthread_mutex_lock(&ts->h->mu);
@@ -632,7 +647,12 @@ static void u_TranslateMessage(CPU *c) { RET_STD(1, 0); }
 static void u_DispatchMessageA(CPU *c) { RET_STD(1, 0); }
 static void u_DefWindowProcA(CPU *c) { RET_STD(4, 0); }
 static void u_PostQuitMessage(CPU *c) { RET_STD(1, 0); }
-static void u_GetKeyboardState(CPU *c) { memset(M + ARG(0), 0, 256); RET_STD(1, 1); }
+void pad_vk_keyboard(uint8_t *keys) __attribute__((weak)); /* input_pad.c */
+static void u_GetKeyboardState(CPU *c) {
+    memset(M + ARG(0), 0, 256);
+    if (pad_vk_keyboard) pad_vk_keyboard(M + ARG(0));
+    RET_STD(1, 1);
+}
 static void u_SetKeyboardState(CPU *c) { RET_STD(1, 1); }
 static void u_GetKeyboardLayout(CPU *c) { RET_STD(1, 0x04090409u); }
 static void u_MapVirtualKeyA(CPU *c) { RET_STD(2, 0); }
@@ -979,7 +999,7 @@ static const Impl impls[] = {
     K(InterlockedCompareExchange), K(VirtualAlloc), K(VirtualFree), K(LocalFree),
     K(InitializeCriticalSection), K(EnterCriticalSection), K(LeaveCriticalSection), K(DeleteCriticalSection),
     K(CreateEventA), K(SetEvent), K(ResetEvent), K(CreateMutexA), K(ReleaseMutex), K(CreateSemaphoreA),
-    K(ReleaseSemaphore), K(WaitForSingleObject), K(WaitForMultipleObjects), K(CloseHandle), K(CreateThread),
+    K(ReleaseSemaphore), K(WaitForSingleObject), K(WaitForMultipleObjects), K(CloseHandle), K(CreateThread), K(ExitThread),
     K(GetExitCodeThread), K(ResumeThread), K(SuspendThread), K(SetThreadPriority), K(SetThreadAffinityMask),
     K(TerminateProcess), K(CreateFileA), K(ReadFile), K(WriteFile), K(GetOverlappedResult), K(SetFilePointer),
     K(GetFileSize), K(DeleteFileA), K(CreateDirectoryA), K(RemoveDirectoryA), K(GetCurrentDirectoryA),

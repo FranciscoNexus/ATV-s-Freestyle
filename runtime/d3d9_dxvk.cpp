@@ -22,8 +22,9 @@ extern "C" {
 #include "rt.h"
 ImpFn d3d_lookup(const char *name);
 void input_DirectInput8Create(CPU *c);
-void input_XInput2(CPU *c);
-void input_XInput3(CPU *c);
+void input_XInputGetState(CPU *c);
+void input_XInputSetState(CPU *c);
+void input_XInputGetCapabilities(CPU *c);
 void rt_map_path(const char *win, char *out, size_t n);
 uint32_t hlsl_compile(const char *src, uint32_t len, const char *entry, const char *profile, uint32_t defines,
                       uint32_t *out_code, uint32_t *out_size, char *err, size_t errn) __attribute__((weak));
@@ -70,7 +71,7 @@ static uint32_t g_vtbl[K_COUNT];
 typedef void (*Special)(CPU *c, Obj *o);
 static std::vector<Special> g_special[K_COUNT];
 static SDL_Window *g_window;
-static unsigned g_frame;
+extern "C" { unsigned g_frame; }
 static int g_trace_d3d;
 
 static Obj *obj_of(uint32_t g) {
@@ -124,7 +125,7 @@ static void forget(Obj *o) {
 /* ---------- janela do host (SDL2; no DXVK nativo HWND = SDL_Window*) ---------- */
 static HWND host_window(uint32_t w = 0, uint32_t h = 0) {
     if (!g_window) {
-        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0)
+        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0)
             fprintf(stderr, "[d3d] SDL_Init falhou: %s\n", SDL_GetError());
         g_window = SDL_CreateWindow("ATV's Freestyle", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                     w ? (int)w : 1280, h ? (int)h : 720, SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN);
@@ -869,8 +870,9 @@ static void x_Float16To32Array(CPU *c) {
 extern "C" ImpFn d3d_lookup(const char *name) {
     static const struct { const char *n; ImpFn f; } t[] = {
         { "DirectInput8Create", input_DirectInput8Create },
-        { "XInputGetState", input_XInput2 }, { "XInputSetState", input_XInput2 },
-        { "XInputGetCapabilities", input_XInput3 }, { "#2", input_XInput2 }, { "#3", input_XInput2 },
+        { "XInputGetState", input_XInputGetState }, { "XInputSetState", input_XInputSetState },
+        { "XInputGetCapabilities", input_XInputGetCapabilities },
+        { "#2", input_XInputGetState }, { "#3", input_XInputSetState }, { "#4", input_XInputGetCapabilities },
         { "Direct3DCreate9", x_Direct3DCreate9 },
         { "D3DXCreateTextureFromFileInMemory", x_CreateTexFromMem },
         { "D3DXCreateCubeTextureFromFileInMemory", x_CreateCubeFromMem },
