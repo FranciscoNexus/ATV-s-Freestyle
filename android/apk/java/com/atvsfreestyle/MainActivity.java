@@ -1,4 +1,4 @@
-package com.francisconexus.atvsfreestyle;
+package com.atvsfreestyle;
 
 import android.content.Intent;
 import android.net.Uri;

@@ -362,7 +362,7 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     static char gdir[1024], udir[1024], logp[1024];
     const char *ext = SDL_AndroidGetExternalStoragePath();
-    if (!ext) ext = "/sdcard/Android/data/com.francisconexus.atvsfreestyle/files";
+    if (!ext) ext = "/sdcard/Android/data/com.atvsfreestyle/files";
     snprintf(udir, sizeof udir, "%s/userdata", ext);
     snprintf(logp, sizeof logp, "%s/atv.log", ext);
     freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
