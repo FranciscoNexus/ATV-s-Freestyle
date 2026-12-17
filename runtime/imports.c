@@ -111,6 +111,7 @@ typedef struct {
     uint32_t exit_code;
     DIR *dir; char pattern[256], dirpath[4096];
     int owner_tid, recursion;
+    int closed; /* thread: CloseHandle já chamado */
 } Handle;
 
 #define MAX_HANDLES 4096
@@ -395,8 +396,15 @@ static void k_ReleaseSemaphore(CPU *c) {
     Handle *h = h_get(ARG(0));
     if (h) {
         pthread_mutex_lock(&h->mu);
+        int add = (int)ARG(1);
+        if (add <= 0 || (int64_t)h->count + add > (int64_t)h->max) {
+            /* como no Windows: passar do máximo falha e não muda a contagem */
+            pthread_mutex_unlock(&h->mu);
+            if (diag_once("sem_max")) diag("sync", "ReleaseSemaphore passaria do máximo (%d+%d > %d), recusado como no Windows", h->count, add, h->max);
+            last_error = 298; RET_STD(3, 0); return;
+        }
         if (ARG(2)) WR32(ARG(2), (uint32_t)h->count);
-        h->count += (int)ARG(1);
+        h->count += add;
         pthread_cond_broadcast(&h->cv);
         pthread_mutex_unlock(&h->mu);
     }
@@ -426,6 +434,12 @@ static void k_CloseHandle(CPU *c) {
         if (h->type == H_FILE && h->f) fclose(h->f);
         if (h->type == H_FIND && h->dir) closedir(h->dir);
         if (h->type != H_THREAD) h->type = H_FREE;
+        else {
+            pthread_mutex_lock(&h->mu);
+            int done = h->signaled; h->closed = 1;
+            pthread_mutex_unlock(&h->mu);
+            if (done) h->type = H_FREE; /* a thread já terminou: libera a vaga */
+        }
     }
     RET_STD(1, 1);
 }
@@ -434,12 +448,31 @@ static void k_CloseHandle(CPU *c) {
 typedef struct { CPU *c; uint32_t fn, arg; Handle *h; } ThreadStart;
 static __thread Handle *cur_thread_h;
 static __thread uint32_t wd_fn;
+static void wd_leave(void);
+/* mutexes que a thread ainda segurava ficam "abandonados": no Windows a próxima
+   espera recebe o mutex; aqui soltamos para ninguém travar */
+static void release_abandoned(int tid) {
+    for (uint32_t i = 1; i < MAX_HANDLES; i++) {
+        Handle *m = &handles[i];
+        if (m->type != H_MUTEX || m->owner_tid != tid) continue;
+        pthread_mutex_lock(&m->mu);
+        if (m->type == H_MUTEX && m->owner_tid == tid) {
+            m->owner_tid = 0; m->recursion = 0; pthread_cond_broadcast(&m->cv);
+            diag("sync", "thread %d terminou segurando um mutex; liberado", tid);
+        }
+        pthread_mutex_unlock(&m->mu);
+    }
+}
 static void thread_finish(Handle *h, uint32_t code) {
+    wd_leave();
+    if (cur_cpu) release_abandoned(cur_cpu->thread_id);
     if (!h) return;
     pthread_mutex_lock(&h->mu);
     h->exit_code = code; h->signaled = 1;
+    int closed = h->closed;
     pthread_cond_broadcast(&h->cv);
     pthread_mutex_unlock(&h->mu);
+    if (closed) h->type = H_FREE; /* o jogo já fechou o handle: libera a vaga */
 }
 /* ExitThread/_endthreadex: marca a thread como terminada e sai dela */
 static void k_ExitThread(CPU *c) {
@@ -454,11 +487,9 @@ static void *thread_main(void *p) {
     wd_fn = ts->fn;
     uint32_t args[1] = { ts->arg };
     uint32_t r = rt_guest_call(ts->c, ts->fn, 1, args);
-    pthread_mutex_lock(&ts->h->mu);
-    ts->h->exit_code = r; ts->h->signaled = 1;
-    pthread_cond_broadcast(&ts->h->cv);
-    pthread_mutex_unlock(&ts->h->mu);
+    Handle *h = ts->h;
     free(ts);
+    thread_finish(h, r);
     return NULL;
 }
 static uint32_t spawn(uint32_t fn, uint32_t arg, uint32_t stack, uint32_t tid_out) {
@@ -469,7 +500,16 @@ static uint32_t spawn(uint32_t fn, uint32_t arg, uint32_t stack, uint32_t tid_ou
     ts->fn = fn; ts->arg = arg; ts->h = h_get(h);
     if (tid_out) WR32(tid_out, (uint32_t)ts->c->thread_id * 4);
     if (trace_imports) fprintf(stderr, "[rt] nova thread fn=0x%08x\n", fn);
-    pthread_create(&ts->h->th, NULL, thread_main, ts);
+    pthread_attr_t at; pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); /* ninguém faz join: libera a pilha do host ao sair */
+    pthread_attr_setstacksize(&at, 8u << 20);
+    int e = pthread_create(&ts->h->th, &at, thread_main, ts);
+    pthread_attr_destroy(&at);
+    if (e) {
+        diag("falha", "não consegui criar a thread fn=0x%08x (erro %d)", fn, e);
+        ts->h->signaled = 1; free(ts); /* a espera por ela não trava */
+        last_error = 8; return 0;
+    }
     return h;
 }
 static void k_CreateThread(CPU *c) { RET_STD(6, spawn(ARG(2), ARG(3), ARG(1), ARG(5))); }
@@ -501,19 +541,31 @@ static void k_CreateFileA(CPU *c) {
     uint32_t h = h_new(H_FILE); h_get(h)->f = f;
     RET_STD(7, h);
 }
-static void k_ReadFile(CPU *c) {
+/* ReadFile/WriteFile: com OVERLAPPED, a posição vem de Offset/OffsetHigh da
+   estrutura (o jogo avança ela sozinho, sem SetFilePointer) e o hEvent é
+   sinalizado ao terminar. O mutex do handle protege busca+leitura entre threads. */
+static size_t file_io(CPU *c, int wr) {
     Handle *h = h_get(ARG(0));
-    size_t n = h && h->f ? fread(M + ARG(1), 1, ARG(2), h->f) : 0;
+    if (!h) return (size_t)-1;
+    uint32_t ov = ARG(4);
+    if (!h->f) { if (ARG(3)) WR32(ARG(3), 0); return 0; }
+    pthread_mutex_lock(&h->mu);
+    if (ov) fseeko(h->f, (off_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)), SEEK_SET);
+    else if (wr) fseeko(h->f, 0, SEEK_CUR); /* troca leitura->escrita no mesmo FILE */
+    size_t n = wr ? fwrite(M + ARG(1), 1, ARG(2), h->f) : fread(M + ARG(1), 1, ARG(2), h->f);
+    if (!wr && n < ARG(2)) clearerr(h->f);
+    if (wr && ov) fflush(h->f);
+    pthread_mutex_unlock(&h->mu);
     if (ARG(3)) WR32(ARG(3), (uint32_t)n);
-    if (ARG(4)) { WR32(ARG(4), 0); WR32(ARG(4) + 4, (uint32_t)n); }
-    RET_STD(5, h != NULL);
+    if (ov) {
+        WR32(ov, 0); WR32(ov + 4, (uint32_t)n);
+        uint32_t ev = RD32(ov + 16) & ~1u;
+        if (ev) rt_set_event(ev);
+    }
+    return n;
 }
-static void k_WriteFile(CPU *c) {
-    Handle *h = h_get(ARG(0));
-    size_t n = h && h->f ? fwrite(M + ARG(1), 1, ARG(2), h->f) : 0;
-    if (ARG(3)) WR32(ARG(3), (uint32_t)n);
-    RET_STD(5, h != NULL);
-}
+static void k_ReadFile(CPU *c) { size_t n = file_io(c, 0); if (n == (size_t)-1) { last_error = 6; RET_STD(5, 0); } else RET_STD(5, 1); }
+static void k_WriteFile(CPU *c) { size_t n = file_io(c, 1); if (n == (size_t)-1) { last_error = 6; RET_STD(5, 0); } else RET_STD(5, 1); }
 static void k_GetOverlappedResult(CPU *c) {
     if (ARG(2)) WR32(ARG(2), RD32(ARG(1) + 4));
     RET_STD(4, 1);
@@ -1481,7 +1533,7 @@ static void impstat(CPU *c, uint32_t idx) {
    Cada thread do jogo anota a última função do Windows que chamou. Se nenhum
    quadro for apresentado por 6 s (fora do Start), o vigia escreve no diag.log
    o que cada thread estava fazendo. */
-#define WD_MAX 64
+#define WD_MAX 256
 static struct WdThread { CPU *c; uint32_t fn; volatile int last; volatile uint32_t ret; volatile int in; volatile uint32_t ncalls; } wd[WD_MAX];
 static int wd_n;
 static __thread int wd_slot = -1;
@@ -1491,6 +1543,7 @@ static void wd_dump(const char *why) {
     diag("trava", "%s; threads:", why);
     for (int i = 0; i < wd_n; i++) {
         struct WdThread *t = &wd[i];
+        if (!t->c) continue; /* vaga de thread que já terminou */
         int l = t->last;
         char st[200]; int k = 0;
         CPU *c = t->c;
@@ -1520,7 +1573,7 @@ static void *wd_main(void *u) {
             wd_dump(why);
             /* quem ainda chama funções do Windows (laço) e quem parou */
             for (int i = 0; i < wd_n; i++) {
-                if (still == 30) diag("trava", "  thread %d fez %u chamadas nos últimos 24 s", i, wd[i].ncalls - lastcalls[i]);
+                if (still == 30 && wd[i].c) diag("trava", "  thread %d fez %u chamadas nos últimos 24 s", i, wd[i].ncalls - lastcalls[i]);
                 lastcalls[i] = wd[i].ncalls;
             }
             reported = 1;
@@ -1534,11 +1587,19 @@ static inline void wd_enter(CPU *c, uint32_t idx) {
         pthread_mutex_lock(&wd_mu);
         static int started;
         if (!started) { started = 1; pthread_t t; pthread_create(&t, NULL, wd_main, NULL); }
-        if (wd_n < WD_MAX) { wd_slot = wd_n++; wd[wd_slot].c = c; wd[wd_slot].fn = wd_fn; }
+        int s = -1;
+        for (int i = 0; i < wd_n; i++) if (!wd[i].c) { s = i; break; } /* reaproveita vaga de thread encerrada */
+        if (s < 0 && wd_n < WD_MAX) s = wd_n++;
+        if (s >= 0) { wd_slot = s; memset(&wd[s], 0, sizeof wd[s]); wd[s].c = c; wd[s].fn = wd_fn; wd[s].last = -1; }
         else wd_slot = WD_MAX;
         pthread_mutex_unlock(&wd_mu);
     }
     if (wd_slot < WD_MAX) { struct WdThread *t = &wd[wd_slot]; t->last = (int)idx; t->ret = RD32(c->esp); t->in = 1; t->ncalls++; }
+}
+
+static void wd_leave(void) {
+    if (wd_slot >= 0 && wd_slot < WD_MAX) { pthread_mutex_lock(&wd_mu); wd[wd_slot].c = NULL; pthread_mutex_unlock(&wd_mu); }
+    wd_slot = WD_MAX;
 }
 
 void imp_dispatch(CPU *c, uint32_t idx) {

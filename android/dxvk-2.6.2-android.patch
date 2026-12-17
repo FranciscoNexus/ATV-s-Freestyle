@@ -1,21 +1,55 @@
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index c451009..ec49486 100644
+index c451009..509330f 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
-@@ -7578,7 +7578,8 @@ namespace dxvk {
+@@ -7573,12 +7573,40 @@ namespace dxvk {
+       if (UseProgrammableVS())
+         vertexShader = m_state.vertexShader;
+ 
++      // ATV: sem suporte a R16G16_SSCALED (Adreno), SHORT2 vai como SNORM e o
++      // vertex shader multiplica por 32767 nas entradas marcadas aqui.
++      static int atvShortEmu = -1;
++      if (atvShortEmu < 0) {
++        auto ff = m_dxvkDevice->getFormatFeatures(VK_FORMAT_R16G16_SSCALED);
++        atvShortEmu = !(ff.buffer & VK_FORMAT_FEATURE_2_VERTEX_BUFFER_BIT) || env::getEnvVar("ATV_SHORT2_EMU") == "1";
++        if (atvShortEmu) Logger::warn("ATV: SHORT2 emulado como SNORM x 32767 no vertex shader");
++      }
++      uint32_t atvShortMask = 0;
++      if (atvShortEmu && vertexShader != nullptr) {
++        const auto& visgn = GetCommonShader(vertexShader)->GetIsgn();
++        for (uint32_t i = 0; i < visgn.elemCount && i < 16; i++) {
++          for (const auto& element : m_state.vertexDecl->GetElements()) {
++            DxsoSemantic es = { static_cast<DxsoUsage>(element.Usage), element.UsageIndex };
++            if (es.usage == DxsoUsage::PositionT) es.usage = DxsoUsage::Position;
++            if (es == visgn.elems[i].semantic) {
++              if (element.Type == D3DDECLTYPE_SHORT2) atvShortMask |= 1u << i;
++              break;
++            }
++          }
++        }
++      }
++      { static bool told = false; if (atvShortMask && !told) { told = true; Logger::warn(str::format("ATV: primeira entrada SHORT2 convertida (mascara ", atvShortMask, ")")); } }
++      if (m_specInfo.set<SpecVertexShortScale>(atvShortMask))
++        m_flags.set(D3D9DeviceFlag::DirtySpecializationEntries);
++
+       EmitCs([
+         &cIaState         = m_iaState,
          cVertexDecl       = std::move(vertexDecl),
          cVertexShader     = std::move(vertexShader),
          cStreamsInstanced = m_instancedData,
 -        cStreamFreq       = streamFreq
 +        cStreamFreq       = streamFreq,
-+        cAtvDev           = m_dxvkDevice.ptr()
++        cAtvDev           = m_dxvkDevice.ptr(),
++        cAtvShortMask     = atvShortMask
        ] (DxvkContext* ctx) {
          cIaState.streamsInstanced = cStreamsInstanced;
          cIaState.streamsUsed      = 0;
-@@ -7614,6 +7615,20 @@ namespace dxvk {
+@@ -7614,6 +7642,22 @@ namespace dxvk {
                attrib.binding = uint32_t(element.Stream);
                attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
                attrib.offset  = element.Offset;
++              if ((cAtvShortMask >> i) & 1u)
++                attrib.format = VK_FORMAT_R16G16_SNORM;
 +#ifdef __ANDROID__
 +              {
 +                /* ATV: avisa (uma vez por formato) quando a GPU não aceita o
@@ -33,6 +67,59 @@ index c451009..ec49486 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
+diff --git a/src/d3d9/d3d9_spec_constants.h b/src/d3d9/d3d9_spec_constants.h
+index 8732d7c..4ec07c0 100644
+--- a/src/d3d9/d3d9_spec_constants.h
++++ b/src/d3d9/d3d9_spec_constants.h
+@@ -32,6 +32,8 @@ namespace dxvk {
+ 
+     SpecClipPlaneCount,     // 3 bits for 6 clip planes       | Bits : 3
+ 
++    SpecVertexShortScale,   // ATV: 1 bit para 16 entradas do VS (SHORT2 lido como SNORM) | Bits: 16
++
+     SpecConstantCount,
+   };
+ 
+@@ -48,7 +50,7 @@ namespace dxvk {
+   struct D3D9SpecializationInfo {
+     static constexpr uint32_t MaxSpecDwords = 6;
+ 
+-    static constexpr uint32_t MaxUBODwords  = 5;
++    static constexpr uint32_t MaxUBODwords  = 6;
+     static constexpr size_t UBOSize = MaxUBODwords * sizeof(uint32_t);
+ 
+     static constexpr std::array<BitfieldPosition, SpecConstantCount> Layout{{
+@@ -72,6 +74,7 @@ namespace dxvk {
+       { 4, 16, 16 }, // Fetch4
+ 
+       { 5, 0, 3 },   // ClipPlaneCount
++      { 5, 3, 16 },  // VertexShortScale (ATV)
+     }};
+ 
+     template <D3D9SpecConstantId Id, typename T>
+diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
+index 7c67eed..68fb33e 100644
+--- a/src/dxso/dxso_compiler.cpp
++++ b/src/dxso/dxso_compiler.cpp
+@@ -3263,6 +3263,18 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+ 
+       DxsoRegisterValue indexVal = this->emitValueLoad(inputPtr);
+ 
++      if (m_programInfo.type() == DxsoProgramType::VertexShader) {
++        // ATV: GPUs sem R16G16_SSCALED (Adreno) recebem SHORT2 como SNORM;
++        // aqui o valor volta à escala inteira original (x,y * 32767).
++        uint32_t fType = m_module.defFloatType(32);
++        uint32_t bit   = m_spec.get(m_module, m_specUbo, SpecVertexShortScale, slot, 1);
++        uint32_t cond  = m_module.opINotEqual(m_module.defBoolType(), bit, m_module.constu32(0));
++        uint32_t f     = m_module.opSelect(fType, cond, m_module.constf32(32767.0f), m_module.constf32(1.0f));
++        std::array<uint32_t, 4> comps = { f, f, m_module.constf32(1.0f), m_module.constf32(1.0f) };
++        uint32_t scale = m_module.opCompositeConstruct(getVectorTypeId(indexVal.type), 4, comps.data());
++        indexVal.id = m_module.opFMul(getVectorTypeId(indexVal.type), indexVal.id, scale);
++      }
++
+       DxsoRegisterValue workingReg;
+       workingReg.type = indexVal.type;
+ 
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
 index 45da633..3ed5b70 100644
 --- a/src/dxvk/dxvk_presenter.cpp
