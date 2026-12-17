@@ -73,7 +73,7 @@ static uint32_t g_vtbl[K_COUNT];
 typedef void (*Special)(CPU *c, Obj *o);
 static std::vector<Special> g_special[K_COUNT];
 static SDL_Window *g_window;
-extern "C" { unsigned g_frame; }
+extern "C" { unsigned g_frame; volatile int g_frozen; }
 static int g_trace_d3d;
 
 static Obj *obj_of(uint32_t g) {
@@ -334,6 +334,7 @@ static void start_freeze(void) {
     int edge = now && !prev; prev = now;
     if (!edge) return;
     fprintf(stderr, "[d3d] congelado pelo Start\n");
+    g_frozen = 1;
     if (ds_pause) ds_pause(1);
     Uint64 t0 = SDL_GetTicks64();
     for (;;) {
@@ -348,6 +349,7 @@ static void start_freeze(void) {
     g_pause_ns += (SDL_GetTicks64() - t0) * 1000000ull;
     if (ds_pause) ds_pause(0);
     fprintf(stderr, "[d3d] descongelado\n");
+    g_frozen = 0;
 }
 static void after_present(IDirect3DDevice9 *dev) {
     g_frame++;

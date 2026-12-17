@@ -433,6 +433,7 @@ static void k_CloseHandle(CPU *c) {
 /* threads */
 typedef struct { CPU *c; uint32_t fn, arg; Handle *h; } ThreadStart;
 static __thread Handle *cur_thread_h;
+static __thread uint32_t wd_fn;
 static void thread_finish(Handle *h, uint32_t code) {
     if (!h) return;
     pthread_mutex_lock(&h->mu);
@@ -450,6 +451,7 @@ static void *thread_main(void *p) {
     ThreadStart *ts = p;
     cur_cpu = ts->c;
     cur_thread_h = ts->h;
+    wd_fn = ts->fn;
     uint32_t args[1] = { ts->arg };
     uint32_t r = rt_guest_call(ts->c, ts->fn, 1, args);
     pthread_mutex_lock(&ts->h->mu);
@@ -1475,9 +1477,74 @@ static void impstat(CPU *c, uint32_t idx) {
     pthread_mutex_unlock(&mu);
 }
 
+/* ---------- vigia de travamento ----------
+   Cada thread do jogo anota a última função do Windows que chamou. Se nenhum
+   quadro for apresentado por 6 s (fora do Start), o vigia escreve no diag.log
+   o que cada thread estava fazendo. */
+#define WD_MAX 64
+static struct WdThread { CPU *c; uint32_t fn; volatile int last; volatile uint32_t ret; volatile int in; volatile uint32_t ncalls; } wd[WD_MAX];
+static int wd_n;
+static __thread int wd_slot = -1;
+static pthread_mutex_t wd_mu = PTHREAD_MUTEX_INITIALIZER;
+extern volatile int g_frozen __attribute__((weak));
+static void wd_dump(const char *why) {
+    diag("trava", "%s; threads:", why);
+    for (int i = 0; i < wd_n; i++) {
+        struct WdThread *t = &wd[i];
+        int l = t->last;
+        char st[200]; int k = 0;
+        CPU *c = t->c;
+        for (int j = 0; j < 64 && k < 180; j++) {
+            uint32_t v = RD32(c->esp + 4u * (uint32_t)j);
+            if (v >= 0x00401000u && v < 0x03400000u) k += snprintf(st + k, sizeof st - (size_t)k, " %08x", v);
+        }
+        st[k] = 0;
+        diag("trava", "  thread %d (início 0x%08x): %s %s!%s (volta para 0x%08x), %u chamadas; pilha:%s", i, t->fn,
+             t->in ? "DENTRO de" : "depois de", l >= 0 ? imps[l].dll : "-", l >= 0 ? imps[l].name : "-", t->ret, t->ncalls, st);
+    }
+}
+static void *wd_main(void *u) {
+    (void)u;
+    unsigned lastf = 0; int still = 0, reported = 0;
+    uint32_t lastcalls[WD_MAX] = {0};
+    for (;;) {
+        sleep(1);
+        { static int secs, test = -1; secs++; if (test < 0) test = getenv("ATV_WD_TEST") ? atoi(getenv("ATV_WD_TEST")) : 0;
+          if (test && secs == test) wd_dump("teste do vigia"); }
+        if (!&g_frame) continue;
+        unsigned f = g_frame;
+        if (f != lastf || (&g_frozen && g_frozen) || !f) { lastf = f; still = 0; reported = 0; continue; }
+        still++;
+        if (still == 6 || still == 30) {
+            char why[96]; snprintf(why, sizeof why, "nenhum quadro há %d s (quadro %u)", still, f);
+            wd_dump(why);
+            /* quem ainda chama funções do Windows (laço) e quem parou */
+            for (int i = 0; i < wd_n; i++) {
+                if (still == 30) diag("trava", "  thread %d fez %u chamadas nos últimos 24 s", i, wd[i].ncalls - lastcalls[i]);
+                lastcalls[i] = wd[i].ncalls;
+            }
+            reported = 1;
+        }
+        (void)reported;
+    }
+    return NULL;
+}
+static inline void wd_enter(CPU *c, uint32_t idx) {
+    if (wd_slot < 0) {
+        pthread_mutex_lock(&wd_mu);
+        static int started;
+        if (!started) { started = 1; pthread_t t; pthread_create(&t, NULL, wd_main, NULL); }
+        if (wd_n < WD_MAX) { wd_slot = wd_n++; wd[wd_slot].c = c; wd[wd_slot].fn = wd_fn; }
+        else wd_slot = WD_MAX;
+        pthread_mutex_unlock(&wd_mu);
+    }
+    if (wd_slot < WD_MAX) { struct WdThread *t = &wd[wd_slot]; t->last = (int)idx; t->ret = RD32(c->esp); t->in = 1; t->ncalls++; }
+}
+
 void imp_dispatch(CPU *c, uint32_t idx) {
     Import *im = &imps[idx];
     impstat(c, idx);
+    wd_enter(c, idx);
     if (trace_imports > 0 && !(trace_imports == 1 && strchr(im->dll, ':'))) fprintf(stderr, "[imp] %s!%s\n", im->dll, im->name);
     cur_data = im->data;
     if (!im->fn) {
@@ -1485,7 +1552,9 @@ void imp_dispatch(CPU *c, uint32_t idx) {
         diag("falha", "função do Windows não implementada: %s!%s", im->dll, im->name);
         exit(10);
     }
+    int slot = wd_slot;
     im->fn(c);
+    if (slot >= 0 && slot < WD_MAX) wd[slot].in = 0;
 }
 
 /* caminho Windows do jogo -> caminho no host (usado pela ponte gráfica) */
