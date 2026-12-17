@@ -21,7 +21,7 @@ import org.libsdl.app.SDLActivity;
 
 /* Atividade do jogo: o SDL cria a superfície, lê toque e controles e chama
    SDL_main (o main do runtime) na libmain.so. A pasta do jogo vem da
-   LauncherActivity (ATV_GAME_DIR); os logs vão para ATVsFreestyle/logs.
+   LauncherActivity (ATV_GAME_DIR); save e logs nas pastas escolhidas no passo a passo.
 
    Menu lateral do app: Select no controle, botão voltar do Android ou arrastar
    o dedo a partir da borda esquerda congelam o jogo e abrem o menu (painel de
@@ -41,13 +41,14 @@ public class MainActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         prefs = getSharedPreferences(LauncherActivity.PREFS, MODE_PRIVATE);
         String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
-        File logs = new File(Environment.getExternalStorageDirectory(), "ATVsFreestyle/logs");
+        File logs = LauncherActivity.logsDir(this);
         logs.mkdirs();
-        File ext = getExternalFilesDir(null);
-        if (ext != null) new File(ext, "userdata").mkdirs();
+        File save = LauncherActivity.saveDir(this);
+        save.mkdirs();
         try {
             android.system.Os.setenv("ATV_GAME_DIR", dir, true);
             if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
+            if (save.isDirectory() && save.canWrite()) android.system.Os.setenv("ATV_SAVE_DIR", save.getAbsolutePath(), true);
             if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
         } catch (Exception e) { }
@@ -158,6 +159,20 @@ public class MainActivity extends SDLActivity {
             try { android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true); } catch (Exception e) { }
             padItem.setText(padLabel());
         });
+        gradeItem = item(gradeLabel(), v -> {
+            int g = (prefs.getInt("grade", 0) + 1) % 3;
+            prefs.edit().putInt("grade", g).apply();
+            applyGrade();
+            gradeItem.setText(gradeLabel());
+        });
+        applyGrade();
+        shadowItem = item(shadowLabel(), v -> {
+            int k = (prefs.getInt("sombra", 0) + 1) % 3;
+            prefs.edit().putInt("sombra", k).apply();
+            applyShadow();
+            shadowItem.setText(shadowLabel());
+        });
+        applyShadow();
         item("Sair do jogo", v -> quit());
         /* rolagem por toque quando as opções não cabem na altura da tela */
         panel = new ScrollView(this);
@@ -170,7 +185,27 @@ public class MainActivity extends SDLActivity {
         addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView profItem, layoutItem, padItem;
+    private TextView profItem, layoutItem, padItem, gradeItem, shadowItem;
+    static native void nativeSetShadowBoost(float k);
+    /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
+    private void applyShadow() {
+        int k = prefs.getInt("sombra", 0);
+        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.2f : 0.4f); } catch (Throwable e) { }
+    }
+    private String shadowLabel() {
+        int k = prefs.getInt("sombra", 0);
+        return "Realce na sombra: " + (k == 0 ? "desligado" : k == 1 ? "leve" : "forte");
+    }
+    static native void nativeSetPresentMode(int mode);
+    /* 0 = original, 1 = vivo (cor), 2 = vivo + nitidez */
+    private void applyGrade() {
+        int g = prefs.getInt("grade", 0);
+        try { nativeSetPresentMode(g == 0 ? 0 : g == 1 ? 1 : 3); } catch (Throwable e) { }
+    }
+    private String gradeLabel() {
+        int g = prefs.getInt("grade", 0);
+        return "Filtro de imagem: " + (g == 0 ? "original" : g == 1 ? "vivo" : "vivo + nitidez");
+    }
     /* desenho dos botões nas telas do jogo: PC (teclas), Xbox ou PlayStation.
        Automático: Xbox se houver um controle conectado ao abrir, senão PC. */
     private boolean controllerConnected() {

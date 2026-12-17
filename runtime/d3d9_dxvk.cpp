@@ -1,4 +1,5 @@
 #include <mutex>
+#include <atomic>
 #include <unistd.h>
 /* Ponte Direct3D 9 -> DXVK (Vulkan).
 
@@ -67,6 +68,7 @@ struct Obj {
     uint32_t shadow = 0, shadow_size = 0;  /* buffers: cópia no convidado */
     std::vector<LockRec> locks;
     std::vector<uint8_t> blob;             /* ID3DXBuffer */
+    int16_t amb = -1, sky = -1, gnd = -1, dif = -1; /* pixel shader de luz de pilotos/ATVs */
 };
 static std::vector<Obj *> g_objs;
 static std::unordered_map<IUnknown *, Obj *> g_by_host;
@@ -100,6 +102,12 @@ static IUnknown *host_of(uint32_t g) {
     return o ? o->host : nullptr;
 }
 
+/* diagnóstico: 0 = não é embrulho, 1 = vivo, 2 = liberado */
+extern "C" int rt_d3d_guest_state(uint32_t g) {
+    OBJLOCK;
+    for (Obj *o : g_objs) if (o->guest == g) return o->host ? 1 : 2;
+    return 0;
+}
 static Kind kind_of_resource(IUnknown *u) {
     switch (((IDirect3DResource9 *)u)->GetType()) {
     case D3DRTYPE_SURFACE: return K_SURF;
@@ -113,6 +121,21 @@ static Kind kind_of_resource(IUnknown *u) {
     }
 }
 
+/* Os embrulhos (16 bytes que o jogo vê como o objeto COM) ficam numa área
+   própria da memória do convidado, fora do heap do jogo. No heap, um bloco
+   pequeno liberado volta a ser usado, e um ponteiro antigo do jogo que ainda
+   escrevia nele zerava o embrulho de uma textura viva: o destrutor da
+   textura chamava Release por uma vtable zerada e o jogo fechava (crash ao
+   iniciar corrida). Nunca são liberados. */
+#define WRAP_POOL_BASE 0xE0000000u
+#define WRAP_POOL_END  0xEE000000u
+static uint32_t g_wrap_next = WRAP_POOL_BASE;
+static uint32_t wrap_alloc(void) {
+    OBJLOCK;
+    if (g_wrap_next + 16 > WRAP_POOL_END) return rt_malloc(16);
+    uint32_t g = g_wrap_next; g_wrap_next += 16;
+    return g;
+}
 /* devolve o objeto do convidado para um objeto do host (sem mexer na contagem) */
 static uint32_t wrap(IUnknown *h, Kind k) {
     if (!h) return 0;
@@ -123,7 +146,7 @@ static uint32_t wrap(IUnknown *h, Kind k) {
     o->kind = k; o->host = h;
     uint32_t id = (uint32_t)g_objs.size();
     g_objs.push_back(o);
-    o->guest = rt_malloc(16);
+    o->guest = wrap_alloc();
     WR32(o->guest, g_vtbl[k]); WR32(o->guest + 4, 1); WR32(o->guest + 8, (uint32_t)k); WR32(o->guest + 12, id);
     g_by_host[h] = o;
     return o->guest;
@@ -279,6 +302,86 @@ static void br_dispatch(CPU *c) {
     else generic(c, o, idx, IFACES[k].sig[idx]);
 }
 
+
+/* ---------- realce na sombra (pilotos e ATVs) ----------
+   Os shaders de pilotos e veículos iluminam com "luz do sol x sombra + luz
+   ambiente". Contra o sol só sobra o ambiente, bem fraco, e eles ficam pretos.
+   Os pixel shaders trazem a tabela de constantes (CTAB) com os nomes; nos que
+   têm light_ambientS (e light_skyS / light_groundS) somamos uma parte da cor
+   do sol (light_diffuseS) ao ambiente, só enquanto esses shaders estão em uso. */
+static std::atomic<float> g_shadow_boost{0.0f};
+static float g_psc[256][4];
+static Obj *g_cur_ps;
+static int idx_CreatePS = -1, idx_SetPS = -1, idx_SetPSC = -1;
+extern "C" void rt_set_shadow_boost(float v) { g_shadow_boost.store(v); }
+
+static void ps_parse_ctab(Obj *s, uint32_t fn) {
+    if (!fn) return;
+    uint32_t p = fn + 4;
+    for (int guard = 0; guard < 64; guard++) {
+        uint32_t t = RD32(p);
+        if ((t & 0xFFFF) != 0xFFFE) break;          /* só comentários no começo */
+        uint32_t n = (t >> 16) & 0x7FFF;
+        if (n >= 2 && RD32(p + 4) == 0x42415443u) {  /* "CTAB" */
+            uint32_t ct = p + 8, sz = (n - 1) * 4;
+            uint32_t cnt = RD32(ct + 12), info = RD32(ct + 16);
+            for (uint32_t i = 0; i < cnt && info + i * 20 + 20 <= sz; i++) {
+                uint32_t e = ct + info + i * 20;
+                uint32_t no = RD32(e); uint16_t set = RD16(e + 4), reg = RD16(e + 6);
+                if (set != 2 || no >= sz || reg >= 224) continue; /* D3DXRS_FLOAT4 */
+                const char *nm = (const char *)(M + ct + no);
+                if (!strcmp(nm, "light_ambientS")) s->amb = reg;
+                else if (!strcmp(nm, "light_skyS")) s->sky = reg;
+                else if (!strcmp(nm, "light_groundS")) s->gnd = reg;
+                else if (!strcmp(nm, "light_diffuseS")) s->dif = reg;
+            }
+            return;
+        }
+        p += 4 + n * 4;
+    }
+}
+static bool ps_boosts(const Obj *s) { return s && (s->amb >= 0 || s->sky >= 0 || s->gnd >= 0); }
+static void ps_put(IDirect3DDevice9 *dev, int reg, const Obj *s, float k) {
+    if (reg < 0) return;
+    float v[4]; memcpy(v, g_psc[reg], sizeof v);
+    if (k > 0 && s) {
+        if (s->dif >= 0) for (int i = 0; i < 3; i++) v[i] += k * g_psc[s->dif][i];
+        else for (int i = 0; i < 3; i++) v[i] *= 1.0f + 3.0f * k;
+    }
+    dev->SetPixelShaderConstantF(reg, v, 1);
+}
+static void ps_apply(IDirect3DDevice9 *dev, const Obj *s, float k) {
+    ps_put(dev, s->amb, s, k); ps_put(dev, s->sky, s, k); ps_put(dev, s->gnd, s, k);
+}
+static void s_CreatePixelShader(CPU *c, Obj *o) {
+    uint32_t fn = ARG(1), pp = ARG(2);
+    generic(c, o, idx_CreatePS, IFACES[K_DEV].sig[idx_CreatePS]);
+    if (c->eax == 0 && pp) { Obj *s = obj_of(RD32(pp)); if (s) ps_parse_ctab(s, fn); }
+}
+static void s_SetPixelShader(CPU *c, Obj *o) {
+    Obj *prev = g_cur_ps, *next = ARG(1) ? obj_of(ARG(1)) : nullptr;
+    generic(c, o, idx_SetPS, IFACES[K_DEV].sig[idx_SetPS]);
+    g_cur_ps = next;
+    float k = g_shadow_boost.load();
+    IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
+    if (ps_boosts(prev) && prev != next) ps_apply(dev, prev, 0);   /* devolve os valores originais */
+    if (k > 0 && ps_boosts(next)) ps_apply(dev, next, k);
+}
+static void s_SetPixelShaderConstantF(CPU *c, Obj *o) {
+    uint32_t start = ARG(1), data = ARG(2), cnt = ARG(3);
+    if (data && start < 256) {
+        uint32_t n = cnt; if (start + n > 256) n = 256 - start;
+        memcpy(g_psc[start], M + data, n * 16);
+    }
+    generic(c, o, idx_SetPSC, IFACES[K_DEV].sig[idx_SetPSC]);
+    float k = g_shadow_boost.load();
+    Obj *s = g_cur_ps;
+    if (k > 0 && ps_boosts(s)) {
+        auto in = [&](int r) { return r >= 0 && (uint32_t)r >= start && (uint32_t)r < start + cnt; };
+        if (in(s->amb) || in(s->sky) || in(s->gnd) || in(s->dif)) ps_apply((IDirect3DDevice9 *)o->host, s, k);
+    }
+}
+
 /* ---------- métodos especiais ---------- */
 static void s_QueryInterface(CPU *c, Obj *o) {
     void *out = nullptr;
@@ -382,6 +485,10 @@ static volatile int g_menu_req;
 #ifdef __ANDROID__
 #include <jni.h>
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetMenu(JNIEnv *, jclass, jboolean on) { g_menu_req = on ? 1 : 0; }
+/* filtro da imagem final (no DXVK): bit 0 = cor "vivo", bit 1 = nitidez */
+extern "C" void atv_dxvk_set_present_mode(int mode);
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetShadowBoost(JNIEnv *, jclass, jfloat v) { g_shadow_boost.store((float)v); }
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetPresentMode(JNIEnv *, jclass, jint mode) { atv_dxvk_set_present_mode((int)mode); }
 #endif
 static void start_freeze(void) {
     static int prev;
@@ -763,6 +870,18 @@ static void init_bridge() {
     set_special(K_DEV, "Reset", s_Reset);
     set_special(K_DEV, "Present", s_DevPresent);
     set_special(K_DEV, "Clear", s_Clear);
+    for (int i = 0; i < IFACES[K_DEV].n; i++) {
+        const char *nm = IFACES[K_DEV].sig[i].name;
+        if (!strcmp(nm, "CreatePixelShader")) idx_CreatePS = i;
+        else if (!strcmp(nm, "SetPixelShader")) idx_SetPS = i;
+        else if (!strcmp(nm, "SetPixelShaderConstantF")) idx_SetPSC = i;
+    }
+    if (idx_CreatePS >= 0 && idx_SetPS >= 0 && idx_SetPSC >= 0) {
+        set_special(K_DEV, "CreatePixelShader", s_CreatePixelShader);
+        set_special(K_DEV, "SetPixelShader", s_SetPixelShader);
+        set_special(K_DEV, "SetPixelShaderConstantF", s_SetPixelShaderConstantF);
+    }
+    if (const char *e = getenv("ATV_SHADOW_BOOST")) g_shadow_boost.store((float)atof(e));
     set_special(K_DEV, "SetNPatchMode", s_SetNPatchMode);
     set_special(K_DEV, "GetNPatchMode", s_GetNPatchMode);
     set_special(K_DEV, "GetCreationParameters", s_GetCreationParameters);

@@ -2,4 +2,6 @@
 <resources>
     <string name="trocar_pasta">Trocar pasta</string>
     <string name="criar_atalho">Criar atalho</string>
+    <string name="trocar_save">Pasta do save</string>
+    <string name="trocar_logs">Pasta dos logs</string>
 </resources>

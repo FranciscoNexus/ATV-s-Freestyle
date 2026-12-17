@@ -1,24 +1,53 @@
 package com.atvsfreestyle;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 
-/* Tela de entrada: pede a permissão de arquivos, deixa o usuário escolher a
-   pasta do jogo (a que tem o Pure.exe) e então abre o jogo (MainActivity).
-   A pasta escolhida fica salva; "Trocar pasta do jogo" (atalho do ícone) pede de novo. */
+/* Tela de entrada. Na primeira abertura, um passo a passo:
+     1. permissão de acesso aos arquivos
+     2. pasta onde será criada a pasta "Logs" (ou a padrão do app)
+     3. pasta onde será criada a pasta "Save" (ou a padrão do app); o save que
+        já existir é copiado para a pasta nova
+     4. pasta do jogo (a que tem o Pure.exe)
+     5. preparação, com dicas na tela
+   Depois disso abre o jogo direto. Os atalhos do ícone (tocar e segurar)
+   refazem um passo só: trocar pasta do jogo, do save ou dos logs. */
 public class LauncherActivity extends Activity {
-    static final String PREFS = "atv", KEY_DIR = "pasta_jogo";
-    static final int REQ_PICK = 1;
-    private boolean askedPermission, picking;
+    static final String PREFS = "atv", KEY_DIR = "pasta_jogo", KEY_SAVE = "pasta_save", KEY_LOGS = "pasta_logs",
+                        KEY_SETUP = "passo_a_passo_feito";
+    static final int REQ_GAME = 1, REQ_SAVE = 2, REQ_LOGS = 3;
+    static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_GAME = 3, ST_PREP = 4;
+
+    private SharedPreferences prefs;
+    private int step = -1;
+    private boolean single;      /* só um passo (atalho do ícone) */
+    private boolean waiting;     /* esperando o seletor de pastas / a tela de permissão */
+    private LinearLayout box;
+    private float dp;
 
     static boolean hasExe(File dir) {
         if (dir == null || !dir.isDirectory()) return false;
@@ -28,64 +57,205 @@ public class LauncherActivity extends Activity {
         return false;
     }
 
+    /* pastas efetivas (as escolhidas ou as padrão, dentro de Android/data) */
+    static File saveDir(android.content.Context c) {
+        String s = c.getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_SAVE, null);
+        return s != null ? new File(s) : new File(c.getExternalFilesDir(null), "userdata");
+    }
+    static File logsDir(android.content.Context c) {
+        String s = c.getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_LOGS, null);
+        return s != null ? new File(s) : new File(c.getExternalFilesDir(null), "Logs");
+    }
+
     private boolean hasPermission() {
         return Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
     }
 
     @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        dp = getResources().getDisplayMetrics().density;
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.rgb(16, 18, 22));
+        sv.setFillViewport(true);
+        box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        int pad = (int) (28 * dp);
+        box.setPadding(pad, pad, pad, pad);
+        sv.addView(box);
+        setContentView(sv);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
-        if (picking) return;
-        if (!hasPermission()) {
-            if (askedPermission) { showPermissionDialog(); return; }
-            askedPermission = true;
-            showPermissionDialog();
+        if (isFinishing()) return;
+        if (waiting) { waiting = false; if (step == ST_PERM) decide(); else show(step); return; }
+        decide();
+    }
+
+    /* escolhe o passo a mostrar */
+    private void decide() {
+        String act = getIntent() != null ? getIntent().getAction() : null;
+        if (!hasPermission()) { show(ST_PERM); return; }
+        if (act != null && act.endsWith("TROCAR_PASTA")) { single = true; show(ST_GAME); return; }
+        if (act != null && act.endsWith("TROCAR_SAVE")) { single = true; show(ST_SAVE); return; }
+        if (act != null && act.endsWith("TROCAR_LOGS")) { single = true; show(ST_LOGS); return; }
+        String dir = prefs.getString(KEY_DIR, null);
+        boolean gameOk = dir != null && hasExe(new File(dir));
+        if (!prefs.getBoolean(KEY_SETUP, false)) {
+            /* quem já usava o app (pasta do jogo salva) pula direto para a pasta de logs */
+            show(step < ST_LOGS ? ST_LOGS : step);
             return;
         }
-        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        String act = getIntent() != null ? getIntent().getAction() : null;
-        boolean change = act != null && act.endsWith("TROCAR_PASTA");
-        String dir = p.getString(KEY_DIR, null);
-        if (!change && dir == null) {
-            /* lugares padrão, se o usuário já copiou para lá */
-            File[] guesses = { new File(Environment.getExternalStorageDirectory(), "ATVsFreestyle/Pure"),
-                               new File(getExternalFilesDir(null), "Pure") };
-            for (File g : guesses) if (hasExe(g)) { dir = g.getAbsolutePath(); p.edit().putString(KEY_DIR, dir).apply(); break; }
+        if (!gameOk) { show(ST_GAME); return; }
+        startGame();
+    }
+
+    private void next() {
+        if (single) {
+            single = false;
+            setIntent(new Intent(Intent.ACTION_MAIN));
+            if (step == ST_GAME || prefs.getBoolean(KEY_SETUP, false)) { startGame(); return; }
         }
-        if (!change && dir != null && hasExe(new File(dir))) { startGame(); return; }
-        showPickDialog(dir != null && !change);
+        if (step < ST_PREP) show(step + 1);
     }
 
-    private void showPermissionDialog() {
-        new AlertDialog.Builder(this)
-            .setTitle("ATV's Freestyle")
-            .setMessage("Para ler os arquivos do seu jogo, permita o acesso a todos os arquivos na próxima tela e depois volte para o app.")
-            .setCancelable(false)
-            .setPositiveButton("Abrir permissão", (d, w) -> {
+    /* ---------- telas ---------- */
+    private TextView text(String s, float size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        if (bold) t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, (int) (6 * dp), 0, (int) (6 * dp));
+        box.addView(t, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return t;
+    }
+    private Button button(String s, boolean primary, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s); b.setAllCaps(false); b.setTextSize(16);
+        b.setTextColor(primary ? Color.BLACK : Color.WHITE);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(12 * dp);
+        g.setColor(primary ? Color.rgb(120, 200, 255) : Color.rgb(48, 52, 60));
+        b.setBackground(g);
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (320 * dp), LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = (int) (10 * dp);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(b, lp);
+        b.setFocusable(true);
+        return b;
+    }
+    private String stepLabel(int s) { return single ? "" : "Passo " + (s + 1) + " de 5"; }
+
+    private void show(int s) {
+        step = s;
+        box.removeAllViews();
+        text("ATV's Freestyle", 26, Color.rgb(120, 200, 255), true);
+        if (!single) text(stepLabel(s), 13, Color.rgb(150, 150, 160), false);
+        switch (s) {
+        case ST_PERM:
+            text("Acesso ao armazenamento", 20, Color.WHITE, true);
+            text("O app precisa ler os arquivos do seu jogo e gravar o save e os logs nas pastas que você escolher. " +
+                 "Na próxima tela, ative \"Permitir acesso para gerenciar todos os arquivos\" e volte para o app.", 15, Color.LTGRAY, false);
+            button("Liberar acesso", true, v -> {
+                waiting = true;
                 try {
-                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                             Uri.parse("package:" + getPackageName())));
+                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
                 } catch (Exception e) {
-                    try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); } catch (Exception e2) { }
+                    try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); } catch (Exception e2) { waiting = false; }
                 }
-            })
-            .setNegativeButton("Sair", (d, w) -> finish())
-            .show();
+            }).requestFocus();
+            button("Sair", false, v -> finish());
+            break;
+        case ST_LOGS:
+            text("Pasta dos logs", 20, Color.WHITE, true);
+            text("Escolha onde será criada a pasta \"Logs\". Os logs ajudam a achar erros: é deles que vêm os relatórios de cada teste.\n\n" +
+                 "Atual: " + logsDir(this).getAbsolutePath(), 15, Color.LTGRAY, false);
+            button("Escolher pasta", true, v -> pick(REQ_LOGS)).requestFocus();
+            button(prefs.getString(KEY_LOGS, null) != null ? "Manter a atual" : "Usar a pasta padrão do app", false, v -> next());
+            break;
+        case ST_SAVE:
+            text("Pasta do save", 20, Color.WHITE, true);
+            text("Escolha onde será criada a pasta \"Save\" (progresso e configurações do jogo). " +
+                 "Se você já tem um save, ele é copiado para a pasta nova.\n\n" +
+                 "Atual: " + saveDir(this).getAbsolutePath(), 15, Color.LTGRAY, false);
+            button("Escolher pasta", true, v -> pick(REQ_SAVE)).requestFocus();
+            button(prefs.getString(KEY_SAVE, null) != null ? "Manter a atual" : "Usar a pasta padrão do app", false, v -> next());
+            break;
+        case ST_GAME: {
+            String dir = prefs.getString(KEY_DIR, null);
+            text("Pasta do jogo", 20, Color.WHITE, true);
+            text("Escolha a pasta do seu jogo: a que contém o Pure.exe e a pasta Data." +
+                 (dir != null ? "\n\nAtual: " + dir : ""), 15, Color.LTGRAY, false);
+            button("Escolher pasta", true, v -> pick(REQ_GAME)).requestFocus();
+            if (dir != null && hasExe(new File(dir))) button("Manter a atual", false, v -> next());
+            button("Sair", false, v -> finish());
+            break;
+        }
+        case ST_PREP:
+            prepare();
+            break;
+        }
     }
 
-    private void showPickDialog(boolean invalid) {
-        new AlertDialog.Builder(this)
-            .setTitle("Pasta do jogo")
-            .setMessage((invalid ? "A pasta salva não tem mais o Pure.exe.\n\n" : "") +
-                        "Escolha a pasta onde está o seu jogo (a que contém o Pure.exe e a pasta Data).")
-            .setCancelable(false)
-            .setPositiveButton("Escolher pasta", (d, w) -> {
-                picking = true;
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                startActivityForResult(i, REQ_PICK);
-            })
-            .setNegativeButton("Sair", (d, w) -> finish())
-            .show();
+    /* ---------- preparação com dicas ---------- */
+    private static final String[] TIPS = {
+        "Toque e segure o ícone do app para trocar a pasta do jogo, do save ou dos logs.",
+        "Toque e segure o ícone e use \"Criar atalho\" para pôr na tela inicial um atalho com a imagem e o nome que quiser.",
+        "Durante o jogo, deslize da borda esquerda ou aperte Select/View no controle para abrir o menu lateral.",
+        "No menu lateral você liga o painel de desempenho (FPS, CPU, GPU, temperatura) e escolhe linha ou coluna.",
+        "No menu lateral, \"Botões na tela\" troca os ícones do jogo entre PC, Xbox e PlayStation.",
+        "No menu lateral, \"Filtro de imagem\" deixa as cores mais vivas e a imagem mais nítida, em tempo real.",
+        "O save fica na pasta Save que você escolheu: dá para copiar e guardar um backup quando quiser.",
+        "Este app não traz nenhum arquivo do jogo: ele usa a sua cópia, e o código roda nativo no processador ARM64.",
+    };
+    private void prepare() {
+        text("Preparando o jogo", 20, Color.WHITE, true);
+        ProgressBar pb = new ProgressBar(this);
+        box.addView(pb);
+        TextView tip = text(TIPS[0], 16, Color.rgb(230, 230, 180), false);
+        TextView status = text("Conferindo os arquivos…", 13, Color.rgb(150, 150, 160), false);
+        Handler h = new Handler(Looper.getMainLooper());
+        final int[] i = { 0 };
+        Runnable rot = new Runnable() { public void run() {
+            if (step != ST_PREP) return;
+            i[0] = (i[0] + 1) % TIPS.length; tip.setText(TIPS[i[0]]); h.postDelayed(this, 4500);
+        }};
+        h.postDelayed(rot, 4500);
+        new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            String msg = checkGame();
+            /* tempo mínimo para dar para ler as dicas na primeira abertura */
+            long left = 9000 - (System.currentTimeMillis() - t0);
+            if (left > 0) try { Thread.sleep(left); } catch (InterruptedException e) { }
+            h.post(() -> {
+                if (msg != null) { status.setText(msg); button("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
+                prefs.edit().putBoolean(KEY_SETUP, true).apply();
+                step = -1;
+                startGame();
+            });
+        }).start();
+    }
+    private String checkGame() {
+        String dir = prefs.getString(KEY_DIR, null);
+        if (dir == null || !hasExe(new File(dir))) return "A pasta do jogo não tem o Pure.exe.";
+        File data = null;
+        String[] n = new File(dir).list();
+        if (n != null) for (String s : n) if (s.equalsIgnoreCase("Data")) data = new File(dir, s);
+        if (data == null || !data.isDirectory()) return "A pasta do jogo não tem a pasta Data.";
+        saveDir(this).mkdirs(); logsDir(this).mkdirs();
+        return null;
+    }
+
+    /* ---------- seletor de pastas ---------- */
+    private void pick(int req) {
+        waiting = true;
+        try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), req); }
+        catch (Exception e) { waiting = false; Toast.makeText(this, "Não consegui abrir o seletor de pastas.", Toast.LENGTH_LONG).show(); }
     }
 
     /* content://...tree/primary%3AATVsFreestyle%2FPure -> /storage/emulated/0/ATVsFreestyle/Pure */
@@ -100,21 +270,67 @@ public class LauncherActivity extends Activity {
         } catch (Exception e) { return null; }
     }
 
+    /* cria (ou usa) a subpasta "nome" dentro da pasta escolhida; se a própria
+       pasta escolhida já se chama assim, usa ela */
+    private static File sub(File parent, String name) {
+        if (parent.getName().equalsIgnoreCase(name)) return parent;
+        String[] n = parent.list();
+        if (n != null) for (String s : n) if (s.equalsIgnoreCase(name)) return new File(parent, s);
+        return new File(parent, name);
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != REQ_PICK) return;
-        picking = false;
-        if (res != RESULT_OK || data == null || data.getData() == null) return; /* onResume mostra o diálogo de novo */
+        /* "waiting" continua ligado: o onResume que vem logo depois só redesenha o passo atual */
+        if (res != RESULT_OK || data == null || data.getData() == null) return; /* fica no mesmo passo */
         String path = treeToPath(data.getData());
-        File dir = path == null ? null : new File(path);
-        if (dir != null && !hasExe(dir) && hasExe(new File(dir, "Pure"))) dir = new File(dir, "Pure");
-        if (dir != null && hasExe(dir)) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_DIR, dir.getAbsolutePath()).apply();
-            setIntent(new Intent(Intent.ACTION_MAIN));
-        } else {
-            android.widget.Toast.makeText(this, "Essa pasta não tem o Pure.exe. Escolha outra.", android.widget.Toast.LENGTH_LONG).show();
+        if (path == null) { Toast.makeText(this, "Não consegui usar essa pasta.", Toast.LENGTH_LONG).show(); return; }
+        File dir = new File(path);
+        if (req == REQ_GAME) {
+            if (!hasExe(dir) && hasExe(new File(dir, "Pure"))) dir = new File(dir, "Pure");
+            if (!hasExe(dir)) { Toast.makeText(this, "Essa pasta não tem o Pure.exe. Escolha outra.", Toast.LENGTH_LONG).show(); return; }
+            prefs.edit().putString(KEY_DIR, dir.getAbsolutePath()).apply();
+            next();
+        } else if (req == REQ_LOGS) {
+            File logs = sub(dir, "Logs");
+            if (!logs.isDirectory() && !logs.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Logs aí.", Toast.LENGTH_LONG).show(); return; }
+            prefs.edit().putString(KEY_LOGS, logs.getAbsolutePath()).apply();
+            Toast.makeText(this, "Logs em " + logs.getAbsolutePath(), Toast.LENGTH_SHORT).show();
+            next();
+        } else if (req == REQ_SAVE) {
+            File save = sub(dir, "Save");
+            if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Save aí.", Toast.LENGTH_LONG).show(); return; }
+            File old = saveDir(this);
+            int copied = 0;
+            if (!old.getAbsolutePath().equals(save.getAbsolutePath()) && isEmpty(save) && old.isDirectory())
+                copied = copyTree(old, save);
+            prefs.edit().putString(KEY_SAVE, save.getAbsolutePath()).apply();
+            Toast.makeText(this, copied > 0 ? "Save copiado para " + save.getAbsolutePath() + " (" + copied + " arquivos)"
+                                            : "Save em " + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
+            next();
         }
+    }
+
+    private static boolean isEmpty(File d) { String[] n = d.list(); return n == null || n.length == 0; }
+
+    /* cópia recursiva; o cache de telas convertidas (gfxcache) não precisa ir junto */
+    private static int copyTree(File from, File to) {
+        int n = 0;
+        File[] list = from.listFiles();
+        if (list == null) return 0;
+        to.mkdirs();
+        for (File f : list) {
+            if (f.getName().equals("gfxcache")) continue;
+            File t = new File(to, f.getName());
+            if (f.isDirectory()) n += copyTree(f, t);
+            else try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(t)) {
+                byte[] buf = new byte[65536]; int r;
+                while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                n++;
+            } catch (Exception e) { }
+        }
+        return n;
     }
 
     private void startGame() {

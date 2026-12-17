@@ -40,6 +40,8 @@ static void merge_tables(void) {
 #define PG_SHIFT 16
 #define PG_N ((HEAP_END - HEAP_BASE) >> PG_SHIFT)
 static uint8_t pg_used[PG_N];
+static uint8_t pg_owner[PG_N]; /* diagnóstico: 1 fatia, 2 bloco grande, 3 VirtualAlloc */
+static uint32_t pg_gen[PG_N];   /* quantas vezes a região foi entregue */
 static uint32_t pg_len[PG_N]; /* em páginas, no índice inicial de cada região */
 static uint32_t pg_hint, pg_inuse, pg_peak;
 static pthread_mutex_t heap_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -68,6 +70,7 @@ static uint32_t pg_alloc_locked(uint32_t size) {
 uint32_t rt_valloc(uint32_t size) {
     pthread_mutex_lock(&heap_mu);
     uint32_t a = pg_alloc_locked(size);
+    pg_owner[(a - HEAP_BASE) >> PG_SHIFT] = 3; pg_gen[(a - HEAP_BASE) >> PG_SHIFT]++;
     pthread_mutex_unlock(&heap_mu);
     memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
     return a;
@@ -117,6 +120,7 @@ uint32_t rt_malloc(uint32_t size) {
     if (size + 8 > (1u << 15)) {
         pthread_mutex_lock(&heap_mu);
         uint32_t base = pg_alloc_locked(size + 16);
+        pg_owner[(base - HEAP_BASE) >> PG_SHIFT] = 2; pg_gen[(base - HEAP_BASE) >> PG_SHIFT]++;
         pthread_mutex_unlock(&heap_mu);
         WR32(base + 8, BIG); WR32(base + 12, size);
         return base + 16;
@@ -128,7 +132,7 @@ uint32_t rt_malloc(uint32_t size) {
     if (blk) freelist[cls] = RD32(blk + 4);
     else {
         uint32_t sz = 1u << cls;
-        if (slab_cur + sz > slab_end) { slab_cur = pg_alloc_locked(1u << PG_SHIFT); slab_end = slab_cur + (1u << PG_SHIFT); }
+        if (slab_cur + sz > slab_end) { slab_cur = pg_alloc_locked(1u << PG_SHIFT); slab_end = slab_cur + (1u << PG_SHIFT); pg_owner[(slab_cur - HEAP_BASE) >> PG_SHIFT] = 1; pg_gen[(slab_cur - HEAP_BASE) >> PG_SHIFT]++; }
         blk = slab_cur; slab_cur += sz;
     }
     pthread_mutex_unlock(&heap_mu);
@@ -254,6 +258,13 @@ void rt_call(CPU *c, uint32_t t) {
                      vt >= 0x10000 ? RD32(vt) : 0, vt >= 0x10000 ? RD32(vt + 4) : 0, vt >= 0x10000 ? RD32(vt + 8) : 0, vt >= 0x10000 ? RD32(vt + 12) : 0,
                      RD32(o + 4), RD32(o + 8), RD32(o + 12));
             }
+        }
+        {
+            void rt_heap_describe(uint32_t a, char *out, size_t n);
+            int rt_d3d_guest_state(uint32_t g);
+            char h[256]; uint32_t o1 = RD32(c->esp + 4);
+            rt_heap_describe(o1, h, sizeof h);
+            diag("falha", "  heap: %s; embrulho D3D: %d", h, rt_d3d_guest_state(o1));
         }
         exit(4);
     }
@@ -438,7 +449,10 @@ int main(int argc, char **argv) {
        MainActivity conseguiu criar; senão na pasta do app */
     const char *logdir = getenv("ATV_LOG_DIR");
     if (!logdir || !*logdir) logdir = ext;
-    snprintf(udir, sizeof udir, "%s/userdata", ext);
+    /* pasta Save escolhida pelo usuário (ou o padrão dentro da pasta do app) */
+    const char *sd = getenv("ATV_SAVE_DIR");
+    if (sd && *sd) snprintf(udir, sizeof udir, "%s", sd);
+    else snprintf(udir, sizeof udir, "%s/userdata", ext);
     snprintf(logp, sizeof logp, "%s/atv.log", logdir);
     freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
     diag_open(logdir);
@@ -501,4 +515,13 @@ int main(int argc, char **argv) {
     rt_call(c, g_entry);
     fprintf(stderr, "[rt] a entrada retornou eax=%u\n", c->eax);
     return (int)c->eax;
+}
+
+/* diagnóstico: de onde veio a página de um endereço do heap */
+void rt_heap_describe(uint32_t a, char *out, size_t n) {
+    if (a < HEAP_BASE || a >= HEAP_END) { snprintf(out, n, "fora do heap"); return; }
+    uint32_t st = (a - HEAP_BASE) >> PG_SHIFT, s0 = st;
+    while (s0 > 0 && pg_used[s0] && !pg_len[s0]) s0--;
+    snprintf(out, n, "página %u usada=%u início=%u len=%u dono=%u vezes=%u cabeçalho_bloco=%08x",
+             st, pg_used[st], s0, pg_len[s0], pg_owner[s0], pg_gen[s0], a >= 8 ? RD32(a - 8) : 0);
 }

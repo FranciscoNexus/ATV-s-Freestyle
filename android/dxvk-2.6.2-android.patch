@@ -1,10 +1,11 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..13f03ea 100644
+index bbfaee0..db9cf15 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  {
    global:
++    atv_dxvk_set_present_mode;
 +    atv_dxvk_gpu_idle_us;
      Direct3DCreate9;
      Direct3DCreate9Ex;
@@ -205,6 +206,147 @@ index 45da633..3ed5b70 100644
      if (status == VK_SUCCESS) {
        PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
        waitForSwapchainFence(nextSync);
+diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
+index 044c3ea..ebfca92 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -10,6 +10,12 @@
+ #include <dxvk_present_vert.h>
+ 
+ namespace dxvk {
++
++  /* ATV's Freestyle: filtro de cor/nitidez na apresentação, trocado em tempo
++     real pelo menu lateral do APK (bit 0 = cor "vivo", bit 1 = nitidez) */
++  static std::atomic<int> g_atvPresentMode = { 0 };
++  void atvSetPresentMode(int m) { g_atvPresentMode.store(m); }
++
+   
+   DxvkSwapchainBlitter::DxvkSwapchainBlitter(
+     const Rc<DxvkDevice>& device,
+@@ -381,6 +387,7 @@ namespace dxvk {
+     args.dstOffset = dstRect.offset;
+     args.cursorOffset = m_cursorRect.offset;
+     args.cursorExtent = m_cursorRect.extent;
++    { int m = g_atvPresentMode.load(); args.atvGrade = (m & 1) ? 1 : 0; args.atvSharp = (m & 2) ? 1 : 0; }
+ 
+     ctx.cmd->cmdPushConstants(DxvkCmdBuffer::ExecBuffer,
+       m_pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+@@ -1138,3 +1145,7 @@ namespace dxvk {
+   }
+ 
+ }
++
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_present_mode(int mode) {
++  dxvk::atvSetPresentMode(mode);
++}
+diff --git a/src/dxvk/dxvk_swapchain_blitter.h b/src/dxvk/dxvk_swapchain_blitter.h
+index 2635049..a756a53 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -193,6 +193,8 @@ namespace dxvk {
+       VkOffset2D dstOffset;
+       VkOffset2D cursorOffset;
+       VkExtent2D cursorExtent;
++      int32_t atvGrade;
++      int32_t atvSharp;
+     };
+ 
+     struct CursorSpecConstants {
+diff --git a/src/dxvk/shaders/dxvk_present_common.glsl b/src/dxvk/shaders/dxvk_present_common.glsl
+index 3eb81a4..03c0d51 100644
+--- a/src/dxvk/shaders/dxvk_present_common.glsl
++++ b/src/dxvk/shaders/dxvk_present_common.glsl
+@@ -25,9 +25,44 @@ uniform present_info_t {
+   ivec2 dst_offset;
+   ivec2 cursor_offset;
+   ivec2 cursor_extent;
++  int   atv_grade;   // ATV's Freestyle: 0 = original, 1 = vivo
++  int   atv_sharp;   // 0 = sem nitidez, 1 = nitidez leve
+ };
+ 
+ 
++/* filtro de cor "vivo": tons mais quentes, mais saturação e um pouco de
++   contraste, aplicado em espaço sRGB (perceptual) */
++vec3 atv_grade_srgb(vec3 c) {
++  c = clamp(c, 0.0f, 1.0f);
++  c *= vec3(1.045f, 1.0f, 0.90f);                      // mais quente
++  float l = dot(c, vec3(0.2126f, 0.7152f, 0.0722f));
++  c = mix(vec3(l), c, 1.28f);                            // saturação
++  c = clamp(c, 0.0f, 1.0f);
++  c = mix(c, c * c * (3.0f - 2.0f * c), 0.22f);          // contraste (curva em S)
++  return clamp(c, 0.0f, 1.0f);
++}
++
++vec4 atv_grade_sc_rgb(vec4 color) {
++  if (atv_grade == 0)
++    return color;
++  vec3 lin = sc_rgb_to_nits(color.rgb) / SDR_NITS;
++  vec3 g = srgb_to_linear(atv_grade_srgb(linear_to_srgb(max(lin, vec3(0.0f)))));
++  color.rgb = nits_to_sc_rgb(g * SDR_NITS);
++  return color;
++}
++
++/* nitidez leve (unsharp mask com 4 vizinhos), em valores da imagem de origem */
++vec4 atv_sharpen(vec4 c, vec4 n, vec4 s, vec4 e, vec4 w) {
++  if (atv_sharp == 0)
++    return c;
++  vec3 avg = 0.25f * (n.rgb + s.rgb + e.rgb + w.rgb);
++  vec3 lo = min(min(min(n.rgb, s.rgb), min(e.rgb, w.rgb)), c.rgb);
++  vec3 hi = max(max(max(n.rgb, s.rgb), max(e.rgb, w.rgb)), c.rgb);
++  c.rgb = clamp(c.rgb + 0.45f * (c.rgb - avg), lo, hi);
++  return c;
++}
++
++
+ vec4 blend_sc_rgb(vec4 dst, vec4 src) {
+   return mix(dst, vec4(src.rgb, 1.0f), src.aaaa);
+ }
+@@ -42,6 +77,8 @@ vec4 blend_linear_sdr(vec4 dst, vec4 src) {
+ vec4 composite_image(vec4 color) {
+   ivec2 coord = ivec2(gl_FragCoord.xy);
+ 
++  color = atv_grade_sc_rgb(color);
++
+   if (c_composite_hud)
+     color = blend_linear_sdr(color, texelFetch(s_hud, coord, 0));
+ 
+diff --git a/src/dxvk/shaders/dxvk_present_frag.frag b/src/dxvk/shaders/dxvk_present_frag.frag
+index f934e91..e63d17d 100644
+--- a/src/dxvk/shaders/dxvk_present_frag.frag
++++ b/src/dxvk/shaders/dxvk_present_frag.frag
+@@ -9,7 +9,11 @@ layout(location = 0) out vec4 o_color;
+ void main() {
+   ivec2 coord = ivec2(gl_FragCoord.xy) + src_offset - dst_offset;
+ 
+-  o_color = input_to_sc_rgb(texelFetch(s_image, coord, 0));
++  vec4 c = texelFetch(s_image, coord, 0);
++  if (atv_sharp != 0)
++    c = atv_sharpen(c, texelFetch(s_image, coord + ivec2(0, -1), 0), texelFetch(s_image, coord + ivec2(0, 1), 0),
++                       texelFetch(s_image, coord + ivec2(1, 0), 0), texelFetch(s_image, coord + ivec2(-1, 0), 0));
++  o_color = input_to_sc_rgb(c);
+   o_color = composite_image(o_color);
+   o_color = sc_rgb_to_output(o_color);
+ }
+diff --git a/src/dxvk/shaders/dxvk_present_frag_blit.frag b/src/dxvk/shaders/dxvk_present_frag_blit.frag
+index ac07d05..3a78e86 100644
+--- a/src/dxvk/shaders/dxvk_present_frag_blit.frag
++++ b/src/dxvk/shaders/dxvk_present_frag_blit.frag
+@@ -32,6 +32,15 @@ void main() {
+                     input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 1), 0)), f_coord.x),
+                 f_coord.y);
+ 
++  if (atv_sharp != 0) {
++    ivec2 cc = ivec2(coord);
++    vec4 n = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(0, -1), 0));
++    vec4 so = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(0, 1), 0));
++    vec4 e = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(1, 0), 0));
++    vec4 w = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(-1, 0), 0));
++    o_color = atv_sharpen(o_color, n, so, e, w);
++  }
++
+   o_color = composite_image(o_color);
+   o_color = sc_rgb_to_output(o_color);
+ }
 diff --git a/src/util/sync/sync_recursive.cpp b/src/util/sync/sync_recursive.cpp
 index 85af613..5253a4d 100644
 --- a/src/util/sync/sync_recursive.cpp

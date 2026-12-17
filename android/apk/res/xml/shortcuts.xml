@@ -12,4 +12,16 @@
         <intent android:action="com.atvsfreestyle.TROCAR_PASTA"
             android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.LauncherActivity" />
     </shortcut>
+    <shortcut android:shortcutId="trocar_save" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/trocar_save" android:shortcutLongLabel="@string/trocar_save">
+        <intent android:action="com.atvsfreestyle.TROCAR_SAVE"
+            android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.LauncherActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="trocar_logs" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/trocar_logs" android:shortcutLongLabel="@string/trocar_logs">
+        <intent android:action="com.atvsfreestyle.TROCAR_LOGS"
+            android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.LauncherActivity" />
+    </shortcut>
 </shortcuts>
