@@ -151,8 +151,38 @@ public class HudOverlay extends View {
         catch (Exception e) { return null; }
     }
 
+    /* layout: linha no topo (padrão) ou coluna no canto superior esquerdo */
+    private boolean column;
+    public void setColumn(boolean c) { column = c; requestLayout(); invalidate(); }
+    public boolean isColumn() { return column; }
+    private float rowH() { return 20 * dp; }
+
     @Override protected void onMeasure(int w, int hs) {
-        setMeasuredDimension(MeasureSpec.getSize(w), (int) (22 * dp));
+        if (column) {
+            setMeasuredDimension((int) (150 * dp), (int) (8 * rowH() + 14 * dp));
+        } else setMeasuredDimension(MeasureSpec.getSize(w), (int) (22 * dp));
+    }
+
+    private void drawColumn(Canvas cv, String[] lab, String[] val, int[] col) {
+        float W = getWidth(), H = getHeight(), pad = 10 * dp, rh = rowH();
+        cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 9 * dp, 9 * dp, bg);
+        float y0 = 7 * dp;
+        for (int i = 0; i < lab.length; i++) {
+            float y = y0 + rh * i + rh / 2 - (txt.descent() + txt.ascent()) / 2;
+            lbl.setColor(col[i]);
+            cv.drawText(lab[i], pad, y, lbl);
+            cv.drawText(val[i], pad + lbl.measureText(lab[i]), y, txt);
+        }
+        float gt = y0 + rh * lab.length + 3 * dp, gb = H - 6 * dp, gx = pad, gw = W - 2 * pad;
+        if (nft > 1) {
+            Path p = new Path();
+            for (int i = 0; i < nft; i++) {
+                float v = Math.min(ft[i], 50f);
+                float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * v / 50f;
+                if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
+            }
+            cv.drawPath(p, line);
+        }
     }
 
     private static final int C_GPU = Color.rgb(90, 220, 90), C_CPU = Color.rgb(240, 160, 30), C_RAM = Color.rgb(70, 170, 240),
@@ -164,6 +194,7 @@ public class HudOverlay extends View {
         String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
         String[] val = { gpu, cpu, ram, pwr, ctemp, temp, fps };
         int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS };
+        if (column) { drawColumn(cv, lab, val, col); return; }
         float gap = 7 * dp, total = 0;
         for (int i = 0; i < lab.length; i++) total += lbl.measureText(lab[i]) + txt.measureText(val[i]) + 2 * gap;
         total += gw;

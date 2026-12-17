@@ -1,3 +1,4 @@
+#include <mutex>
 #include <unistd.h>
 /* Ponte Direct3D 9 -> DXVK (Vulkan).
 
@@ -69,6 +70,10 @@ struct Obj {
 };
 static std::vector<Obj *> g_objs;
 static std::unordered_map<IUnknown *, Obj *> g_by_host;
+/* o jogo cria e libera texturas em várias threads ao mesmo tempo (carga em
+   segundo plano); a tabela de embrulhos precisa de trava */
+static std::recursive_mutex g_objmu;
+#define OBJLOCK std::lock_guard<std::recursive_mutex> objlock_(g_objmu)
 static uint32_t g_vtbl[K_COUNT];
 typedef void (*Special)(CPU *c, Obj *o);
 static std::vector<Special> g_special[K_COUNT];
@@ -78,6 +83,7 @@ static int g_trace_d3d;
 
 static Obj *obj_of(uint32_t g) {
     if (!g) return nullptr;
+    OBJLOCK;
     uint32_t id = RD32(g + 12);
     Obj *o = id < g_objs.size() ? g_objs[id] : nullptr;
     /* objeto já liberado (memória reaproveitada) ou ponteiro errado: o
@@ -110,6 +116,7 @@ static Kind kind_of_resource(IUnknown *u) {
 /* devolve o objeto do convidado para um objeto do host (sem mexer na contagem) */
 static uint32_t wrap(IUnknown *h, Kind k) {
     if (!h) return 0;
+    OBJLOCK;
     auto it = g_by_host.find(h);
     if (it != g_by_host.end() && it->second->kind == k) return it->second->guest;
     Obj *o = new Obj();
@@ -127,6 +134,7 @@ static Kind kind_from_letter(char l, IUnknown *h) {
     return p ? (Kind)(p - KIND_LETTER) : K_SURF;
 }
 static void forget(Obj *o) {
+    OBJLOCK;
     g_by_host.erase(o->host);
     /* o mesmo objeto do host pode ter sido embrulhado duas vezes (tipos
        diferentes); o outro embrulho não pode ficar apontando para memória
@@ -137,8 +145,10 @@ static void forget(Obj *o) {
     }
     for (auto &l : o->locks) rt_free(l.shadow);
     if (o->shadow) rt_free(o->shadow);
-    WR32(o->guest, 0);
-    rt_free(o->guest);
+    /* a memória do embrulho não volta ao heap: se o jogo usar o ponteiro de
+       novo (liberação dupla), a vtable continua válida e o despacho vê o
+       objeto como morto (registra e devolve erro) em vez de fechar o jogo */
+    WR32(o->guest + 8, 0xDEADDEADu);
     o->host = nullptr;
 }
 
@@ -280,6 +290,7 @@ static void s_QueryInterface(CPU *c, Obj *o) {
 }
 static void s_AddRef(CPU *c, Obj *o) { RET_STD(1, o->host->AddRef()); }
 static void s_Release(CPU *c, Obj *o) {
+    OBJLOCK;
     ULONG r = o->host->Release();
     if (r == 0) forget(o);
     RET_STD(1, r);

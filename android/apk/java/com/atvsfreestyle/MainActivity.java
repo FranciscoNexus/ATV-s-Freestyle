@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 
@@ -24,7 +25,8 @@ import org.libsdl.app.SDLActivity;
 
    Menu lateral do app: Select no controle, botão voltar do Android ou arrastar
    o dedo a partir da borda esquerda congelam o jogo e abrem o menu (painel de
-   desempenho, criar atalho, trocar pasta, sair). Start fica com o jogo (Esc). */
+   desempenho, layout do painel, medição, sair; atalho e troca de pasta ficam
+   no toque longo do ícone). Start fica com o jogo (Esc). */
 public class MainActivity extends SDLActivity {
     static native void nativeSetMenu(boolean open);
 
@@ -59,8 +61,8 @@ public class MainActivity extends SDLActivity {
         try {
             hud = new HudOverlay(this);
             hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
-            addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+            addContentView(hud, hudParams(prefs.getBoolean("hud_col", false)));
+            hud.setColumn(prefs.getBoolean("hud_col", false));
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
             buildMenu();
         } catch (Exception e) { }
@@ -83,6 +85,16 @@ public class MainActivity extends SDLActivity {
             }
         });
         return v;
+    }
+
+    private FrameLayout.LayoutParams hudParams(boolean col) {
+        if (col) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+            lp.leftMargin = (int) (24 * dp); lp.topMargin = (int) (12 * dp);
+            return lp;
+        }
+        return new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
     }
 
     private TextView item(String text, View.OnClickListener l) {
@@ -129,20 +141,27 @@ public class MainActivity extends SDLActivity {
             prefs.edit().putBoolean("prof", !prefs.getBoolean("prof", false)).apply();
             profItem.setText(profLabel());
         });
-        item("Criar atalho na tela inicial", v -> startActivity(new Intent(this, ShortcutActivity.class)));
-        item("Trocar pasta do jogo", v -> {
-            Intent i = new Intent("com.atvsfreestyle.TROCAR_PASTA");
-            i.setClassName(getPackageName(), LauncherActivity.class.getName());
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivity(i);
-            quit();
+        layoutItem = item(layoutLabel(), v -> {
+            boolean col = !prefs.getBoolean("hud_col", false);
+            prefs.edit().putBoolean("hud_col", col).apply();
+            if (hud != null) { hud.setLayoutParams(hudParams(col)); hud.setColumn(col); }
+            layoutItem.setText(layoutLabel());
         });
         item("Sair do jogo", v -> quit());
-        menu.setVisibility(View.GONE);
-        addContentView(menu, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+        /* rolagem por toque quando as opções não cabem na altura da tela */
+        panel = new ScrollView(this);
+        panel.setBackground(bg);
+        panel.setFillViewport(true);
+        panel.setVerticalScrollBarEnabled(true);
+        menu.setBackground(null);
+        panel.addView(menu, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.setVisibility(View.GONE);
+        addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView profItem;
+    private TextView profItem, layoutItem;
+    private ScrollView panel;
+    private String layoutLabel() { return "Layout do painel: " + (prefs.getBoolean("hud_col", false) ? "coluna" : "linha"); }
     /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */
     private String profLabel() { return "Medir uso do processador: " + (prefs.getBoolean("prof", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
@@ -151,16 +170,17 @@ public class MainActivity extends SDLActivity {
         if (menu == null || menuOpen) return;
         menuOpen = true;
         try { nativeSetMenu(true); } catch (Throwable e) { }
-        menu.setVisibility(View.VISIBLE);
-        menu.setTranslationX(-300 * dp);
-        menu.animate().translationX(0).setDuration(180).start();
-        if (menu.getChildCount() > 1) menu.getChildAt(1).requestFocus();
+        panel.setVisibility(View.VISIBLE);
+        panel.setTranslationX(-300 * dp);
+        panel.scrollTo(0, 0);
+        panel.animate().translationX(0).setDuration(180).start();
+        if (menu.getChildCount() > 1) focusItem(1);
     }
 
     private void closeMenu() {
         if (menu == null || !menuOpen) return;
         menuOpen = false;
-        menu.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> menu.setVisibility(View.GONE)).start();
+        panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> panel.setVisibility(View.GONE)).start();
         try { nativeSetMenu(false); } catch (Throwable e) { }
         View s = getWindow().getDecorView().findFocus();
         if (s != null) s.clearFocus();
@@ -194,7 +214,7 @@ public class MainActivity extends SDLActivity {
                     i += k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1;
                     if (i < 1) i = menu.getChildCount() - 1;
                     if (i >= menu.getChildCount()) i = 1;
-                    menu.getChildAt(i).requestFocus();
+                    focusItem(i);
                 }
                 return true;
             }
@@ -218,9 +238,19 @@ public class MainActivity extends SDLActivity {
             i += y > 0 ? 1 : -1;
             if (i < 1) i = menu.getChildCount() - 1;
             if (i >= menu.getChildCount()) i = 1;
-            menu.getChildAt(i).requestFocus();
+            focusItem(i);
         }
         return true;
+    }
+
+    /* foca a opção e rola o painel até ela ficar visível */
+    private void focusItem(int i) {
+        View v = menu.getChildAt(i);
+        if (v == null) return;
+        v.requestFocus();
+        int top = v.getTop(), bot = v.getBottom(), sy = panel.getScrollY(), h = panel.getHeight();
+        if (top < sy) panel.smoothScrollTo(0, top);
+        else if (bot > sy + h) panel.smoothScrollTo(0, bot - h);
     }
 
     @Override

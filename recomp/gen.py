@@ -7,6 +7,10 @@ escreve arquivos C em <pasta_saida>. Esses arquivos são derivados do jogo
 e NUNCA devem ser versionados.
 """
 import argparse
+
+# ChannelGroupI::updateFinalVolume (fmodex): percorre a árvore de grupos;
+# a versão do runtime tem limite contra listas circulares
+OVERRIDES = {0x3008fdb}
 import collections
 import json
 import os
@@ -116,26 +120,127 @@ class FuncGen:
     # código compilado não passam flags) antes de qualquer leitura, sem
     # cruzar início de bloco. Só instruções que com certeza não leem nem
     # escrevem flags podem ficar no meio. ATV_NO_FLAGOPT=1 desliga.
-    FLAG_KILL = ("add", "sub", "and", "or", "xor", "cmp", "test", "neg")
-    FLAG_NEUTRAL = ("mov", "movzx", "movsx", "lea", "push", "pop", "nop")
+    FLAG_KILL = ("add", "sub", "and", "or", "xor", "cmp", "test", "neg", "imul", "mul")
+    FLAG_NEUTRAL = ("mov", "movzx", "movsx", "lea", "push", "pop", "nop", "not", "xchg", "bswap",
+                    "cdq", "cwde", "cbw", "cwd", "cld", "std", "leave")
+    CF, REST = 1, 2   # grupos: CF e o resto (ZF SF OF PF)
 
-    def flags_dead(self, ins):
+    @staticmethod
+    def cond_reads(sfx):
+        if sfx in ("b", "ae", "c", "nc", "nae", "nb"):
+            return 1
+        if sfx in ("be", "a", "na", "nbe"):
+            return 3
+        return 2
+
+    def flags_dead(self, ins, need=3):
+        """True se nenhum dos flags em need (CF=1, resto=2) escritos por ins
+        pode ser lido depois. Segue o fluxo (inclusive desvios) até achar quem
+        reescreve tudo, com orçamento limitado; na dúvida, vivo."""
         if FLAGOPT_OFF:
             return False
-        a = ins.address + ins.size
-        for _ in range(24):
-            if a in self.starts:
+        budget = [96]
+        return not self._flags_live(ins.address + ins.size, need, budget, set())
+
+    def _flags_live(self, a, need, budget, seen):
+        while True:
+            if (a, need) in seen:
                 return False
+            seen.add((a, need))
+            budget[0] -= 1
+            if budget[0] < 0:
+                return True
             n = self.insns.get(a)
             if n is None:
-                return False
-            m = n.mnemonic
-            if m in self.FLAG_KILL or m == "call" or m in ("ret", "repz ret", "rep ret", "bnd ret"):
                 return True
-            if m not in self.FLAG_NEUTRAL:
+            m = n.mnemonic
+            ops = n.operands
+            if m == "call" or m in ("ret", "repz ret", "rep ret", "bnd ret"):
                 return False
-            a += n.size
-        return False
+            if m in ("hlt", "int3", "ud2"):
+                return False
+            # leitores
+            if m.startswith("j") and m != "jmp":
+                if m in ("jecxz", "jcxz"):
+                    r = 0
+                else:
+                    r = self.cond_reads(m[1:])
+                if r & need:
+                    return True
+                op = ops[0] if ops else None
+                if op is None or op.type != X86_OP_IMM:
+                    return True
+                t = op.imm & 0xFFFFFFFF
+                if not (t in self.g.fset and t != self.faddr):
+                    if self._flags_live(t, need, budget, seen):
+                        return True
+                a += n.size
+                continue
+            if m in ("loop", "loope", "loopne"):
+                r = 0 if m == "loop" else 2
+                if r & need:
+                    return True
+                op = ops[0] if ops else None
+                if op is None or op.type != X86_OP_IMM:
+                    return True
+                if self._flags_live(op.imm & 0xFFFFFFFF, need, budget, seen):
+                    return True
+                a += n.size
+                continue
+            if m == "jmp":
+                op = ops[0] if ops else None
+                if op is None or op.type != X86_OP_IMM:
+                    return True
+                t = op.imm & 0xFFFFFFFF
+                if t in self.g.fset and t != self.faddr:
+                    return False   # cauda para outra função: não recebe flags
+                a = t
+                continue
+            if m.startswith("set") or m.startswith("cmov"):
+                sfx = m[3:] if m.startswith("set") else m[4:]
+                if self.cond_reads(sfx) & need:
+                    return True
+                a += n.size
+                continue
+            if m in ("adc", "sbb", "rcl", "rcr", "cmc"):
+                if need & 1:
+                    return True
+                if m in ("adc", "sbb"):
+                    return False   # reescrevem todos
+                a += n.size
+                continue
+            if m in ("pushfd", "pushf", "lahf", "into", "salc"):
+                return True
+            # escritores
+            if m in self.FLAG_KILL:
+                return False
+            if m in ("shl", "sal", "shr", "sar") and len(ops) > 1 and ops[1].type == X86_OP_IMM:
+                if ops[1].imm & 0x1F:
+                    return False
+                a += n.size
+                continue
+            if m in ("inc", "dec"):
+                need &= ~2
+                if not need:
+                    return False
+                a += n.size
+                continue
+            if m in ("bt", "bts", "btr", "btc", "rol", "ror"):
+                # escrevem CF (rol/ror só com contagem fixa diferente de zero);
+                # o resto fica como estava ou indefinido
+                if m.startswith("bt") or (len(ops) > 1 and ops[1].type == X86_OP_IMM and ops[1].imm & 0x1F):
+                    need &= ~1
+                if not need:
+                    return False
+                a += n.size
+                continue
+            if m in self.FLAG_NEUTRAL or (m.startswith("f") and m not in ("fcomi", "fcomip", "fucomi", "fucomip")):
+                a += n.size
+                continue
+            if m.split(" ")[-1][:4] in ("stos", "movs", "lods"):
+                a += n.size
+                continue
+            return True
 
     # ---------- operandos ----------
     def addr(self, op):
@@ -219,7 +324,10 @@ class FuncGen:
         return self.g.tail(target)
 
     def gen(self):
-        self.out.append(f"void F_{self.faddr:x}(CPU *c) {{")
+        # funções reescritas à mão no runtime (runtime/overrides.c): a versão
+        # gerada fica com outro nome e as chamadas vão para a do runtime
+        sfx = "_gen" if self.faddr in OVERRIDES else ""
+        self.out.append(f"void F_{self.faddr:x}{sfx}(CPU *restrict c) {{")
         order = sorted(self.starts)
         if not order or order[0] != self.faddr:
             self.e(f"goto L_{self.faddr:x};")
@@ -332,7 +440,7 @@ class FuncGen:
             fn = {"inc": "INC", "dec": "DEC", "neg": "NEG", "not": "NOT"}[m]
             if m == "not":
                 e(self.rw(ops[0], lambda v: f"(~({v}))"))
-            elif m in ("inc", "dec") and self.flags_dead(ins):
+            elif m in ("inc", "dec") and self.flags_dead(ins, 2):
                 e(self.rw(ops[0], lambda v: f"({v}){'+' if m == 'inc' else '-'}1u"))
             else:
                 e(self.rw(ops[0], lambda v: f"{fn}{8*s}(c,{v})"))
@@ -341,7 +449,17 @@ class FuncGen:
             cnt = self.rd(ops[1], 1) if len(ops) > 1 else "1u"
             fn = {"shl": "SHL", "sal": "SHL", "shr": "SHR", "sar": "SAR",
                   "rol": "ROL", "ror": "ROR", "rcl": "RCL", "rcr": "RCR"}[m]
-            e(self.rw(ops[0], lambda v: f"{fn}{8*s}(c,{v},{cnt})"))
+            if s == 4 and m in ("shl", "sal", "shr", "sar") and len(ops) > 1 and ops[1].type == X86_OP_IMM \
+                    and (ops[1].imm & 0x1F) and self.flags_dead(ins):
+                k = ops[1].imm & 0x1F
+                if m in ("shl", "sal"):
+                    e(self.rw(ops[0], lambda v: f"(({v})<<{k}u)"))
+                elif m == "shr":
+                    e(self.rw(ops[0], lambda v: f"(({v})>>{k}u)"))
+                else:
+                    e(self.rw(ops[0], lambda v: f"(uint32_t)((int32_t)({v})>>{k})"))
+            else:
+                e(self.rw(ops[0], lambda v: f"{fn}{8*s}(c,{v},{cnt})"))
         elif m in ("shld", "shrd"):
             s = ops[0].size
             if s != 4:

@@ -1,0 +1,81 @@
+/* Funções do jogo/bibliotecas reescritas à mão.
+   O recompilador gera a versão original com o sufixo _gen (lista OVERRIDES
+   em recomp/gen.py) e todas as chamadas passam a vir para cá. */
+#include <stdio.h>
+#include <string.h>
+#include "cpu.h"
+#include "x86ops.h"
+#include "diag.h"
+
+void F_300aa45(CPU *c);
+void F_300a970(CPU *c);
+
+static float ldf(uint32_t a) { float f; memcpy(&f, M + a, 4); return f; }
+static void stf(uint32_t a, float f) { memcpy(M + a, &f, 4); }
+
+#define CG_MAX_DEPTH 24
+#define CG_MAX_ITEMS 4096
+
+static void cg_bad(const char *what, uint32_t g, uint32_t n, int depth) {
+    char k[48]; snprintf(k, sizeof k, "cgloop:%s:%08x", what, g);
+    if (diag_once(k))
+        diag("som", "FMOD: lista de %s do grupo 0x%08x não fecha (nó 0x%08x, nível %d); interrompida para não travar",
+             what, g, n, depth);
+}
+
+/* fmodex 0x3008fdb: ChannelGroupI::updateFinalVolume.
+   volume final = volume próprio (+0x38) x volume final do pai (+0x1c -> +0x3c);
+   depois repassa aos grupos filhos (lista circular em +0x20) e aos canais
+   (lista circular com sentinela em +0x24, canal em nó+8).  A versão original
+   fica em laço infinito se alguma lista estiver circular sem voltar à
+   cabeça; aqui há limite de profundidade e de itens. */
+static void cg_update(CPU *c, uint32_t g, int depth) {
+    uint32_t parent = RD32(g + 0x1c);
+    float pv = parent ? ldf(parent + 0x3c) : 1.0f;
+    float v = (float)((double)ldf(g + 0x38) * (double)pv);
+    float old = ldf(g + 0x3c);
+    uint32_t changed = !(v == old);
+    stf(g + 0x3c, v);
+
+    uint32_t head = RD32(g + 0x20);
+    if (head) {
+        uint32_t n = RD32(head);
+        int cnt = 0;
+        while (n != head) {
+            if (!n || depth >= CG_MAX_DEPTH || ++cnt > CG_MAX_ITEMS || n == g) { cg_bad("grupos", g, n, depth); break; }
+            cg_update(c, n, depth + 1);
+            n = RD32(n);
+            head = RD32(g + 0x20);
+        }
+    }
+
+    uint32_t sent = g + 0x24;
+    uint32_t n = RD32(sent);
+    int cnt = 0;
+    while (n != sent) {
+        if (!n || ++cnt > CG_MAX_ITEMS) { cg_bad("canais", g, n, depth); break; }
+        uint32_t ch = RD32(n + 8);
+        uint32_t ebx = c->ebx, esi = c->esi, edi = c->edi, ebp = c->ebp;
+        /* float local no convidado para o resultado de F_300aa45 */
+        c->esp -= 4;
+        uint32_t tmp = c->esp;
+        stf(tmp, 1.0f);
+        PUSH(c, tmp); c->ecx = ch; PUSH(c, 0x300904eu); F_300aa45(c);   /* ret 4 */
+        float cv = ldf(tmp);
+        uint32_t fb; memcpy(&fb, &cv, 4);
+        PUSH(c, changed); PUSH(c, fb); c->ecx = ch; PUSH(c, 0x300905fu); F_300a970(c);  /* ret 8 */
+        c->esp += 4;
+        c->ebx = ebx; c->esi = esi; c->edi = edi; c->ebp = ebp;
+        n = RD32(n);
+    }
+}
+
+void F_3008fdb(CPU *c) {
+    uint32_t esi = c->esi, edi = c->edi, ebx = c->ebx, ebp = c->ebp;
+    c->esp -= 16;   /* espaço como o da função original (ebp, 2 locais, esi) */
+    cg_update(c, c->ecx, 0);
+    c->esp += 16;
+    c->esi = esi; c->edi = edi; c->ebx = ebx; c->ebp = ebp;
+    c->eax = 0;
+    c->esp += 4;    /* ret */
+}
