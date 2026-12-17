@@ -1401,6 +1401,10 @@ static void impstat(CPU *c, uint32_t idx) {
             fprintf(stderr, "[impstat] %7u %s!%s ret=%08x\n", tab[i].n, imps[tab[i].idx].dll, imps[tab[i].idx].name, tab[i].ret);
     } else if (!done) {
         uint32_t ret = RD32(c->esp); int i;
+        { static int shown; if (shown < 6 && ret == 0x030258edu && (rand() & 1023) == 0) {
+            shown++; fprintf(stderr, "[impstat] pilha CS tid=%lx:", (unsigned long)pthread_self());
+            for (int k = 0; k < 24; k++) { uint32_t v = RD32(c->esp + 4u * k); if (v >= 0x00400000u && v < 0x03400000u) fprintf(stderr, " %08x", v); }
+            fprintf(stderr, " ebp=%08x\n", c->ebp); } }
         for (i = 0; i < nt; i++) if (tab[i].idx == idx && tab[i].ret == ret) break;
         if (i == nt && nt < 4096) { tab[nt].idx = idx; tab[nt].ret = ret; tab[nt].n = 0; nt++; }
         if (i < 4096) tab[i].n++;

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="trocar_pasta" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/trocar_pasta" android:shortcutLongLabel="@string/trocar_pasta">
+        <intent android:action="com.atvsfreestyle.TROCAR_PASTA"
+            android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.LauncherActivity" />
+    </shortcut>
+</shortcuts>

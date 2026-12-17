@@ -648,7 +648,19 @@ extern "C" IDirect3D9 *WINAPI Direct3DCreate9(UINT);
 static void x_Direct3DCreate9(CPU *c) {
     init_bridge();
     host_window(); /* o DXVK pergunta ao SDL as extensões Vulkan */
-    IDirect3D9 *d = Direct3DCreate9(ARG(0));
+    IDirect3D9 *d = nullptr;
+    try {
+        d = Direct3DCreate9(ARG(0));
+    } catch (...) {
+        d = nullptr;
+    }
+    if (!d) {
+        fprintf(stderr, "[d3d] Direct3DCreate9 falhou: o driver Vulkan não atende ao DXVK (veja o log do d3d9)\n");
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle",
+            "A parte gráfica (Vulkan) não iniciou neste aparelho.\n\n"
+            "Mande para o desenvolvedor os arquivos da pasta\nArmazenamento interno/ATVsFreestyle/logs", NULL);
+        exit(1);
+    }
     fprintf(stderr, "[d3d] Direct3DCreate9(%u) -> DXVK %p\n", ARG(0), (void *)d);
     RET_STD(1, d ? wrap(d, K_D3D) : 0);
 }

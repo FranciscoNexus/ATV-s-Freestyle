@@ -9,7 +9,7 @@ DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk-build}
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 mkdir -p "$W/res" "$W/classes" "$W/dex" "$W/apk/lib/arm64-v8a"
-for d in "$HERE"/icon/mipmap-*; do cp -r "$d" "$W/res/"; done
+for d in "$HERE"/icon/mipmap-* "$HERE"/apk/res/*; do cp -r "$d" "$W/res/"; done
 "$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"
 "$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay
 javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.jar" -cp "$PLAT:$BT/core-lambda-stubs.jar" -d "$W/classes" \

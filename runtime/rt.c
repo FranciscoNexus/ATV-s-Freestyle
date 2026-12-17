@@ -363,26 +363,26 @@ int main(int argc, char **argv) {
     static char gdir[1024], udir[1024], logp[1024];
     const char *ext = SDL_AndroidGetExternalStoragePath();
     if (!ext) ext = "/sdcard/Android/data/com.atvsfreestyle/files";
+    /* logs em ATVsFreestyle/logs (visível no gerenciador de arquivos), se a
+       MainActivity conseguiu criar; senão na pasta do app */
+    const char *logdir = getenv("ATV_LOG_DIR");
+    if (!logdir || !*logdir) logdir = ext;
     snprintf(udir, sizeof udir, "%s/userdata", ext);
-    snprintf(logp, sizeof logp, "%s/atv.log", ext);
+    snprintf(logp, sizeof logp, "%s/atv.log", logdir);
     freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
     setenv("ATV_USER_DIR", udir, 1);
     setenv("DXVK_WSI_DRIVER", "SDL2", 1);
-    setenv("DXVK_LOG_PATH", ext, 0);
+    setenv("DXVK_LOG_PATH", logdir, 1);
     setenv("DXVK_STATE_CACHE_PATH", ext, 0);
-    /* 1º: pasta do app; 2º: /sdcard/ATVsFreestyle/Pure (precisa da permissão
-       "acesso a todos os arquivos", pedida pela MainActivity). */
-    snprintf(gdir, sizeof gdir, "%s/Pure/Pure.exe", ext);
-    if (access(gdir, R_OK) == 0) snprintf(gdir, sizeof gdir, "%s/Pure", ext);
-    else snprintf(gdir, sizeof gdir, "/storage/emulated/0/ATVsFreestyle/Pure");
+    /* pasta escolhida pelo usuário na LauncherActivity */
+    const char *gd = getenv("ATV_GAME_DIR");
+    snprintf(gdir, sizeof gdir, "%s", gd && *gd ? gd : "/storage/emulated/0/ATVsFreestyle/Pure");
     fprintf(stderr, "pasta do jogo: %s\n", gdir);
     static char *aargv[3]; aargv[0] = argv[0]; aargv[1] = gdir; aargv[2] = NULL;
     argv = aargv; argc = 2;
-    char probe[1100]; snprintf(probe, sizeof probe, "%s/Pure.exe", gdir);
-    if (access(probe, R_OK) != 0) {
+    if (access(gdir, R_OK) != 0) {
         char msg[1400];
-        snprintf(msg, sizeof msg, "Pasta do jogo não encontrada.\n\nCopie a pasta Pure (com o Pure.exe) para:\n"
-                 "Armazenamento interno/ATVsFreestyle/Pure\n(e permita o acesso a todos os arquivos)\n\nou para:\n%s/Pure", ext);
+        snprintf(msg, sizeof msg, "Não consegui ler a pasta do jogo:\n%s\n\nToque e segure o ícone do app e use \"Trocar pasta do jogo\".", gdir);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle", msg, NULL);
         return 1;
     }
