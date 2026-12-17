@@ -190,6 +190,14 @@ static void generic(CPU *c, Obj *o, int idx, const D3DSig &s) {
         }
     }
     uint32_t r = (uint32_t)vcall(o->host, idx, a);
+    /* falhas de Create* sempre vão para o log; ATV_TEXLOG=1 lista toda textura criada */
+    static int texlog = getenv("ATV_TEXLOG") != nullptr;
+    if (!strncmp(s.name, "Create", 6) && ((int32_t)r < 0 || (texlog && strstr(s.name, "Texture")))) {
+        static int nfail;
+        if ((int32_t)r >= 0 || nfail++ < 200)
+            fprintf(stderr, "[d3d] %s(%u, %u, %u, 0x%x, fmt=0x%x, pool=%u) -> 0x%08x\n", s.name,
+                    ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), r);
+    }
     for (int k = 0; k < nout; k++) {
         if (!outg[k]) continue;
         if (outs[k]) WR32(outg[k], wrap(outs[k], kind_from_letter(s.outs[k], outs[k])));
@@ -717,6 +725,54 @@ static uint32_t level_bytes(D3DFORMAT f, uint32_t w, uint32_t h, uint32_t *rows,
 static void copy_level(uint8_t *dst, uint32_t pitch, const uint8_t *src, uint32_t rows, uint32_t rowbytes) {
     for (uint32_t y = 0; y < rows; y++) memcpy(dst + (size_t)y * pitch, src + (size_t)y * rowbytes, rowbytes);
 }
+static HRESULT white_texture(IDirect3DDevice9 *dev, IUnknown **out);
+/* ---- descompressão DXT -> A8R8G8B8 (texturas sem mipmaps do menu: no Adreno
+   elas apareciam transparentes) ---- */
+static uint32_t rgb565(uint16_t v) {
+    uint32_t r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+    return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+}
+static void dxt_color_block(const uint8_t *q, uint32_t *out /*16*/, bool dxt1) {
+    uint16_t c0 = (uint16_t)(q[0] | q[1] << 8), c1 = (uint16_t)(q[2] | q[3] << 8);
+    uint32_t c[4]; c[0] = rgb565(c0); c[1] = rgb565(c1);
+    auto mix = [](uint32_t a, uint32_t b, int wa, int wb, int d) {
+        uint32_t r = 0;
+        for (int sh = 0; sh <= 16; sh += 8) r |= ((((a >> sh) & 255) * wa + ((b >> sh) & 255) * wb) / d) << sh;
+        return r;
+    };
+    bool four = !dxt1 || c0 > c1;
+    if (four) { c[2] = mix(c[0], c[1], 2, 1, 3) | 0xFF000000u; c[3] = mix(c[0], c[1], 1, 2, 3) | 0xFF000000u; }
+    else { c[2] = mix(c[0], c[1], 1, 1, 2) | 0xFF000000u; c[3] = 0; }
+    c[0] |= 0xFF000000u; c[1] |= 0xFF000000u;
+    uint32_t bits = (uint32_t)q[4] | q[5] << 8 | q[6] << 16 | (uint32_t)q[7] << 24;
+    for (int i = 0; i < 16; i++) out[i] = c[(bits >> (2 * i)) & 3];
+}
+static bool dxt_decode(D3DFORMAT f, const uint8_t *src, uint32_t w, uint32_t h, std::vector<uint32_t> &px) {
+    bool d1 = f == D3DFMT_DXT1, d3 = f == D3DFMT_DXT2 || f == D3DFMT_DXT3, d5 = f == D3DFMT_DXT4 || f == D3DFMT_DXT5;
+    if (!d1 && !d3 && !d5) return false;
+    px.assign((size_t)w * h, 0);
+    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4, bs = d1 ? 8 : 16;
+    for (uint32_t by = 0; by < bh; by++)
+        for (uint32_t bx = 0; bx < bw; bx++) {
+            const uint8_t *q = src + (size_t)(by * bw + bx) * bs;
+            uint32_t col[16], alpha[16];
+            dxt_color_block(d1 ? q : q + 8, col, d1);
+            for (int i = 0; i < 16; i++) alpha[i] = col[i] >> 24;
+            if (d3) for (int i = 0; i < 16; i++) { uint32_t n = (q[i / 2] >> (4 * (i & 1))) & 15; alpha[i] = n * 17; }
+            if (d5) {
+                uint32_t a0 = q[0], a1 = q[1], a[8]; a[0] = a0; a[1] = a1;
+                if (a0 > a1) for (int i = 1; i < 7; i++) a[i + 1] = ((7 - i) * a0 + i * a1) / 7;
+                else { for (int i = 1; i < 5; i++) a[i + 1] = ((5 - i) * a0 + i * a1) / 5; a[6] = 0; a[7] = 255; }
+                uint64_t bits = 0; for (int i = 0; i < 6; i++) bits |= (uint64_t)q[2 + i] << (8 * i);
+                for (int i = 0; i < 16; i++) alpha[i] = a[(bits >> (3 * i)) & 7];
+            }
+            for (int i = 0; i < 16; i++) {
+                uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                if (x < w && y < h) px[(size_t)y * w + x] = (col[i] & 0xFFFFFFu) | alpha[i] << 24;
+            }
+        }
+    return true;
+}
 static HRESULT tex_from_dds(IDirect3DDevice9 *dev, const uint8_t *p, uint32_t size, bool want_cube, IUnknown **out, Kind *k) {
     if (size < 128 || memcmp(p, "DDS ", 4)) return D3DXERR_INVALIDDATA;
     uint32_t h, w, depth, mips, caps2;
@@ -724,6 +780,7 @@ static HRESULT tex_from_dds(IDirect3DDevice9 *dev, const uint8_t *p, uint32_t si
     memcpy(&caps2, p + 112, 4);
     if (!mips) mips = 1;
     D3DFORMAT fmt = dds_format(p + 76);
+    if (getenv("ATV_TEXLOG")) fprintf(stderr, "[d3d] DDS %ux%u mips=%u fmt=0x%x cubo=%d\n", w, h, mips, (unsigned)fmt, (caps2 & 0x200) != 0);
     const uint8_t *data = p + 128, *end = p + size;
     bool cube = (caps2 & 0x200) != 0;
     if (cube || want_cube) {
@@ -744,6 +801,28 @@ static HRESULT tex_from_dds(IDirect3DDevice9 *dev, const uint8_t *p, uint32_t si
             }
         *out = t; *k = K_CUBE;
         return S_OK;
+    }
+#ifdef __ANDROID__
+    static bool decode_mip1 = !getenv("ATV_KEEP_DXT");
+#else
+    static bool decode_mip1 = getenv("ATV_DECODE_DXT") != nullptr;
+#endif
+    if (mips == 1 && decode_mip1) {
+        uint32_t rows, rb; uint32_t n = level_bytes(fmt, w, h, &rows, &rb);
+        std::vector<uint32_t> px;
+        if (data + n <= end && dxt_decode(fmt, data, w, h, px)) {
+            IDirect3DTexture9 *t = nullptr;
+            HRESULT hr = dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t, nullptr);
+            if (SUCCEEDED(hr)) {
+                D3DLOCKED_RECT lr;
+                if (SUCCEEDED(t->LockRect(0, &lr, nullptr, 0))) {
+                    copy_level((uint8_t *)lr.pBits, lr.Pitch, (const uint8_t *)px.data(), h, w * 4);
+                    t->UnlockRect(0);
+                }
+                *out = t; *k = K_TEX;
+                return S_OK;
+            }
+        }
     }
     IDirect3DTexture9 *t = nullptr;
     HRESULT hr = dev->CreateTexture(w, h, mips, 0, fmt, D3DPOOL_MANAGED, &t, nullptr);
