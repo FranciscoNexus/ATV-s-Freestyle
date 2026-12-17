@@ -266,12 +266,36 @@ static void s_Reset(CPU *c, Obj *o) {
 }
 
 static void screenshot(IDirect3DDevice9 *dev);
+extern "C" int pad_start_held(void);
+extern "C" volatile uint64_t g_pause_ns;
+/* Start do controle: congela o jogo (a última imagem fica na tela e o relógio do
+   jogo para); outro Start descongela */
+static void start_freeze(void) {
+    static int prev;
+    int now = pad_start_held();
+    int edge = now && !prev; prev = now;
+    if (!edge) return;
+    fprintf(stderr, "[d3d] congelado pelo Start\n");
+    Uint64 t0 = SDL_GetTicks64();
+    for (;;) {
+        SDL_Delay(16);
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev))
+            if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
+        now = pad_start_held();
+        if (now && !prev) { prev = now; break; }
+        prev = now;
+    }
+    g_pause_ns += (SDL_GetTicks64() - t0) * 1000000ull;
+    fprintf(stderr, "[d3d] descongelado\n");
+}
 static void after_present(IDirect3DDevice9 *dev) {
     g_frame++;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
     }
+    start_freeze();
     static const char *shots = getenv("ATV_SHOT");
     if (shots) {
         char key[32]; snprintf(key, sizeof key, ",%u,", g_frame);

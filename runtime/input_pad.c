@@ -21,7 +21,7 @@ static const struct { const char *n; uint16_t b; } NAMES[] = {
 
 struct KeyMapEnt { SDL_Scancode s; uint8_t dik; };
 static uint8_t dik_from_name(const char *name);
-typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; uint8_t keys[4]; int nkeys; int allkeys; } Step;
+typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; uint8_t keys[4]; int nkeys; int allkeys; int joyonly; int lx, ly; } Step;
 static Step steps[256];
 static int nsteps = -1;
 
@@ -37,6 +37,11 @@ static void parse_script(void) {
         char *save = NULL;
         for (char *m = strtok_r(names, "+", &save); m; m = strtok_r(NULL, "+", &save)) {
             if (!strcmp(m, "RT")) st.rt = 255;
+            if (!strcmp(m, "JOY")) st.joyonly = 1; /* teste: só o controle, sem teclado */
+            if (!strcmp(m, "SL")) st.lx = -32768;
+            if (!strcmp(m, "SR")) st.lx = 32767;
+            if (!strcmp(m, "SU")) st.ly = -32768;
+            if (!strcmp(m, "SD")) st.ly = 32767;
             if (!strcmp(m, "ALLKEYS")) st.allkeys = 1; /* teste: todas as teclas menos Esc/Enter/Tab/F1-F4 */
             else if (!strcmp(m, "LT")) st.lt = 255;
             for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
@@ -150,7 +155,9 @@ static const struct KeyMapEnt KEYMAP[] = {
     { SDL_SCANCODE_SPACE, 0x39 }, { SDL_SCANCODE_F1, 0x3B }, { SDL_SCANCODE_F2, 0x3C }, { SDL_SCANCODE_F3, 0x3D },
     { SDL_SCANCODE_F4, 0x3E }, { SDL_SCANCODE_KP_ENTER, 0x9C }, { SDL_SCANCODE_RCTRL, 0x9D },
     { SDL_SCANCODE_UP, 0xC8 }, { SDL_SCANCODE_LEFT, 0xCB }, { SDL_SCANCODE_RIGHT, 0xCD }, { SDL_SCANCODE_DOWN, 0xD0 },
-    { SDL_SCANCODE_HOME, 0xC7 }, { SDL_SCANCODE_END, 0xCF }, { SDL_SCANCODE_DELETE, 0xD3 } };
+    { SDL_SCANCODE_HOME, 0xC7 }, { SDL_SCANCODE_END, 0xCF }, { SDL_SCANCODE_DELETE, 0xD3 },
+    { SDL_SCANCODE_KP_8, 0x48 }, { SDL_SCANCODE_KP_4, 0x4B }, { SDL_SCANCODE_KP_6, 0x4D }, { SDL_SCANCODE_KP_2, 0x50 },
+    { SDL_SCANCODE_KP_0, 0x52 }, { SDL_SCANCODE_F9, 0x43 }, { SDL_SCANCODE_F12, 0x58 } };
 
 static uint8_t dik_from_name(const char *name) {
     SDL_Scancode sc = SDL_GetScancodeFromName(name);
@@ -158,9 +165,60 @@ static uint8_t dik_from_name(const char *name) {
         if (KEYMAP[i].s == sc) return KEYMAP[i].dik;
     return 0;
 }
-/* estado atual das 256 teclas: teclado real + roteiro (START/A = Enter, B = Esc, setas) */
+/* controle real -> teclas do PC (o jogo, por padrão, só ouve o teclado).
+   Com o acelerador (R2) apertado o controle está em "modo corrida":
+     A = manobra básica (1), B = intermediária (2), Y = avançada (3)
+   Sem o R2 está em "modo menu": A = Enter, B = Esc, Y = F9, X = F12.
+   Sempre: R2 = W, L2 = S, X = espaço (nitro) na corrida, L1 = variação (tecla A),
+   R1 = manobra especial (Q), analógico esq./direcional = setas, analógico dir. =
+   olhar (teclado numérico), L3 = preload (Ctrl), Select = Esc. Start congela. */
+static void pad_real_keys(uint8_t *keys) {
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) return;
+    if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
+        if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
+    if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = NULL; }
+    if (!pad) return;
+#define BT(x) SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_##x)
+#define AX(x) SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_##x)
+    const int T = 16000, TT = 8000;
+    int rt = AX(TRIGGERRIGHT) > TT, lt = AX(TRIGGERLEFT) > TT;
+    int lx = AX(LEFTX), ly = AX(LEFTY), rx = AX(RIGHTX), ry = AX(RIGHTY);
+    static int race; /* modo corrida enquanto o R2 estiver apertado */
+    race = rt;
+    if (rt) keys[0x11] = 0x80;            /* W */
+    if (lt) keys[0x1F] = 0x80;            /* S */
+    if (BT(DPAD_UP) || ly < -T) keys[0xC8] = 0x80;
+    if (BT(DPAD_DOWN) || ly > T) keys[0xD0] = 0x80;
+    if (BT(DPAD_LEFT) || lx < -T) keys[0xCB] = 0x80;
+    if (BT(DPAD_RIGHT) || lx > T) keys[0xCD] = 0x80;
+    if (ry < -T) keys[0x48] = 0x80;
+    if (ry > T) keys[0x50] = 0x80;
+    if (rx < -T) keys[0x4B] = 0x80;
+    if (rx > T) keys[0x4D] = 0x80;
+    if (BT(RIGHTSTICK)) keys[0x52] = 0x80; /* olhar livre (Num 0) */
+    if (BT(LEFTSTICK)) keys[0x1D] = 0x80;  /* preload (Ctrl) */
+    if (BT(LEFTSHOULDER)) keys[0x1E] = 0x80;  /* variação (A) */
+    if (BT(RIGHTSHOULDER)) keys[0x10] = 0x80; /* especial (Q) */
+    if (BT(BACK)) keys[0x01] = 0x80;
+    if (race) {
+        if (BT(A)) keys[0x02] = 0x80;
+        if (BT(B)) keys[0x03] = 0x80;
+        if (BT(Y)) keys[0x04] = 0x80;
+        if (BT(X)) keys[0x39] = 0x80;
+    } else {
+        if (BT(A)) keys[0x1C] = 0x80;
+        if (BT(B)) keys[0x01] = 0x80;
+        if (BT(Y)) keys[0x43] = 0x80;
+        if (BT(X)) keys[0x58] = 0x80;
+    }
+#undef BT
+#undef AX
+}
+
+/* estado atual das 256 teclas: teclado real + controle + roteiro (START/A = Enter, B = Esc, setas) */
 void pad_keyboard(uint8_t *keys) {
     memset(keys, 0, 256);
+    pad_real_keys(keys);
     if (SDL_WasInit(SDL_INIT_VIDEO)) {
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         for (size_t i = 0; i < sizeof KEYMAP / sizeof KEYMAP[0]; i++)
@@ -168,7 +226,7 @@ void pad_keyboard(uint8_t *keys) {
     }
     if (nsteps < 0) parse_script();
     for (int i = 0; i < nsteps; i++)
-        if (g_frame >= steps[i].frame && g_frame < steps[i].frame + steps[i].dur) {
+        if (g_frame >= steps[i].frame && g_frame < steps[i].frame + steps[i].dur && !steps[i].joyonly) {
             uint16_t b = steps[i].buttons;
             if (b & (B_START | B_A)) keys[0x1C] = 0x80;
             if (b & (B_B | B_BACK)) keys[0x01] = 0x80;
@@ -192,7 +250,8 @@ void pad_vk_keyboard(uint8_t *vk) {
         { 0x01, 0x1B }, { 0x0E, 0x08 }, { 0x0F, 0x09 }, { 0x1C, 0x0D }, { 0x9C, 0x0D }, { 0x39, 0x20 },
         { 0x1D, 0x11 }, { 0x9D, 0x11 }, { 0x2A, 0x10 }, { 0x36, 0x10 }, { 0x38, 0x12 },
         { 0xCB, 0x25 }, { 0xC8, 0x26 }, { 0xCD, 0x27 }, { 0xD0, 0x28 }, { 0xC7, 0x24 }, { 0xCF, 0x23 }, { 0xD3, 0x2E },
-        { 0x3B, 0x70 }, { 0x3C, 0x71 }, { 0x3D, 0x72 }, { 0x3E, 0x73 },
+        { 0x3B, 0x70 }, { 0x3C, 0x71 }, { 0x3D, 0x72 }, { 0x3E, 0x73 }, { 0x43, 0x78 }, { 0x58, 0x7B },
+        { 0x48, 0x68 }, { 0x4B, 0x64 }, { 0x4D, 0x66 }, { 0x50, 0x62 }, { 0x52, 0x60 },
         { 0x02, '1' }, { 0x03, '2' }, { 0x04, '3' }, { 0x05, '4' }, { 0x06, '5' }, { 0x07, '6' }, { 0x08, '7' },
         { 0x09, '8' }, { 0x0A, '9' }, { 0x0B, '0' },
         { 0x10, 'Q' }, { 0x11, 'W' }, { 0x12, 'E' }, { 0x13, 'R' }, { 0x14, 'T' }, { 0x15, 'Y' }, { 0x16, 'U' },
@@ -204,4 +263,66 @@ void pad_vk_keyboard(uint8_t *vk) {
     if (dik[0x2A]) vk[0xA0] = 0x80;
     if (dik[0x36]) vk[0xA1] = 0x80;
     if (dik[0x1D]) vk[0xA2] = 0x80;
+}
+
+/* ---------- joystick do DirectInput (controle "Xbox 360") ----------
+   eixos 0..65535 (centro 32767): X/Y analógico esquerdo (Y para baixo = maior),
+   Z = gatilhos (LT sobe, RT desce), Rx/Ry analógico direito; POV em centésimos
+   de grau; botões A B X Y LB RB Back Start LS RS */
+void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
+    uint16_t b = 0; int lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+    if (nsteps < 0) parse_script();
+    for (int i = 0; i < nsteps; i++)
+        if (g_frame >= steps[i].frame && g_frame < steps[i].frame + steps[i].dur) {
+            b |= steps[i].buttons;
+            if (steps[i].lt) lt = steps[i].lt;
+            if (steps[i].rt) rt = steps[i].rt;
+            if (steps[i].lx) lx = steps[i].lx;
+            if (steps[i].ly) ly = steps[i].ly;
+        }
+    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER)) {
+        if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
+            if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
+        if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = NULL; }
+        if (pad) {
+            static const struct { SDL_GameControllerButton s; uint16_t b; } MAP[] = {
+                { SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, B_DOWN },
+                { SDL_CONTROLLER_BUTTON_DPAD_LEFT, B_LEFT }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT },
+                { SDL_CONTROLLER_BUTTON_START, B_START }, { SDL_CONTROLLER_BUTTON_BACK, B_BACK },
+                { SDL_CONTROLLER_BUTTON_LEFTSTICK, B_LTHUMB }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, B_RTHUMB },
+                { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, B_LB }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, B_RB },
+                { SDL_CONTROLLER_BUTTON_A, B_A }, { SDL_CONTROLLER_BUTTON_B, B_B },
+                { SDL_CONTROLLER_BUTTON_X, B_X }, { SDL_CONTROLLER_BUTTON_Y, B_Y } };
+            for (size_t i = 0; i < sizeof MAP / sizeof MAP[0]; i++)
+                if (SDL_GameControllerGetButton(pad, MAP[i].s)) b |= MAP[i].b;
+            lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+            ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+            rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
+            ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+            int a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7; if (a > lt) lt = a;
+            a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7; if (a > rt) rt = a;
+        }
+    }
+    axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;
+    axes[1] = ly + 32768 > 65535 ? 65535 : ly + 32768;
+    axes[3] = rx + 32768 > 65535 ? 65535 : rx + 32768;
+    axes[4] = ry + 32768 > 65535 ? 65535 : ry + 32768;
+    axes[2] = 32767 + (lt * 32768) / 255 - (rt * 32767) / 255;
+    if (axes[2] > 65535) axes[2] = 65535;
+    int u = !!(b & B_UP), d = !!(b & B_DOWN), l = !!(b & B_LEFT), r = !!(b & B_RIGHT);
+    if (u && d) u = d = 0;
+    if (l && r) l = r = 0;
+    *pov = u ? (r ? 4500 : l ? 31500 : 0) : d ? (r ? 13500 : l ? 22500 : 18000) : r ? 9000 : l ? 27000 : -1;
+    /* Start fica de fora: ele congela/descongela a tela (pad_start_held) */
+    static const uint16_t ORDER[10] = { B_A, B_B, B_X, B_Y, B_LB, B_RB, B_BACK, 0, B_LTHUMB, B_RTHUMB };
+    for (int i = 0; i < 10; i++) btn[i] = (b & ORDER[i]) ? 1 : 0;
+}
+
+/* Start do controle real (para congelar a tela) */
+int pad_start_held(void) {
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) return 0;
+    SDL_GameControllerUpdate();
+    if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
+        if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
+    return pad && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START);
 }

@@ -28,9 +28,12 @@ uint32_t imp_cur_data(void) { return cur_data; }
 
 /* ---------- utilidades ---------- */
 
+/* tempo em que o jogo ficou congelado pelo Start (d3d9_dxvk.cpp): o relógio do
+   jogo não anda enquanto a tela está congelada */
+volatile uint64_t g_pause_ns;
 static uint64_t now_ns(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec - g_pause_ns;
 }
 static uint32_t guest_strdup(const char *s) {
     uint32_t n = (uint32_t)strlen(s) + 1, p = rt_malloc(n);
@@ -96,7 +99,7 @@ static void map_path(const char *win, char *out, size_t n) {
 
 /* ---------- handles ---------- */
 
-enum { H_FREE, H_FILE, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND };
+enum { H_FREE, H_FILE, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND, H_MAP };
 typedef struct {
     int type;
     FILE *f;
@@ -322,6 +325,26 @@ static void k_InitializeCriticalSection(CPU *c) { WR32(ARG(0), 0); WR32(ARG(0) +
 static void k_EnterCriticalSection(CPU *c) { pthread_mutex_lock(cs_get(ARG(0))); RET_STD(1, 0); }
 static void k_LeaveCriticalSection(CPU *c) { pthread_mutex_unlock(cs_get(ARG(0))); RET_STD(1, 0); }
 static void k_DeleteCriticalSection(CPU *c) { RET_STD(1, 0); }
+
+/* mapeamento de memória anônimo (o FMOD monta seus semáforos com isso):
+   CreateFileMappingA(INVALID_HANDLE_VALUE, sa, prot, tamAlto, tamBaixo, nome) */
+static void k_CreateFileMappingA(CPU *c) {
+    if (ARG(0) != 0xFFFFFFFFu || ARG(3) != 0 || ARG(4) == 0 || ARG(4) > (64u << 20)) {
+        fprintf(stderr, "[rt] CreateFileMappingA sem suporte (arquivo=%08x tam=%u)\n", ARG(0), ARG(4));
+        last_error = 5; RET_STD(6, 0); return;
+    }
+    uint32_t h = h_new(H_MAP), mem = rt_malloc(ARG(4));
+    memset(M + mem, 0, ARG(4));
+    h_get(h)->exit_code = mem; h_get(h)->max = (int)ARG(4);
+    last_error = 0;
+    RET_STD(6, h);
+}
+static void k_MapViewOfFile(CPU *c) {
+    Handle *h = h_get(ARG(0));
+    if (!h || h->type != H_MAP || ARG(3) >= (uint32_t)h->max) { last_error = 6; RET_STD(5, 0); return; }
+    RET_STD(5, h->exit_code + ARG(3));
+}
+static void k_UnmapViewOfFile(CPU *c) { RET_STD(1, 1); }
 
 static void k_CreateEventA(CPU *c) {
     uint32_t h = h_new(H_EVENT); Handle *e = h_get(h);
@@ -1038,7 +1061,7 @@ static const Impl impls[] = {
     K(InterlockedIncrement), K(InterlockedDecrement), K(InterlockedExchange), K(InterlockedExchangeAdd),
     K(InterlockedCompareExchange), K(VirtualAlloc), K(VirtualFree), K(LocalFree),
     K(InitializeCriticalSection), K(EnterCriticalSection), K(LeaveCriticalSection), K(DeleteCriticalSection),
-    K(CreateEventA), K(SetEvent), K(ResetEvent), K(CreateMutexA), K(ReleaseMutex), K(CreateSemaphoreA),
+    K(CreateEventA), K(CreateFileMappingA), K(MapViewOfFile), K(UnmapViewOfFile), K(SetEvent), K(ResetEvent), K(CreateMutexA), K(ReleaseMutex), K(CreateSemaphoreA),
     K(ReleaseSemaphore), K(WaitForSingleObject), K(WaitForMultipleObjects), K(CloseHandle), K(CreateThread), K(ExitThread),
     K(GetExitCodeThread), K(ResumeThread), K(SuspendThread), K(SetThreadPriority), K(SetThreadAffinityMask),
     K(TerminateProcess), K(CreateFileA), K(ReadFile), K(WriteFile), K(GetOverlappedResult), K(SetFilePointer),
@@ -1109,8 +1132,8 @@ typedef struct { const char *name; int nargs; uint32_t ret; } Stub;
 static const Stub stubs[] = {
     /* KERNEL32 */
     {"UnhandledExceptionFilter",1,0}, {"DisableThreadLibraryCalls",1,1}, {"OpenFile",3,0xFFFFFFFFu},
-    {"OpenFileMappingA",3,0}, {"CreateFileMappingA",6,0}, {"MapViewOfFile",5,0}, {"OpenEventA",3,0},
-    {"UnmapViewOfFile",1,1}, {"DeviceIoControl",8,0}, {"HeapCreate",3,1}, {"HeapDestroy",1,1},
+    {"OpenFileMappingA",3,0}, {"OpenEventA",3,0},
+    {"DeviceIoControl",8,0}, {"HeapCreate",3,1}, {"HeapDestroy",1,1},
     /* USER32 (janela única, sem GDI) */
     {"GetWindow",2,0}, {"GetTopWindow",1,0}, {"GetWindowLongA",2,0}, {"ChangeDisplaySettingsA",2,0},
     {"GetClassLongA",2,0}, {"SetCursor",1,0}, {"ScreenToClient",2,1}, {"IsWindowVisible",1,1},
