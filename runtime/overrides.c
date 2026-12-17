@@ -79,3 +79,51 @@ void F_3008fdb(CPU *c) {
     c->eax = 0;
     c->esp += 4;    /* ret */
 }
+
+/* ---------- Scaleform: Invoke(nome, ...) ----------
+   O jogo de PC chama sempre a versão "PC" das funções das telas Flash; os
+   mesmos arquivos trazem as versões de Xbox 360 (Xenon) e PS3.  Conforme
+   ATV_PAD_STYLE o nome é trocado antes de chegar ao Scaleform. */
+#include <stdlib.h>
+#include "rt.h"
+int rt_pad_style(void);
+void F_6950c0_gen(CPU *c);
+void F_698960_gen(CPU *c);
+
+static uint32_t gstr(const char *s) {
+    size_t n = strlen(s) + 1;
+    uint32_t g = rt_malloc((uint32_t)n);
+    memcpy(M + g, s, n);
+    return g;
+}
+
+static void gfx_name(CPU *c) {
+    static int log = -1;
+    static uint32_t s_xenon, s_ps3;
+    if (log < 0) log = getenv("ATV_GFXLOG") != NULL;
+    uint32_t a = c->esp + 4, p = RD32(a);
+    if (!p) return;
+    const char *n = (const char *)(M + p);
+    if (log) fprintf(stderr, "[gfx] invoke %.80s\n", n);
+    int st = rt_pad_style();
+    if (!st) return;
+    if (!strcmp(n, "InitPC")) {
+        if (st == 1) { if (!s_xenon) s_xenon = gstr("InitXenon"); WR32(a, s_xenon); }
+        else { if (!s_ps3) s_ps3 = gstr("InitPS3"); WR32(a, s_ps3); }
+    }
+}
+void F_6950c0(CPU *c) { gfx_name(c); F_6950c0_gen(c); }
+void F_698960(CPU *c) { gfx_name(c); F_698960_gen(c); }
+
+/* Tela de controles (cControlOptions): a versão de PC mostra o mapeamento do
+   teclado ou de um controle, escolhido na linha "dispositivo". Aqui fica
+   sempre no controle (índice 1 = primeiro controle; 0 = teclado). A função
+   0x494520 redesenha a lista para o dispositivo atual e é chamada ao abrir a
+   tela e depois de "próximo/anterior dispositivo". */
+void F_494520_gen(CPU *c);
+void F_494520(CPU *c) {
+    uint32_t self = c->ecx;
+    if (self && RD32(self + 0x8c) >= 1 && RD32(self + 0x90) != 1 && !getenv("ATV_KEYBOARD_MAP"))
+        WR32(self + 0x90, 1);
+    F_494520_gen(c);
+}

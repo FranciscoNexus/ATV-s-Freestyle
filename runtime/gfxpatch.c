@@ -1,0 +1,304 @@
+/* Ajustes nas telas Flash (Scaleform .gfx) do jogo, feitos no aparelho a
+   partir dos arquivos do próprio usuário. Nada do jogo vai no APK: o arquivo
+   original é lido, alterado em memória e gravado num cache na pasta de dados.
+
+   Prompt_Bar.gfx: a versão de PC mostra o nome da tecla ("Enter") num campo
+   de texto icon_mc. O mesmo arquivo traz a imagem "circle_buttons" (os botões
+   A/B/X/Y e ✕/○/□/△ originais) que o PC não usa. Aqui criamos um clipe com um
+   quadro para cada botão, rotulado Xenon_A.. / PS3_Cross.., e colocamos esse
+   clipe no lugar do campo de texto. As funções InitXenon / InitPS3 que já
+   existem no arquivo escolhem o quadro certo. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+typedef struct { uint8_t *b; size_t n, cap; } Buf;
+static void bput(Buf *o, const void *p, size_t n) {
+    if (o->n + n > o->cap) { o->cap = (o->n + n) * 2 + 256; o->b = realloc(o->b, o->cap); }
+    memcpy(o->b + o->n, p, n); o->n += n;
+}
+static void b8(Buf *o, unsigned v) { uint8_t c = v; bput(o, &c, 1); }
+static void b16(Buf *o, unsigned v) { b8(o, v & 255); b8(o, v >> 8); }
+static void b32(Buf *o, uint32_t v) { b16(o, v & 0xffff); b16(o, v >> 16); }
+static void btag(Buf *o, int code, const Buf *body) {
+    if (body->n < 63) b16(o, (code << 6) | body->n);
+    else { b16(o, (code << 6) | 63); b32(o, body->n); }
+    bput(o, body->b, body->n);
+}
+
+/* escritor de bits (SWF é MSB primeiro) */
+typedef struct { Buf *o; uint32_t acc; int nb; } BW;
+static void bw(BW *w, uint32_t v, int n) {
+    for (int i = n - 1; i >= 0; i--) {
+        w->acc = (w->acc << 1) | ((v >> i) & 1);
+        if (++w->nb == 8) { b8(w->o, w->acc); w->acc = 0; w->nb = 0; }
+    }
+}
+static void bwflush(BW *w) { while (w->nb) bw(w, 0, 1); }
+
+typedef struct { const uint8_t *b; size_t pos, end; int code; size_t body, len, hdr; } Tag;
+static int next_tag(Tag *t) {
+    if (t->pos + 2 > t->end) return 0;
+    unsigned h = t->b[t->pos] | (t->b[t->pos + 1] << 8);
+    t->code = h >> 6; t->len = h & 63; t->hdr = t->pos; t->body = t->pos + 2;
+    if (t->len == 63) { const uint8_t *q = t->b + t->body; t->len = q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24; t->body += 4; }
+    if (t->body + t->len > t->end) return 0;
+    t->pos = t->body + t->len;
+    return 1;
+}
+
+/* forma 32x32 px preenchida com a célula (cx,cy) da imagem 128x64 */
+static void shape_cell(Buf *o, int id, int bmp, int cx, int cy) {
+    Buf s = {0}; BW w = { &s, 0, 0 };
+    b16(&s, id);
+    bw(&w, 11, 5); bw(&w, 0, 11); bw(&w, 640, 11); bw(&w, 0, 11); bw(&w, 640, 11); bwflush(&w);
+    b8(&s, 1); b8(&s, 0x41); b16(&s, bmp);
+    bw(&w, 1, 1); bw(&w, 22, 5); bw(&w, 20 << 16, 22); bw(&w, 20 << 16, 22);
+    bw(&w, 0, 1);
+    bw(&w, 13, 5); bw(&w, (uint32_t)(-cx * 640) & 0x1fff, 13); bw(&w, (uint32_t)(-cy * 640) & 0x1fff, 13);
+    bwflush(&w);
+    b8(&s, 0);              /* sem linhas */
+    bw(&w, 1, 4); bw(&w, 0, 4);
+    bw(&w, 0, 1); bw(&w, 0, 1); bw(&w, 0, 1); bw(&w, 0, 1); bw(&w, 1, 1); bw(&w, 1, 1);
+    bw(&w, 1, 5); bw(&w, 0, 1); bw(&w, 0, 1);
+    bw(&w, 1, 1);           /* estilo de preenchimento 0 = 1 */
+    static const int ed[4][2] = { {640, 0}, {0, 640}, {-640, 0}, {0, -640} };
+    for (int i = 0; i < 4; i++) {
+        bw(&w, 1, 1); bw(&w, 1, 1); bw(&w, 9, 4); bw(&w, 0, 1);
+        if (ed[i][1] == 0) { bw(&w, 0, 1); bw(&w, (uint32_t)ed[i][0] & 0x7ff, 11); }
+        else { bw(&w, 1, 1); bw(&w, (uint32_t)ed[i][1] & 0x7ff, 11); }
+    }
+    bw(&w, 0, 6); bwflush(&w);
+    btag(o, 2, &s); free(s.b);
+}
+
+static void tag_str(Buf *o, int code, const char *str) { Buf s = {0}; bput(&s, str, strlen(str) + 1); btag(o, code, &s); free(s.b); }
+
+static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
+    /* posições na imagem: linha 0 = Y B A X, linha 1 = ○ □ △ ✕ */
+    static const struct { const char *lbl; int cx, cy; } cells[8] = {
+        {"Xenon_A", 2, 0}, {"Xenon_B", 1, 0}, {"Xenon_X", 3, 0}, {"Xenon_Y", 0, 0},
+        {"PS3_Cross", 3, 1}, {"PS3_Circle", 0, 1}, {"PS3_Square", 1, 1}, {"PS3_Triangle", 2, 1},
+    };
+    const int SH = 60001, SP = 60020;
+    /* o campo de texto original tem 204 px e é alinhado à direita */
+    enum { ICON_X = 168 };
+    if (n < 30 || memcmp(in + 1, "FX", 2) || in[0] != 'G') return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    /* acha a imagem circle_buttons (DefineExternalImage, tag 1001) */
+    int bmp = -1, done = 0;
+    Tag t = { in, hdr, n };
+    while (next_tag(&t)) {
+        if (t.code == 1001 && t.len > 24 && memmem(in + t.body, t.len, "circle_buttons", 14))
+            bmp = in[t.body] | in[t.body + 1] << 8;
+        if (!t.code) break;
+    }
+    if (bmp < 0) return 0;
+    bput(out, in, hdr);
+    t = (Tag){ in, hdr, n };
+    while (next_tag(&t)) {
+        if (t.code == 39 && t.len > 4) {
+            /* sprite que tem o PlaceObject3 de "icon_mc" campo de texto */
+            const uint8_t *sb = in + t.body;
+            Tag u = { in, t.body + 4, t.body + t.len };
+            size_t ipo = 0;
+            while (next_tag(&u))
+                if (u.code == 70 && u.len > 12 && memmem(in + u.body, u.len, "icon_mc\0", 8)) ipo = u.body;
+            if (ipo && !done) {
+                for (int i = 0; i < 8; i++) shape_cell(out, SH + i, bmp, cells[i].cx, cells[i].cy);
+                Buf s = {0};
+                b16(&s, SP); b16(&s, 8);
+                for (int i = 0; i < 8; i++) {
+                    if (i == 0) {
+                        static const uint8_t act[] = { 0x07, 0x96, 16, 0, 0, 't','e','x','t','W','i','d','t','h', 0, 7, 34, 0, 0, 0, 0x1d, 0x00 };
+                        Buf a = {0}; bput(&a, act, sizeof act); btag(&s, 12, &a); free(a.b);
+                    } else { Buf r = {0}; b16(&r, 1); btag(&s, 28, &r); free(r.b); }
+                    Buf p = {0}; b8(&p, 0x06); b16(&p, 1); b16(&p, SH + i);
+                    { BW m = { &p, 0, 0 }; bw(&m, 0, 1); bw(&m, 0, 1); bw(&m, 13, 5); bw(&m, ICON_X * 20, 13); bw(&m, 0, 13); bwflush(&m); }
+                    btag(&s, 26, &p); free(p.b);
+                    tag_str(&s, 43, cells[i].lbl);
+                    Buf e = {0}; btag(&s, 1, &e);
+                }
+                Buf e = {0}; btag(&s, 0, &e);
+                btag(out, 39, &s); free(s.b);
+                /* copia o sprite trocando o personagem do icon_mc */
+                Buf c = {0}; bput(&c, sb, t.len);
+                size_t off = ipo - t.body;
+                if (in[ipo] & 0x02) { c.b[off + 4] = SP & 255; c.b[off + 5] = SP >> 8; }
+                btag(out, 39, &c); free(c.b);
+                done = 1;
+                continue;
+            }
+        }
+        if (t.code == 12 && memmem(in + t.body, t.len, "zCrossToConfirm", 16)) {
+            /* InitPS3(zCrossToConfirm): o jogo chama sem argumento, o que daria
+               ○ para confirmar (padrão japonês). Troca "push r1" por "push true". */
+            uint8_t *cp = malloc(t.len); memcpy(cp, in + t.body, t.len);
+            uint8_t *f = memmem(cp, t.len, "zCrossToConfirm", 16), *e = cp + t.len;
+            for (uint8_t *q = f; q + 7 <= e && q < f + 64; q++)
+                if (q[0] == 0x96 && q[1] == 2 && q[2] == 0 && q[3] == 4 && q[4] == 1 && q[5] == 0x12) { q[3] = 5; q[4] = 1; break; }
+            Buf body = {0}; bput(&body, cp, t.len); btag(out, 12, &body); free(body.b); free(cp);
+            continue;
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (!done) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+
+/* ---------- MainMenu.gfx: tira "Jogo online" e "Jogo em rede (LAN)" ---------- */
+typedef struct { size_t off, len; int op; } Act; /* len = tamanho total da ação */
+static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
+    int n = 0, cap = 0; Act *a = NULL;
+    while (p < end) {
+        int op = b[p]; size_t l = 1;
+        if (op >= 0x80) { if (p + 3 > end) break; l = 3 + (b[p + 1] | b[p + 2] << 8); }
+        if (n == cap) { cap = cap * 2 + 256; a = realloc(a, cap * sizeof *a); }
+        a[n++] = (Act){ p, l, op };
+        p += l;
+        if (op == 0) break;
+    }
+    *out = a; return n;
+}
+/* uma "push" contém a string s (direta ou pela tabela de constantes)? */
+static int push_has(const uint8_t *b, const Act *a, char **pool, int np, const char *s) {
+    if (a->op != 0x96) return 0;
+    size_t q = a->off + 3, e = a->off + a->len;
+    while (q < e) {
+        int t = b[q++];
+        const char *v = NULL;
+        switch (t) {
+        case 0: v = (const char *)b + q; q += strlen(v) + 1; break;
+        case 1: case 7: q += 4; break;
+        case 2: case 3: break;
+        case 4: case 5: q += 1; break;
+        case 6: q += 8; break;
+        case 8: { int i = b[q++]; if (i < np) v = pool[i]; break; }
+        case 9: { int i = b[q] | b[q + 1] << 8; q += 2; if (i < np) v = pool[i]; break; }
+        default: return 0;
+        }
+        if (v && !strcmp(v, s)) return 1;
+    }
+    return 0;
+}
+/* push com um único inteiro (tipo 7) ou registrador+inteiro: devolve ponteiro para o int */
+static uint8_t *push_int_ptr(uint8_t *b, const Act *a, int want_reg) {
+    if (a->op != 0x96) return NULL;
+    size_t q = a->off + 3, e = a->off + a->len;
+    if (want_reg) { if (q + 7 != e || b[q] != 4) return NULL; q += 2; }
+    else if (q + 5 != e) return NULL;
+    if (b[q] != 7) return NULL;
+    return b + q + 1;
+}
+static int32_t rd_i32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (int32_t)((uint32_t)p[3] << 24); }
+static void wr_i32(uint8_t *p, int32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = (uint32_t)v >> 24; }
+
+static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
+    Act *a; int n = list_actions(b, 0, len, &a);
+    char *pool[512]; int np = 0;
+    for (int i = 0; i < n; i++) if (a[i].op == 0x88) {
+        size_t q = a[i].off + 3; int c = b[q] | b[q + 1] << 8; q += 2;
+        for (int k = 0; k < c && np < 512; k++) { pool[np++] = (char *)b + q; q += strlen((char *)b + q) + 1; }
+        break;
+    }
+    /* 1) SelectCallback: posições 3 (online) e 4 (LAN) somem; 5..9 viram 3..7.
+          É a primeira função; as comparações são "push r0, N; strictEq". */
+    int fixed = 0;
+    for (int i = 0; i + 1 < n && fixed < 9; i++) {
+        if (a[i].op == 0x1d) break; /* fim da primeira função */
+        uint8_t *v = push_int_ptr(b, &a[i], 1);
+        if (!v || a[i + 1].op != 0x66) continue;
+        int32_t x = rd_i32(v);
+        if (x == 3 || x == 4) wr_i32(v, 90 + x);
+        else if (x >= 5 && x <= 9) wr_i32(v, x - 2);
+        else continue;
+        fixed++;
+    }
+    /* 2) tira os itens dos conjuntos de opções e ajusta "push 10; initarray" */
+    uint8_t *keep = calloc(n, 1); memset(keep, 1, n);
+    int removed = 0, sets = 0;
+    for (int i = 0; i < n; i++) {
+        if (!push_has(b, &a[i], pool, np, "TEXT_LAN_PLAY") && !push_has(b, &a[i], pool, np, "TEXT_ONLINE_PLAY")) continue;
+        if (i + 1 >= n || a[i + 1].op != 0x42) continue;
+        int j = i - 1;
+        while (j >= 0 && a[j].op != 0x42) j--;
+        if (j < 0 || i - j > 12) continue;
+        for (int k = j + 1; k <= i + 1; k++) keep[k] = 0;
+        removed++;
+    }
+    for (int i = 0; i + 1 < n && removed; i++) {
+        uint8_t *v = push_int_ptr(b, &a[i], 0);
+        if (v && rd_i32(v) == 10 && a[i + 1].op == 0x42 && keep[i]) {
+            /* só conta se algum item antes dele (desde o último conjunto) saiu */
+            wr_i32(v, 8); sets++;
+        }
+    }
+    if (!fixed || !removed || sets * 2 != removed) { free(keep); free(a); return 0; }
+    for (int i = 0; i < n; i++) if (keep[i]) bput(out, b + a[i].off, a[i].len);
+    /* sobra depois da última ação (não deve haver) */
+    if (n && a[n - 1].off + a[n - 1].len < len) bput(out, b + a[n - 1].off + a[n - 1].len, len - a[n - 1].off - a[n - 1].len);
+    free(keep); free(a);
+    return 1;
+}
+static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int done = 0;
+    while (next_tag(&t)) {
+        if (t.code == 12 && !done && memmem(in + t.body, t.len, "TEXT_ONLINE_PLAY", 16)) {
+            uint8_t *cp = malloc(t.len); memcpy(cp, in + t.body, t.len);
+            Buf body = {0};
+            if (patch_actions_mainmenu(cp, t.len, &body)) { btag(out, 12, &body); done = 1; free(body.b); free(cp); continue; }
+            free(body.b); free(cp);
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (!done) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+/* Devolve 1 e o caminho do arquivo ajustado em out quando há ajuste para src. */
+int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n) {
+    const char *base = strrchr(src, '/'); base = base ? base + 1 : src;
+    int which = 0;
+    if (style && !strcasecmp(base, "Prompt_Bar.gfx")) which = 1;
+    if (!strcasecmp(base, "MainMenu.gfx")) which = 2;
+    if (!which) return 0;
+    /* nome no cache: pasta-mãe + nome, para separar Common/Frontend/InGame */
+    char tag[256] = "";
+    if (base > src + 1) {
+        const char *q = base - 2; while (q > src && *q != '/') q--;
+        snprintf(tag, sizeof tag, "%.*s_", (int)(base - 1 - (*q == '/' ? q + 1 : q)), *q == '/' ? q + 1 : q);
+    }
+    char dst[4096];
+    snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v3_%d_%s%s", cache_dir, which, tag, base);
+    struct stat ss, sd;
+    if (stat(src, &ss)) return 0;
+    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }
+    FILE *f = fopen(src, "rb"); if (!f) return 0;
+    uint8_t *in = malloc(ss.st_size);
+    size_t got = fread(in, 1, ss.st_size, f); fclose(f);
+    Buf o = {0}; int ok = 0;
+    if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 2) ok = patch_main_menu(in, got, &o);
+    free(in);
+    if (ok) {
+        char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+        f = fopen(tmp, "wb");
+        if (f && fwrite(o.b, 1, o.n, f) == o.n && !fclose(f) && !rename(tmp, dst)) { snprintf(out, n, "%s", dst); ok = 1; }
+        else { if (f) fclose(f); ok = 0; }
+    }
+    free(o.b);
+    if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
+    return ok;
+}

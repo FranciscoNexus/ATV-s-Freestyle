@@ -72,16 +72,33 @@ uint32_t rt_valloc(uint32_t size) {
     memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
     return a;
 }
+/* Regiões devolvidas ficam um tempo de quarentena antes de voltar ao uso.
+   No Windows o espaço liberado raramente é reaproveitado na hora; aqui era,
+   e um acesso tardio do jogo a um bloco grande já liberado zerava objetos
+   novos colocados nas mesmas páginas (ex.: texturas do Direct3D). */
+#define PQ_N 1024
+#define PQ_MAX_PAGES 2048u /* 128 MB */
+static uint32_t pq_st[PQ_N], pq_head, pq_count, pq_pages;
+static void pg_release_locked(uint32_t st) {
+    uint32_t n = pg_len[st];
+    memset(pg_used + st, 0, n);
+    pg_len[st] = 0;
+    pg_inuse -= n;
+    if (st < pg_hint) pg_hint = st;
+}
 void rt_vfree(uint32_t a) {
     if (a < HEAP_BASE || a >= HEAP_END || (a & ((1u << PG_SHIFT) - 1))) return;
     uint32_t st = (a - HEAP_BASE) >> PG_SHIFT;
     pthread_mutex_lock(&heap_mu);
     uint32_t n = pg_len[st];
-    if (n && pg_used[st]) {
-        memset(pg_used + st, 0, n);
-        pg_len[st] = 0;
-        pg_inuse -= n;
-        if (st < pg_hint) pg_hint = st;
+    if (n && pg_used[st] == 1) {
+        pg_used[st] = 2; /* em quarentena: ainda ocupada, não libera de novo */
+        while (pq_count == PQ_N || (pq_count && pq_pages + n > PQ_MAX_PAGES)) {
+            uint32_t o = pq_st[(pq_head + PQ_N - pq_count) % PQ_N];
+            pq_count--; pq_pages -= pg_len[o];
+            pg_used[o] = 1; pg_release_locked(o);
+        }
+        pq_st[pq_head] = st; pq_head = (pq_head + 1) % PQ_N; pq_count++; pq_pages += n;
     }
     pthread_mutex_unlock(&heap_mu);
 }

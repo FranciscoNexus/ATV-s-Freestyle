@@ -49,6 +49,7 @@ public class MainActivity extends SDLActivity {
             android.system.Os.setenv("ATV_GAME_DIR", dir, true);
             if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
             if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
+            android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
         } catch (Exception e) { }
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
@@ -147,6 +148,16 @@ public class MainActivity extends SDLActivity {
             if (hud != null) { hud.setLayoutParams(hudParams(col)); hud.setColumn(col); }
             layoutItem.setText(layoutLabel());
         });
+        padItem = item(padLabel(), v -> {
+            /* automático -> PC -> Xbox -> PlayStation -> automático */
+            String[] order = { "auto", "pc", "xbox", "ps" };
+            String cur = prefs.getString("pad_style", "auto");
+            int i = 0; while (i < order.length && !order[i].equals(cur)) i++;
+            String next = order[(i + 1) % order.length];
+            prefs.edit().putString("pad_style", next).apply();
+            try { android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true); } catch (Exception e) { }
+            padItem.setText(padLabel());
+        });
         item("Sair do jogo", v -> quit());
         /* rolagem por toque quando as opções não cabem na altura da tela */
         panel = new ScrollView(this);
@@ -159,7 +170,32 @@ public class MainActivity extends SDLActivity {
         addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView profItem, layoutItem;
+    private TextView profItem, layoutItem, padItem;
+    /* desenho dos botões nas telas do jogo: PC (teclas), Xbox ou PlayStation.
+       Automático: Xbox se houver um controle conectado ao abrir, senão PC. */
+    private boolean controllerConnected() {
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) continue;
+            int s = d.getSources();
+            if ((s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+                || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK) return true;
+        }
+        return false;
+    }
+    private Boolean padAtStart;
+    private String padStyleEffective() {
+        String p = prefs.getString("pad_style", "auto");
+        if (!p.equals("auto")) return p;
+        if (padAtStart == null) padAtStart = controllerConnected();
+        return padAtStart ? "xbox" : "pc";
+    }
+    private String padLabel() {
+        String p = prefs.getString("pad_style", "auto");
+        String e = padStyleEffective();
+        String n = e.equals("xbox") ? "Xbox" : e.equals("ps") ? "PlayStation" : "PC";
+        return "Botões na tela: " + (p.equals("auto") ? "automático (" + n + ")" : n) + " (vale nas próximas telas)";
+    }
     private ScrollView panel;
     private String layoutLabel() { return "Layout do painel: " + (prefs.getBoolean("hud_col", false) ? "coluna" : "linha"); }
     /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */

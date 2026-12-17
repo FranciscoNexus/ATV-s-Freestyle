@@ -23,7 +23,7 @@ ls "$GENROOT"/gen*/part_*.c "$GENROOT"/gen*/table.c | while read -r f; do
   d=$(basename "$(dirname "$f")"); echo "$f $OBJ/$d-$(basename "${f%.c}").o"
 done > "$OBJ/list.txt"
 xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" || '"$CC $CFLAGS"' -O2 -c "$0" -o "$1"' < "$OBJ/list.txt"
-for f in rt diag imports input_null hlsl_mini overrides; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
+for f in rt diag imports input_null hlsl_mini overrides gfxpatch; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm.o"
 $CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \

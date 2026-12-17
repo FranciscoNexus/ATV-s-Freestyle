@@ -80,6 +80,8 @@ static void ci_join(char *out, size_t n, const char *comp) {
 
 /* Converte um caminho do Windows para o host. C:\Pure -> pasta do jogo,
    C:\Users\Player -> pasta de dados do usuário (saves e configurações). */
+int rt_pad_style(void);
+int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n);
 static void map_path(const char *win, char *out, size_t n) {
     char p[4096];
     snprintf(p, sizeof p, "%s", win);
@@ -96,6 +98,28 @@ static void map_path(const char *win, char *out, size_t n) {
         if (!strcmp(tok, ".")) continue;
         ci_join(out, n, tok);
     }
+    /* estilo de botões (ATV_PAD_STYLE): as telas Flash do PC "X_PC.gfx" têm
+       irmãs "X_XBOX.gfx" / "X_PS.gfx" com a arte dos controles */
+    size_t L = strlen(out);
+    int style = rt_pad_style();
+    if (style && L > 7 && !strcasecmp(out + L - 7, "_PC.gfx")) {
+        char alt[4096];
+        snprintf(alt, sizeof alt, "%.*s_%s.gfx", (int)(L - 7), out, style == 1 ? "XBOX" : "PS");
+        if (access(alt, R_OK) == 0) snprintf(out, n, "%s", alt);
+    }
+    if (L > 4 && !strcasecmp(out + L - 4, ".gfx")) {
+        char alt[4096];
+        if (rt_gfx_patch(out, user_dir, style, alt, sizeof alt)) snprintf(out, n, "%s", alt);
+    }
+}
+
+/* 0 = PC (teclas), 1 = Xbox, 2 = PlayStation */
+int rt_pad_style(void) {
+    /* lido a cada vez: o menu lateral do APK pode trocar durante o jogo */
+    const char *e = getenv("ATV_PAD_STYLE");
+    if (e && (!strcasecmp(e, "xbox") || !strcmp(e, "1"))) return 1;
+    if (e && (!strncasecmp(e, "ps", 2) || !strcmp(e, "2"))) return 2;
+    return 0;
 }
 
 /* ---------- handles ---------- */

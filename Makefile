@@ -14,7 +14,7 @@ D3D ?= null
 DXVK_SRC ?= /tmp/dxvk
 DXVK_BUILD ?= /tmp/dxvk-build
 CXX ?= g++
-RT_SRC = runtime/rt.c runtime/diag.c runtime/imports.c runtime/input_null.c runtime/hlsl_mini.c runtime/overrides.c
+RT_SRC = runtime/rt.c runtime/diag.c runtime/imports.c runtime/input_null.c runtime/hlsl_mini.c runtime/overrides.c runtime/gfxpatch.c
 RT_OBJ = $(patsubst runtime/%.c,$(OBJDIR)/rt/%.o,$(RT_SRC))
 ifeq ($(D3D),dxvk)
 D3D_OBJ = $(OBJDIR)/rt/d3d9_dxvk.o $(OBJDIR)/rt/input_pad.o $(OBJDIR)/rt/audio_winmm.o
