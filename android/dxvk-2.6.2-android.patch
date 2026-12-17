@@ -1,3 +1,14 @@
+diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
+index bbfaee0..13f03ea 100644
+--- a/src/d3d9/d3d9.sym
++++ b/src/d3d9/d3d9.sym
+@@ -1,5 +1,6 @@
+ {
+   global:
++    atv_dxvk_gpu_idle_us;
+     Direct3DCreate9;
+     Direct3DCreate9Ex;
+     D3DPERF_BeginEvent;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
 index c451009..509330f 100644
 --- a/src/d3d9/d3d9_device.cpp
@@ -120,6 +131,50 @@ index 7c67eed..68fb33e 100644
        DxsoRegisterValue workingReg;
        workingReg.type = indexVal.type;
  
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index a18a5e7..877eb2a 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -4,6 +4,17 @@
+ #include "dxvk_latency_reflex.h"
+ 
+ namespace dxvk {
++
++  /* ATV's Freestyle: o painel do APK lê o tempo ocioso da GPU medido pelo
++     DXVK (o HyperOS não deixa apps lerem o uso da Adreno pelo sistema) */
++  static std::atomic<DxvkDevice*> g_atvDevice = { nullptr };
++  static void atvSetDevice(DxvkDevice* d) { g_atvDevice.store(d); }
++  static void atvClearDevice(DxvkDevice* d) { DxvkDevice* e = d; g_atvDevice.compare_exchange_strong(e, nullptr); }
++  uint64_t atvGpuIdleTicks() {
++    DxvkDevice* d = g_atvDevice.load();
++    return d ? d->getStatCounters().getCtr(DxvkStatCounter::GpuIdleTicks) : ~0ull;
++  }
++
+   
+   DxvkDevice::DxvkDevice(
+     const Rc<DxvkInstance>&         instance,
+@@ -23,11 +34,12 @@ namespace dxvk {
+     m_perfHints         (getPerfHints()),
+     m_objects           (this),
+     m_submissionQueue   (this, queueCallback) {
+-
++    atvSetDevice(this);
+   }
+   
+   
+   DxvkDevice::~DxvkDevice() {
++    atvClearDevice(this);
+     // If we are being destroyed during/after DLL process detachment
+     // from TerminateProcess, etc, our CS threads are already destroyed
+     // and we cannot synchronize against them.
+@@ -469,3 +481,7 @@ namespace dxvk {
+   }
+   
+ }
++
++extern "C" __attribute__((visibility("default"))) unsigned long long atv_dxvk_gpu_idle_us() {
++  return dxvk::atvGpuIdleTicks();
++}
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
 index 45da633..3ed5b70 100644
 --- a/src/dxvk/dxvk_presenter.cpp

@@ -25,6 +25,8 @@ public class HudOverlay extends View {
     /* preenche out com os últimos tempos de quadro em ms (mais antigo
        primeiro) e devolve quantos são */
     static native int nativeFrameStats(float[] out);
+    static native int nativeGpuLoad();
+    private boolean gpuNativeOk = true;
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private final Paint bg = new Paint(), txt = new Paint(), lbl = new Paint(), line = new Paint(), grid = new Paint();
@@ -77,6 +79,10 @@ public class HudOverlay extends View {
             if (v > 0) gpuSeen[k] = true;
             if (v >= 0 && (gbest < 0 || gpuSeen[k])) { gbest = v; if (gpuSeen[k]) break; }
         }
+        /* o uso medido pelo DXVK vale mais que o do sistema (bloqueado no HyperOS) */
+        int gn = -1;
+        if (gpuNativeOk) { try { gn = nativeGpuLoad(); } catch (Throwable e) { gpuNativeOk = false; } }
+        if (gn >= 0) gbest = gn;
         gpu = gbest >= 0 ? gbest + "%" : "--";
         /* RAM do aparelho */
         try {

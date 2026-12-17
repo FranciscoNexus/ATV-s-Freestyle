@@ -432,6 +432,23 @@ extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeFrameS
     env->SetFloatArrayRegion(out, 0, (jsize)n, tmp);
     return (jint)n;
 }
+/* uso da GPU = 1 - (tempo ocioso medido pelo DXVK / tempo de relógio) */
+extern "C" unsigned long long atv_dxvk_gpu_idle_us();
+extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeGpuLoad(JNIEnv *, jclass) {
+    static unsigned long long prev_idle; static Uint64 prev_t;
+    unsigned long long idle = atv_dxvk_gpu_idle_us();
+    Uint64 t = SDL_GetPerformanceCounter();
+    if (idle == ~0ull) return -1;
+    jint r = -1;
+    if (prev_t) {
+        double wall_us = (double)(t - prev_t) * 1e6 / (double)SDL_GetPerformanceFrequency();
+        double busy = wall_us > 0 ? 1.0 - (double)(idle - prev_idle) / wall_us : 0;
+        if (busy < 0) busy = 0; if (busy > 1) busy = 1;
+        r = (jint)(busy * 100.0 + 0.5);
+    }
+    prev_idle = idle; prev_t = t;
+    return r;
+}
 #endif
 static void after_present(IDirect3DDevice9 *dev) {
     g_frame++;
