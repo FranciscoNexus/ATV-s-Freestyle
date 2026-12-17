@@ -350,7 +350,42 @@ void rt_cpu_init(CPU *c, uint32_t stack_size) {
     c->top = 0;
 }
 
+#ifdef __ANDROID__
+/* No Android o SDL chama SDL_main. A pasta do jogo fica no armazenamento do
+   app (Android/data/<pacote>/files/Pure), o save em .../files/userdata e o
+   log em .../files/atv.log. */
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_main.h>
+#include <unistd.h>
+#endif
 int main(int argc, char **argv) {
+#ifdef __ANDROID__
+    static char gdir[1024], udir[1024], logp[1024];
+    const char *ext = SDL_AndroidGetExternalStoragePath();
+    if (!ext) ext = "/sdcard/Android/data/com.francisconexus.atvsfreestyle/files";
+    snprintf(udir, sizeof udir, "%s/userdata", ext);
+    snprintf(logp, sizeof logp, "%s/atv.log", ext);
+    freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
+    setenv("ATV_USER_DIR", udir, 1);
+    setenv("DXVK_LOG_PATH", ext, 0);
+    setenv("DXVK_STATE_CACHE_PATH", ext, 0);
+    /* 1º: pasta do app; 2º: /sdcard/ATVsFreestyle/Pure (precisa da permissão
+       "acesso a todos os arquivos", pedida pela MainActivity). */
+    snprintf(gdir, sizeof gdir, "%s/Pure/Pure.exe", ext);
+    if (access(gdir, R_OK) == 0) snprintf(gdir, sizeof gdir, "%s/Pure", ext);
+    else snprintf(gdir, sizeof gdir, "/storage/emulated/0/ATVsFreestyle/Pure");
+    fprintf(stderr, "pasta do jogo: %s\n", gdir);
+    static char *aargv[3]; aargv[0] = argv[0]; aargv[1] = gdir; aargv[2] = NULL;
+    argv = aargv; argc = 2;
+    char probe[1100]; snprintf(probe, sizeof probe, "%s/Pure.exe", gdir);
+    if (access(probe, R_OK) != 0) {
+        char msg[1400];
+        snprintf(msg, sizeof msg, "Pasta do jogo não encontrada.\n\nCopie a pasta Pure (com o Pure.exe) para:\n"
+                 "Armazenamento interno/ATVsFreestyle/Pure\n(e permita o acesso a todos os arquivos)\n\nou para:\n%s/Pure", ext);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle", msg, NULL);
+        return 1;
+    }
+#endif
     if (argc < 2) {
         fprintf(stderr, "uso: %s <pasta do Pure>\n", argv[0]);
         return 1;

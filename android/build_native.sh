@@ -1,0 +1,29 @@
+#!/bin/bash
+# Compila a biblioteca nativa (libmain.so) do APK de teste para arm64-v8a.
+# Uso: android/build_native.sh <GENROOT com gen/ e gen_*> <saída>
+# Requer: NDK em $NDK, SDL2 compilado em $SDL_BUILD, DXVK (d3d9) para Android em $DXVK_BUILD.
+# O código gerado (gen*) vem do Pure.exe do usuário: o resultado é só para uso
+# pessoal e nunca vai para o repositório.
+set -euo pipefail
+GENROOT=$1; OUT=$2
+NDK=${NDK:-/tmp/android/android-ndk-r27c}
+SDL_SRC=${SDL_SRC:-/tmp/android/SDL2}; SDL_BUILD=${SDL_BUILD:-/tmp/android/sdl-build}
+DXVK_SRC=${DXVK_SRC:-/tmp/dxvk}; DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk-build}
+TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+CC="$TC/aarch64-linux-android29-clang"; CXX="$TC/aarch64-linux-android29-clang++"
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+OBJ=$OUT/obj; mkdir -p "$OBJ"
+SDLINC="-I$SDL_BUILD/include -I$SDL_BUILD/include-config-release -I$SDL_SRC/include -I$(dirname "$SDL_SRC")/sdlinc"
+mkdir -p "$(dirname "$SDL_SRC")/sdlinc"; ln -sfn "$SDL_SRC/include" "$(dirname "$SDL_SRC")/sdlinc/SDL2"
+CFLAGS="-std=gnu11 -fPIC -I$HERE/runtime -fno-strict-aliasing -fwrapv -w"
+# código gerado: em paralelo
+ls "$GENROOT"/gen*/part_*.c "$GENROOT"/gen*/table.c | while read -r f; do
+  d=$(basename "$(dirname "$f")"); echo "$f $OBJ/$d-$(basename "${f%.c}").o"
+done > "$OBJ/list.txt"
+xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" || '"$CC $CFLAGS"' -O1 -c "$0" -o "$1"' < "$OBJ/list.txt"
+for f in rt imports input_null hlsl_mini; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
+$CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
+$CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
+  -c "$HERE/runtime/d3d9_dxvk.cpp" -o "$OBJ/rt-d3d9_dxvk.o"
+$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections
+echo "ok: $OUT/libmain.so"

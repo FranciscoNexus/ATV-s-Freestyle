@@ -127,8 +127,14 @@ static HWND host_window(uint32_t w = 0, uint32_t h = 0) {
     if (!g_window) {
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0)
             fprintf(stderr, "[d3d] SDL_Init falhou: %s\n", SDL_GetError());
+#ifdef __ANDROID__
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        const Uint32 wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN;
+#else
+        const Uint32 wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN;
+#endif
         g_window = SDL_CreateWindow("ATV's Freestyle", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                    w ? (int)w : 1280, h ? (int)h : 720, SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN);
+                                    w ? (int)w : 1280, h ? (int)h : 720, wflags);
         if (!g_window) fprintf(stderr, "[d3d] SDL_CreateWindow falhou: %s\n", SDL_GetError());
     }
     return (HWND)g_window;
@@ -272,6 +278,14 @@ static void after_present(IDirect3DDevice9 *dev) {
         if (list.find(key) != std::string::npos) screenshot(dev);
     }
     if (g_trace && g_frame % 300 == 0) fprintf(stderr, "[d3d] quadro %u\n", g_frame);
+    /* ATV_SHOT_SEC=N: uma captura a cada N segundos de relógio (para trechos lentos) */
+    static const char *every = getenv("ATV_SHOT_SEC");
+    if (every) {
+        static Uint64 next;
+        Uint64 now = SDL_GetTicks64();
+        if (!next) next = now + (Uint64)(atof(every) * 1000);
+        else if (now >= next) { screenshot(dev); next = now + (Uint64)(atof(every) * 1000); }
+    }
 }
 static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;

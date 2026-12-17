@@ -1,0 +1,29 @@
+#!/bin/bash
+# Monta e assina o APK de teste a partir da libmain.so (android/build_native.sh).
+# Uso: android/build_apk.sh <pasta com libmain.so> <saída.apk> <keystore>
+set -euo pipefail
+NATIVE=$1; OUTAPK=$2; KS=$3
+BT=${BT:-/tmp/android/android-14}; PLAT=${PLAT:-/tmp/android/android-34-ext12/android.jar}
+SDL_SRC=${SDL_SRC:-/tmp/android/SDL2}; SDL_BUILD=${SDL_BUILD:-/tmp/android/sdl-build}
+DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk-build}
+HERE=$(cd "$(dirname "$0")" && pwd)
+W=$(mktemp -d)
+mkdir -p "$W/res" "$W/classes" "$W/dex" "$W/apk/lib/arm64-v8a"
+for d in "$HERE"/icon/mipmap-*; do cp -r "$d" "$W/res/"; done
+"$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"
+"$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay
+javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.jar" -cp "$PLAT:$BT/core-lambda-stubs.jar" -d "$W/classes" \
+  $(find "$SDL_SRC/android-project/app/src/main/java" -name '*.java') $(find "$HERE/apk/java" -name '*.java') 2>&1 | grep -v "warning" || true
+"$BT/d8" --release --min-api 29 --lib "$PLAT" --classpath "$BT/core-lambda-stubs.jar" --output "$W/dex" $(find "$W/classes" -name '*.class')
+cp "$NATIVE/libmain.so" "$SDL_BUILD/libSDL2.so" "$DXVK_BUILD/src/d3d9/libdxvk_d3d9.so" "$W/apk/lib/arm64-v8a/"
+cp "$W/base.apk" "$W/unaligned.apk"
+(cd "$W/dex" && zip -q -0 "$W/unaligned.apk" classes.dex)
+(cd "$W/apk" && zip -q -0 -r "$W/unaligned.apk" lib)
+"$BT/zipalign" -f -p 16 "$W/unaligned.apk" "$W/aligned.apk"
+if [ ! -f "$KS" ]; then
+  keytool -genkeypair -keystore "$KS" -storepass atvteste -keypass atvteste -alias atv \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ATV's Freestyle teste" >/dev/null 2>&1
+fi
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:atvteste --ks-key-alias atv --out "$OUTAPK" "$W/aligned.apk"
+"$BT/apksigner" verify "$OUTAPK" && echo "ok: $OUTAPK"
+rm -rf "$W"

@@ -19,7 +19,9 @@ static const struct { const char *n; uint16_t b; } NAMES[] = {
     { "START", B_START }, { "BACK", B_BACK }, { "LB", B_LB }, { "RB", B_RB },
     { "A", B_A }, { "B", B_B }, { "X", B_X }, { "Y", B_Y } };
 
-typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; } Step;
+struct KeyMapEnt { SDL_Scancode s; uint8_t dik; };
+static uint8_t dik_from_name(const char *name);
+typedef struct { unsigned frame, dur; uint16_t buttons; uint8_t lt, rt; uint8_t keys[4]; int nkeys; } Step;
 static Step steps[256];
 static int nsteps = -1;
 
@@ -29,7 +31,7 @@ static void parse_script(void) {
     if (!s) return;
     char buf[4096], *outer = NULL; snprintf(buf, sizeof buf, "%s", s);
     for (char *tok = strtok_r(buf, ",", &outer); tok && nsteps < 256; tok = strtok_r(NULL, ",", &outer)) {
-        Step st = { 0, 6, 0, 0, 0 };
+        Step st; memset(&st, 0, sizeof st); st.dur = 6;
         char names[256] = "";
         if (sscanf(tok, "%u:%255[^:]:%u", &st.frame, names, &st.dur) < 2) continue;
         char *save = NULL;
@@ -38,6 +40,11 @@ static void parse_script(void) {
             else if (!strcmp(m, "LT")) st.lt = 255;
             for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
                 if (!strcmp(m, NAMES[i].n)) st.buttons |= NAMES[i].b;
+            /* K_<tecla>: uma tecla do teclado pelo nome do SDL (ex.: K_W, K_Space) */
+            if (!strncmp(m, "K_", 2) && st.nkeys < 4) {
+                uint8_t d = dik_from_name(m + 2);
+                if (d) st.keys[st.nkeys++] = d;
+            }
         }
         steps[nsteps++] = st;
     }
@@ -127,7 +134,7 @@ void input_XInputGetCapabilities(CPU *c) {
 }
 
 /* ---------- teclado do DirectInput (códigos DIK) ---------- */
-static const struct { SDL_Scancode s; uint8_t dik; } KEYMAP[] = {
+static const struct KeyMapEnt KEYMAP[] = {
     { SDL_SCANCODE_ESCAPE, 0x01 }, { SDL_SCANCODE_1, 0x02 }, { SDL_SCANCODE_2, 0x03 }, { SDL_SCANCODE_3, 0x04 },
     { SDL_SCANCODE_4, 0x05 }, { SDL_SCANCODE_5, 0x06 }, { SDL_SCANCODE_6, 0x07 }, { SDL_SCANCODE_7, 0x08 },
     { SDL_SCANCODE_8, 0x09 }, { SDL_SCANCODE_9, 0x0A }, { SDL_SCANCODE_0, 0x0B }, { SDL_SCANCODE_BACKSPACE, 0x0E },
@@ -144,6 +151,12 @@ static const struct { SDL_Scancode s; uint8_t dik; } KEYMAP[] = {
     { SDL_SCANCODE_UP, 0xC8 }, { SDL_SCANCODE_LEFT, 0xCB }, { SDL_SCANCODE_RIGHT, 0xCD }, { SDL_SCANCODE_DOWN, 0xD0 },
     { SDL_SCANCODE_HOME, 0xC7 }, { SDL_SCANCODE_END, 0xCF }, { SDL_SCANCODE_DELETE, 0xD3 } };
 
+static uint8_t dik_from_name(const char *name) {
+    SDL_Scancode sc = SDL_GetScancodeFromName(name);
+    for (size_t i = 0; i < sizeof KEYMAP / sizeof KEYMAP[0]; i++)
+        if (KEYMAP[i].s == sc) return KEYMAP[i].dik;
+    return 0;
+}
 /* estado atual das 256 teclas: teclado real + roteiro (START/A = Enter, B = Esc, setas) */
 void pad_keyboard(uint8_t *keys) {
     memset(keys, 0, 256);
@@ -162,6 +175,7 @@ void pad_keyboard(uint8_t *keys) {
             if (b & B_DOWN) keys[0xD0] = 0x80;
             if (b & B_LEFT) keys[0xCB] = 0x80;
             if (b & B_RIGHT) keys[0xCD] = 0x80;
+            for (int j = 0; j < steps[i].nkeys; j++) keys[steps[i].keys[j]] = 0x80;
         }
 }
 
