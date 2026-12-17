@@ -23,6 +23,12 @@ public class MainActivity extends SDLActivity {
             if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
         } catch (Exception e) { }
         super.onCreate(savedInstanceState);
+        /* painel de desempenho no topo (CPU, GPU, RAM, W, °C, FPS, tempo de quadro) */
+        try {
+            addContentView(new HudOverlay(this), new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP));
+        } catch (Exception e) { }
     }
 
     @Override

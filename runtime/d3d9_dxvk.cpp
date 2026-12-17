@@ -351,8 +351,34 @@ static void start_freeze(void) {
     fprintf(stderr, "[d3d] descongelado\n");
     g_frozen = 0;
 }
+/* tempos de quadro para o painel de desempenho do Android */
+#define FT_N 120
+static float g_ft[FT_N];
+static volatile unsigned g_ft_pos;
+static volatile Uint64 g_ft_last_ms;
+#ifdef __ANDROID__
+#include <jni.h>
+extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeFrameStats(JNIEnv *env, jclass, jfloatArray out) {
+    jsize cap = env->GetArrayLength(out);
+    unsigned pos = g_ft_pos, n = pos < FT_N ? pos : FT_N;
+    if ((jsize)n > cap) n = (unsigned)cap;
+    float tmp[FT_N];
+    for (unsigned i = 0; i < n; i++) tmp[i] = g_ft[(pos - n + i) % FT_N];
+    /* jogo parado (sem quadros há mais de 1 s): o último ponto vira o tempo
+       parado, e o FPS cai para perto de zero */
+    Uint64 idle = g_ft_last_ms ? SDL_GetTicks64() - g_ft_last_ms : 0;
+    if (idle > 1000 && n > 0) tmp[n - 1] = (float)idle;
+    env->SetFloatArrayRegion(out, 0, (jsize)n, tmp);
+    return (jint)n;
+}
+#endif
 static void after_present(IDirect3DDevice9 *dev) {
     g_frame++;
+    {
+        static Uint64 prev; Uint64 now = SDL_GetPerformanceCounter();
+        if (prev) { g_ft[g_ft_pos % FT_N] = (float)((double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency()); g_ft_pos++; }
+        prev = now; g_ft_last_ms = SDL_GetTicks64();
+    }
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
