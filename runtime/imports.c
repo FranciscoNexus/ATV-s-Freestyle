@@ -582,6 +582,7 @@ static void k_FindClose(CPU *c) { Handle *h = h_get(ARG(0)); if (h) { if (h->dir
 /* bibliotecas dinâmicas */
 uint32_t rt_module_handle(const char *dll);
 const char *rt_module_name(uint32_t base);
+void ds_DirectSoundCreate8(CPU *c) __attribute__((weak));
 static void k_LoadLibraryA(CPU *c) {
     const char *n = STR(ARG(0)), *b = strrchr(n, '\\');
     b = b ? b + 1 : n;
@@ -589,7 +590,8 @@ static void k_LoadLibraryA(CPU *c) {
     uint32_t h = rt_module_handle(b);
     if (h) { RET_STD(1, h); return; }
     /* saídas de áudio que não existem aqui: o FMOD tenta a próxima */
-    static const char *absent[] = { "dsound", "dsound3d", "openal32", "wmvcore", "avrt", "wnaspi32", NULL };
+    static const char *absent[] = { "dsound3d", "openal32", "wmvcore", "avrt", "wnaspi32", NULL };
+    if ((!ds_DirectSoundCreate8 || !getenv("ATV_DSOUND")) && !strncasecmp(b, "dsound.", 7)) { /* DirectSound ainda experimental */ last_error = 126; RET_STD(1, 0); return; }
     for (int i = 0; absent[i]; i++)
         if (!strncasecmp(b, absent[i], strlen(absent[i])) && (b[strlen(absent[i])] == '.' || !b[strlen(absent[i])])) {
             last_error = 126; RET_STD(1, 0); return;
@@ -1310,6 +1312,8 @@ static void c___CxxFrameHandler3(CPU *c) { fprintf(stderr, "[rt] __CxxFrameHandl
 #define WO(n) void wo_##n(CPU *c) __attribute__((weak));
 WO(waveOutGetNumDevs) WO(waveOutGetDevCapsA) WO(waveOutOpen) WO(waveOutClose) WO(waveOutPrepareHeader)
 WO(waveOutUnprepareHeader) WO(waveOutWrite) WO(waveOutReset) WO(waveOutGetPosition) WO(waveOutPause) WO(waveOutRestart)
+void ds_DirectSoundCreate8(CPU *c) __attribute__((weak)); void ds_DirectSoundEnumerateA(CPU *c) __attribute__((weak));
+void ds_DirectSoundCaptureEnumerateA(CPU *c) __attribute__((weak));
 #undef WO
 static const Impl impls2[] = {
 #define K(n) { #n, k_##n }
@@ -1334,6 +1338,8 @@ static const Impl impls2[] = {
     { "waveOutWrite", wo_waveOutWrite }, { "waveOutReset", wo_waveOutReset },
     { "waveOutGetPosition", wo_waveOutGetPosition }, { "waveOutPause", wo_waveOutPause },
     { "waveOutRestart", wo_waveOutRestart },
+    { "DirectSoundCreate8", ds_DirectSoundCreate8 }, { "DirectSoundCreate", ds_DirectSoundCreate8 },
+    { "DirectSoundEnumerateA", ds_DirectSoundEnumerateA }, { "DirectSoundCaptureEnumerateA", ds_DirectSoundCaptureEnumerateA },
     { "_malloc_crt", c_malloc }, { "??3@YAXPAX@Z", c_free }, { "__clean_type_info_names_internal", c_zero },
     { "__CppXcptFilter", c_zero },
     { NULL, NULL }
