@@ -99,6 +99,7 @@ class FuncGen:
                         if tbl and a not in g.jt:
                             g.jt[a] = tbl
                         for t in tbl or []:
+                            t = g.follow_jmp(t)
                             if t not in g.fset and t not in self.starts:
                                 self.starts.add(t)
                                 work.append(t)
@@ -396,9 +397,12 @@ class FuncGen:
                 e(self.goto_or_tail(ops[0].imm & 0xFFFFFFFF))
             else:
                 tbl = self.g.jt.get(ins.address)
-                inner = [t for t in (tbl or []) if t in self.starts]
+                # entradas podem apontar para um "jmp" longe da função (blocos
+                # frios separados pelo PGO): o case usa o valor da tabela e salta
+                # para o destino final
+                inner = [t for t in (tbl or []) if self.g.follow_jmp(t) in self.starts]
                 if inner:
-                    cases = " ".join(f"case 0x{t:x}u: goto L_{t:x};" for t in sorted(set(inner)))
+                    cases = " ".join(f"case 0x{t:x}u: goto L_{self.g.follow_jmp(t):x};" for t in sorted(set(inner)))
                     e(f"{{uint32_t t={self.rd(ops[0])}; switch(t) {{ {cases} default: CALL_IND(c,t); return; }}}}")
                 else:
                     e(f"{{uint32_t t={self.rd(ops[0])}; CALL_IND(c,t); return;}}")
@@ -725,10 +729,22 @@ class Gen:
             if off < 0 or off + 4 > len(self.img):
                 break
             v = int.from_bytes(self.img[off:off + 4], "little")
-            if not self.in_code(v) or abs(v - ins.address) > 0x20000:
+            if not self.in_code(v) or abs(self.follow_jmp(v) - ins.address) > 0x20000:
                 break
             out.append(v)
         return out or None
+
+    def follow_jmp(self, t):
+        """segue "jmp rel32" curtos (ilhas de salto do PGO) até o destino real"""
+        for _ in range(4):
+            if not self.in_code(t):
+                break
+            b = self.code(t, 5)
+            if len(b) == 5 and b[0] == 0xE9 and t not in self.fset:
+                t = (t + 5 + int.from_bytes(b[1:5], "little", signed=True)) & 0xFFFFFFFF
+            else:
+                break
+        return t
 
     def decode(self, a):
         if not self.in_code(a):
