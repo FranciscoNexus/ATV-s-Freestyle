@@ -1,15 +1,31 @@
 # ATV's Freestyle
 
-Recompilação estática do jogo **PURE** (2008, PC) para rodar de forma nativa em
-ARM64 (Android). O projeto **não contém nem distribui nenhum arquivo do jogo**:
-o código é gerado na máquina de quem já tem a própria cópia do `Pure.exe`.
+**Port nativo ARM64 (Android) do jogo PURE (2008, PC), feito por recompilação
+estática.** O projeto **não contém nem distribui nenhum arquivo do jogo**: o APK
+usa a cópia do próprio usuário, e as telas do jogo que precisam de ajuste são
+convertidas no aparelho.
 
-> Estado atual: **Fase 1 (protótipo no PC)**. O código recompilado inicia o
-> runtime do C (MSVCR80), roda os construtores globais, cria as threads do
-> jogo, procura o save em `userdata/`, cria a janela, cria o dispositivo gráfico num Direct3D 9 "nulo"
-> (`runtime/d3d9_null.c`, aceita tudo sem desenhar), lê os primeiros arquivos de
-> `Data/`, prepara a corrida `WY_R1` e para em `FMOD_EventSystem_Create` (áudio).
-> Ainda não há imagem, áudio nem controles.
+## O que é (e o que não é)
+
+- **Recompilação estática:** antes de gerar o APK, o recompilador lê o código
+  x86 do `Pure.exe` e das DLLs (FMOD e Bink) e transforma cada função em C. O
+  compilador do Android gera código ARM64 a partir desse C. No celular nada é
+  traduzido enquanto o jogo roda.
+- **Não é recompilação dinâmica** (tradução durante o jogo, como Box64/FEX):
+  não há JIT.
+- **Não é emulador:** não há interpretador nem CPU virtual. Se faltar alguma
+  função na recompilação, o jogo fecha com erro em vez de cair num modo
+  emulado.
+- **O que tem em volta:** o jogo foi feito para Windows e DirectX 9. Por isso
+  o APK traz uma camada própria que substitui as funções do Windows (arquivos,
+  threads, som, controle), e o DirectX 9 vira Vulkan pelo DXVK (tradução de
+  chamadas gráficas, não emulação).
+
+O código gerado ainda guarda o "formato" do x86 (registradores e a memória de
+32 bits do jogo, em C). É o mesmo modelo de projetos como N64Recomp e
+XenonRecomp.
+
+Em resumo: **port nativo ARM64 feito por recompilação estática.**
 
 ## Como funciona
 
