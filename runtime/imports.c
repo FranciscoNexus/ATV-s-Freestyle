@@ -333,6 +333,10 @@ static void k_SetEvent(CPU *c) {
     if (h) { pthread_mutex_lock(&h->mu); h->signaled = 1; pthread_cond_broadcast(&h->cv); pthread_mutex_unlock(&h->mu); }
     RET_STD(1, h != NULL);
 }
+void rt_set_event(uint32_t hv) {
+    Handle *h = h_get(hv);
+    if (h) { pthread_mutex_lock(&h->mu); h->signaled = 1; pthread_cond_broadcast(&h->cv); pthread_mutex_unlock(&h->mu); }
+}
 static void k_ResetEvent(CPU *c) {
     Handle *h = h_get(ARG(0));
     if (h) { pthread_mutex_lock(&h->mu); h->signaled = 0; pthread_mutex_unlock(&h->mu); }
@@ -1303,6 +1307,10 @@ static void c__findclose(CPU *c) { Handle *h = h_get(ARG(0)); if (h) { if (h->di
 static void c_zero(CPU *c) { RET_C(0); }
 static void c___CxxFrameHandler3(CPU *c) { fprintf(stderr, "[rt] __CxxFrameHandler3 chamado (exceção C++)\n"); exit(8); }
 
+#define WO(n) void wo_##n(CPU *c) __attribute__((weak));
+WO(waveOutGetNumDevs) WO(waveOutGetDevCapsA) WO(waveOutOpen) WO(waveOutClose) WO(waveOutPrepareHeader)
+WO(waveOutUnprepareHeader) WO(waveOutWrite) WO(waveOutReset) WO(waveOutGetPosition) WO(waveOutPause) WO(waveOutRestart)
+#undef WO
 static const Impl impls2[] = {
 #define K(n) { #n, k_##n }
     K(SetLastError), K(MultiByteToWideChar), K(CreateFileW), K(GetSystemDirectoryA), K(GetWindowsDirectoryA),
@@ -1319,6 +1327,13 @@ static const Impl impls2[] = {
     C(srand), C(_mkdir), C(_fullpath), C(wcstombs), C(wcstoul), C(_stat64i32), C(sscanf), C(_findfirst64i32),
     C(_findnext64i32), C(_findclose), C(__CxxFrameHandler3),
 #undef C
+    /* WINMM waveOut real (audio_winmm.c, só nos builds com SDL); sem ele, os stubs */
+    { "waveOutGetNumDevs", wo_waveOutGetNumDevs }, { "waveOutGetDevCapsA", wo_waveOutGetDevCapsA },
+    { "waveOutOpen", wo_waveOutOpen }, { "waveOutClose", wo_waveOutClose },
+    { "waveOutPrepareHeader", wo_waveOutPrepareHeader }, { "waveOutUnprepareHeader", wo_waveOutUnprepareHeader },
+    { "waveOutWrite", wo_waveOutWrite }, { "waveOutReset", wo_waveOutReset },
+    { "waveOutGetPosition", wo_waveOutGetPosition }, { "waveOutPause", wo_waveOutPause },
+    { "waveOutRestart", wo_waveOutRestart },
     { "_malloc_crt", c_malloc }, { "??3@YAXPAX@Z", c_free }, { "__clean_type_info_names_internal", c_zero },
     { "__CppXcptFilter", c_zero },
     { NULL, NULL }

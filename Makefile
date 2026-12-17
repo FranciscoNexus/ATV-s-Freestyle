@@ -17,7 +17,7 @@ CXX ?= g++
 RT_SRC = runtime/rt.c runtime/imports.c runtime/input_null.c runtime/hlsl_mini.c
 RT_OBJ = $(patsubst runtime/%.c,$(OBJDIR)/rt/%.o,$(RT_SRC))
 ifeq ($(D3D),dxvk)
-D3D_OBJ = $(OBJDIR)/rt/d3d9_dxvk.o $(OBJDIR)/rt/input_pad.o
+D3D_OBJ = $(OBJDIR)/rt/d3d9_dxvk.o $(OBJDIR)/rt/input_pad.o $(OBJDIR)/rt/audio_winmm.o
 D3D_LIBS = -L$(DXVK_BUILD)/src/d3d9 -ldxvk_d3d9 -Wl,-rpath,$(abspath $(DXVK_BUILD))/src/d3d9 -lSDL2 -lstdc++
 else
 D3D_OBJ = $(OBJDIR)/rt/d3d9_null.o

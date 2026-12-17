@@ -23,6 +23,7 @@ done > "$OBJ/list.txt"
 xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" || '"$CC $CFLAGS"' -O1 -c "$0" -o "$1"' < "$OBJ/list.txt"
 for f in rt imports input_null hlsl_mini; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
+$CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm.o"
 $CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
   -c "$HERE/runtime/d3d9_dxvk.cpp" -o "$OBJ/rt-d3d9_dxvk.o"
 $CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections

@@ -1,3 +1,4 @@
+#include <unistd.h>
 /* Ponte Direct3D 9 -> DXVK (Vulkan).
 
    O código recompilado do jogo enxerga objetos COM na memória do convidado
@@ -659,7 +660,7 @@ static void x_Direct3DCreate9(CPU *c) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle",
             "A parte gráfica (Vulkan) não iniciou neste aparelho.\n\n"
             "Mande para o desenvolvedor os arquivos da pasta\nArmazenamento interno/ATVsFreestyle/logs", NULL);
-        exit(1);
+        fflush(stderr); _exit(1);
     }
     fprintf(stderr, "[d3d] Direct3DCreate9(%u) -> DXVK %p\n", ARG(0), (void *)d);
     RET_STD(1, d ? wrap(d, K_D3D) : 0);

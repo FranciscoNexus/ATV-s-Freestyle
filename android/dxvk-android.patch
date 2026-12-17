@@ -1,3 +1,116 @@
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 28741ea..c4f397c 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -9,6 +9,12 @@
+ #include "dxvk_context.h"
+ 
+ namespace dxvk {
++
++  /* ATV: LOAD_OP_NONE só existe com VK_KHR/EXT_load_store_op_none; sem ele, LOAD preserva o conteúdo */
++  static inline VkAttachmentLoadOp atvLoadOpNone(const Rc<DxvkDevice>& dev) {
++    return dev->features().khrLoadStoreOpNone ? VK_ATTACHMENT_LOAD_OP_NONE : VK_ATTACHMENT_LOAD_OP_LOAD;
++  }
++
+   
+   DxvkContext::DxvkContext(const Rc<DxvkDevice>& device)
+   : m_device      (device),
+@@ -2022,14 +2028,14 @@ namespace dxvk {
+     else if (discardAspects & VK_IMAGE_ASPECT_DEPTH_BIT)
+       depthOp.loadOpD = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+     else if (hasLoadOpNone)
+-      depthOp.loadOpD = VK_ATTACHMENT_LOAD_OP_NONE;
++      depthOp.loadOpD = atvLoadOpNone(m_device);
+ 
+     if (clearAspects & VK_IMAGE_ASPECT_STENCIL_BIT)
+       depthOp.loadOpS = VK_ATTACHMENT_LOAD_OP_CLEAR;
+     else if (discardAspects & VK_IMAGE_ASPECT_STENCIL_BIT)
+       depthOp.loadOpS = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+     else if (hasLoadOpNone)
+-      depthOp.loadOpS = VK_ATTACHMENT_LOAD_OP_NONE;
++      depthOp.loadOpS = atvLoadOpNone(m_device);
+ 
+     if (attachmentIndex >= 0 && !m_state.om.framebufferInfo.isWritable(attachmentIndex, clearAspects | discardAspects)) {
+       // Do not fold the clear/discard into the render pass if any of the affected aspects
+@@ -2660,7 +2666,7 @@ namespace dxvk {
+     if (access == DxvkAccess::None) {
+       // If the attachment is not accessed at all, we can set both the
+       // load and store op to NONE if supported by the implementation.
+-      attachment.loadOp = VK_ATTACHMENT_LOAD_OP_NONE;
++      attachment.loadOp = atvLoadOpNone(m_device);
+       attachment.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+     } else if (access == DxvkAccess::Read) {
+       // Unlike clears, we don't treat DONT_CARE as a write. If the
+@@ -4193,12 +4199,12 @@ namespace dxvk {
+         if (imageView->info().aspects != aspect) {
+           if (m_device->properties().khrMaintenance7.separateDepthStencilAttachmentAccess) {
+             if (!(aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+-              attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_NONE;
++              attachmentInfo.loadOp = atvLoadOpNone(m_device);
+               attachmentInfo.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+             }
+ 
+             if (!(aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
+-              stencilInfo.loadOp = VK_ATTACHMENT_LOAD_OP_NONE;
++              stencilInfo.loadOp = atvLoadOpNone(m_device);
+               stencilInfo.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+             }
+           } else {
+@@ -5729,7 +5735,7 @@ namespace dxvk {
+           attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+ 
+           if (m_device->properties().khrMaintenance7.separateDepthStencilAttachmentAccess) {
+-            attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_NONE;
++            attachmentInfo.loadOp = atvLoadOpNone(m_device);
+             attachmentInfo.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+           }
+         }
+@@ -5746,7 +5752,7 @@ namespace dxvk {
+           stencilInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+ 
+           if (m_device->properties().khrMaintenance7.separateDepthStencilAttachmentAccess) {
+-            stencilInfo.loadOp = VK_ATTACHMENT_LOAD_OP_NONE;
++            stencilInfo.loadOp = atvLoadOpNone(m_device);
+             stencilInfo.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+           }
+         }
+diff --git a/src/dxvk/dxvk_device_info.cpp b/src/dxvk/dxvk_device_info.cpp
+index 0720e78..fb33a9f 100644
+--- a/src/dxvk/dxvk_device_info.cpp
++++ b/src/dxvk/dxvk_device_info.cpp
+@@ -798,16 +798,18 @@ namespace dxvk {
+     if (m_queueMapping.graphics.family == VK_QUEUE_FAMILY_IGNORED)
+       return std::string("Device does not have a graphics queue");
+ 
++    /* ATV: lista todos os recursos que faltam, não só o primeiro */
++    std::string missing;
+     for (const auto& f : getFeatureList()) {
+       if (f.featureRequired && !(*f.featureEnabled)) {
+-        std::string message = str::format("Device does not support required feature '", f.readableName, "'");
+-
++        missing += missing.empty() ? "Device does not support required feature(s): " : ", ";
++        missing += str::format("'", f.readableName, "'");
+         if (f.extensionEnabled)
+-          message += str::format(" (extension: ", f.extensionEnabled->extensionName, ")");
+-
+-        return message;
++          missing += str::format(" (", f.extensionEnabled->extensionName, ")");
+       }
+     }
++    if (!missing.empty())
++      return missing;
+ 
+     if (!m_featuresEnabled.extDescriptorHeap.descriptorHeap && m_properties.core.properties.limits.maxPushConstantsSize < MaxTotalPushDataSize)
+       return str::format("Device does not support ", MaxTotalPushDataSize, " of push data");
+@@ -1079,7 +1081,7 @@ namespace dxvk {
+ 
+       /* LOAD_OP_NONE for certain tiler optimizations. Core feature
+        * in Vulkan 1.4, so probably supported by everything we need. */
+-      ENABLE_EXT(khrLoadStoreOpNone, true),
++      ENABLE_EXT(khrLoadStoreOpNone, false), /* ATV: opcional (Adreno não tem); cai para LOAD_OP_LOAD */
+ 
+       /* Maintenance features, relied on in various parts of the code */
+       ENABLE_EXT_FEATURE(khrMaintenance5, maintenance5, true),
 diff --git a/src/wsi/sdl2/wsi_platform_sdl2.cpp b/src/wsi/sdl2/wsi_platform_sdl2.cpp
 index 203cb6d..d8c0255 100644
 --- a/src/wsi/sdl2/wsi_platform_sdl2.cpp
