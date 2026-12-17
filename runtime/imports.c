@@ -292,7 +292,9 @@ static void k_VirtualAlloc(CPU *c) {
     if (addr) { RET_STD(4, addr); return; } /* reserva já é comprometida */
     RET_STD(4, rt_valloc(size));
 }
-static void k_VirtualFree(CPU *c) { RET_STD(3, 1); }
+void rt_vfree(uint32_t a);
+/* VirtualFree(addr, size, tipo): MEM_RELEASE (0x8000) devolve a região */
+static void k_VirtualFree(CPU *c) { if (ARG(2) & 0x8000u) rt_vfree(ARG(0)); RET_STD(3, 1); }
 static void k_LocalFree(CPU *c) { rt_free(ARG(0)); RET_STD(1, 0); }
 
 /* seções críticas: o índice do mutex do host fica guardado no próprio CRITICAL_SECTION */

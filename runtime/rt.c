@@ -34,50 +34,107 @@ static void merge_tables(void) {
 
 /* ---------- memória ---------- */
 
-static uint32_t heap_next = HEAP_BASE;
+/* Páginas de 64 KB (a granularidade do VirtualAlloc do Windows) entre
+   HEAP_BASE e HEAP_END, com primeiro-encaixe e devolução de verdade. */
+#define PG_SHIFT 16
+#define PG_N ((HEAP_END - HEAP_BASE) >> PG_SHIFT)
+static uint8_t pg_used[PG_N];
+static uint32_t pg_len[PG_N]; /* em páginas, no índice inicial de cada região */
+static uint32_t pg_hint, pg_inuse, pg_peak;
 static pthread_mutex_t heap_mu = PTHREAD_MUTEX_INITIALIZER;
 
+static uint32_t pg_alloc_locked(uint32_t size) {
+    uint32_t n = (size + (1u << PG_SHIFT) - 1) >> PG_SHIFT;
+    if (!n) n = 1;
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t i = pass ? 0 : pg_hint, end = pass ? pg_hint : PG_N, run = 0;
+        for (; i < end; i++) {
+            if (pg_used[i]) { run = 0; continue; }
+            if (++run == n) {
+                uint32_t st = i + 1 - n;
+                memset(pg_used + st, 1, n);
+                pg_len[st] = n;
+                pg_hint = st + n;
+                pg_inuse += n; if (pg_inuse > pg_peak) pg_peak = pg_inuse;
+                return HEAP_BASE + (st << PG_SHIFT);
+            }
+        }
+    }
+    fprintf(stderr, "sem memória do convidado (pedido %u KB, em uso %u MB, pico %u MB)\n",
+            size >> 10, pg_inuse >> 4, pg_peak >> 4);
+    exit(3);
+}
 uint32_t rt_valloc(uint32_t size) {
     pthread_mutex_lock(&heap_mu);
-    uint32_t a = (heap_next + 0xFFFFu) & ~0xFFFFu;
-    heap_next = a + ((size + 0xFFFu) & ~0xFFFu);
+    uint32_t a = pg_alloc_locked(size);
     pthread_mutex_unlock(&heap_mu);
-    if (heap_next > HEAP_END) { fprintf(stderr, "sem memória do convidado\n"); exit(3); }
-    memset(M + a, 0, size);
+    memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
     return a;
 }
+void rt_vfree(uint32_t a) {
+    if (a < HEAP_BASE || a >= HEAP_END || (a & ((1u << PG_SHIFT) - 1))) return;
+    uint32_t st = (a - HEAP_BASE) >> PG_SHIFT;
+    pthread_mutex_lock(&heap_mu);
+    uint32_t n = pg_len[st];
+    if (n && pg_used[st]) {
+        memset(pg_used + st, 0, n);
+        pg_len[st] = 0;
+        pg_inuse -= n;
+        if (st < pg_hint) pg_hint = st;
+    }
+    pthread_mutex_unlock(&heap_mu);
+}
 
-/* Alocador simples por classes de tamanho (potências de 2), com cabeçalho
-   de 8 bytes guardando a classe. Suficiente para o protótipo. */
-static uint32_t freelist[32];
+/* Blocos pequenos (até 32 KB): classes de potência de 2 tiradas de fatias de
+   64 KB. Blocos grandes: páginas próprias, devolvidas no free. Cabeçalho de
+   8 bytes antes do ponteiro: [classe][tamanho]; classe 0xFF = bloco grande.
+   Liberação tolerante, como o heap do Windows na prática: o elo da lista livre
+   fica no cabeçalho (não apaga o vtable de um objeto recém-liberado), blocos
+   pequenos passam por uma quarentena antes de serem reaproveitados e liberar
+   duas vezes é ignorado. */
+#define BIG 0xFFu
+static uint32_t freelist[16], slab_cur, slab_end;
 uint32_t rt_malloc(uint32_t size) {
     if (size == 0) size = 1;
+    if (size + 8 > (1u << 15)) {
+        pthread_mutex_lock(&heap_mu);
+        uint32_t base = pg_alloc_locked(size + 16);
+        pthread_mutex_unlock(&heap_mu);
+        WR32(base + 8, BIG); WR32(base + 12, size);
+        return base + 16;
+    }
     int cls = 4;
     while ((1u << cls) < size + 8) cls++;
     pthread_mutex_lock(&heap_mu);
     uint32_t blk = freelist[cls];
-    if (blk) freelist[cls] = RD32(blk + 8);
-    pthread_mutex_unlock(&heap_mu);
-    if (!blk) {
-        if (cls >= 16) blk = rt_valloc(1u << cls);
-        else {
-            pthread_mutex_lock(&heap_mu);
-            blk = (heap_next + 15u) & ~15u;
-            heap_next = blk + (1u << cls);
-            pthread_mutex_unlock(&heap_mu);
-        }
+    if (blk) freelist[cls] = RD32(blk + 4);
+    else {
+        uint32_t sz = 1u << cls;
+        if (slab_cur + sz > slab_end) { slab_cur = pg_alloc_locked(1u << PG_SHIFT); slab_end = slab_cur + (1u << PG_SHIFT); }
+        blk = slab_cur; slab_cur += sz;
     }
+    pthread_mutex_unlock(&heap_mu);
     WR32(blk, (uint32_t)cls);
     WR32(blk + 4, size);
     return blk + 8;
 }
+#define QUAR 4096
+static uint32_t quar[QUAR], quar_pos;
 void rt_free(uint32_t p) {
     if (!p) return;
     uint32_t blk = p - 8, cls = RD32(blk);
-    if (cls < 4 || cls > 31) return;
+    if (cls == BIG) { WR32(blk, BIG | 0x100); rt_vfree(p - 16); return; }
+    if (cls < 4 || cls > 15) return; /* já liberado (cls | 0x100) ou não é nosso */
     pthread_mutex_lock(&heap_mu);
-    WR32(blk + 8, freelist[cls]);
-    freelist[cls] = blk;
+    WR32(blk, cls | 0x100);
+    uint32_t old = quar[quar_pos];
+    quar[quar_pos] = blk;
+    quar_pos = (quar_pos + 1) % QUAR;
+    if (old) {
+        uint32_t oc = RD32(old) & 0xFF;
+        WR32(old + 4, freelist[oc]);
+        freelist[oc] = old;
+    }
     pthread_mutex_unlock(&heap_mu);
 }
 uint32_t rt_msize(uint32_t p) { return p ? RD32(p - 4) : 0; }
