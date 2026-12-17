@@ -211,6 +211,8 @@ public class LauncherActivity extends Activity {
         "No menu lateral, \"Botões na tela\" troca os ícones do jogo entre PC, Xbox e PlayStation.",
         "No menu lateral, \"Filtro de imagem\" deixa as cores mais vivas e a imagem mais nítida, em tempo real.",
         "O save fica na pasta Save que você escolheu: dá para copiar e guardar um backup quando quiser.",
+        "Se você apagar os dados do app, o save não se perde: no próximo passo a passo a pasta Save vira Save_Old (depois Save_Old2, Save_Old3...) e o jogo começa um save novo.",
+        "Para voltar a um save antigo: renomeie a pasta Save atual para outro nome e tire o \"_Old...\" da pasta que você quer, deixando só \"Save\". O jogo sempre lê a pasta chamada Save.",
         "Este app não traz nenhum arquivo do jogo: ele usa a sua cópia, e o código roda nativo no processador ARM64.",
     };
     private void prepare() {
@@ -300,13 +302,26 @@ public class LauncherActivity extends Activity {
             next();
         } else if (req == REQ_SAVE) {
             File save = sub(dir, "Save");
+            /* Passo a passo de novo (app novo ou "Apagar dados"): uma pasta Save
+               que já exista ali não é apagada nem misturada; vira Save_Old,
+               Save_Old2, ... e o jogo começa um save novo. Para voltar a um save
+               antigo basta renomear a pasta dele para "Save". */
+            String renamed = null;
+            if (!prefs.getBoolean(KEY_SETUP, false) && save.isDirectory() && !isEmpty(save)) {
+                File o = new File(save.getParentFile(), "Save_Old");
+                for (int k = 2; o.exists(); k++) o = new File(save.getParentFile(), "Save_Old" + k);
+                if (save.renameTo(o)) { renamed = o.getName(); save = new File(save.getParentFile(), "Save"); }
+                else { Toast.makeText(this, "Não consegui renomear a pasta Save antiga.", Toast.LENGTH_LONG).show(); return; }
+            }
             if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Save aí.", Toast.LENGTH_LONG).show(); return; }
             File old = saveDir(this);
             int copied = 0;
             if (!old.getAbsolutePath().equals(save.getAbsolutePath()) && isEmpty(save) && old.isDirectory())
                 copied = copyTree(old, save);
             prefs.edit().putString(KEY_SAVE, save.getAbsolutePath()).apply();
-            Toast.makeText(this, copied > 0 ? "Save copiado para " + save.getAbsolutePath() + " (" + copied + " arquivos)"
+            if (renamed != null)
+                Toast.makeText(this, "A pasta Save que já existia virou " + renamed + ". Um save novo foi criado.", Toast.LENGTH_LONG).show();
+            else Toast.makeText(this, copied > 0 ? "Save copiado para " + save.getAbsolutePath() + " (" + copied + " arquivos)"
                                             : "Save em " + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
             next();
         }
