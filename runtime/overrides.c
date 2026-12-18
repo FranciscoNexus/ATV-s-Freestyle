@@ -178,3 +178,27 @@ void F_6476a0(CPU *c) {
     }
     F_6476a0_gen(c);
 }
+
+/* 0x42a790 (salta para 0x51e550): valores padrão de um perfil novo (sem save). O jogo começa em
+   qualidade baixa (GfxQualityMode 0), sem sombras e 1024x768, que nem existe
+   na lista de resoluções do celular (fica esticado). ATV_DEF_TIER, escolhido
+   pelo app conforme o aparelho: 0 = fraco (baixa, 540p), 1 = intermediário
+   (alta, sombras, 720p), 2 = forte (alta, sombras, 1080p). */
+uint32_t rt_mode_width(uint32_t h);
+void F_42a790_gen(CPU *c);
+void F_42a790(CPU *c) {
+    uint32_t self = c->ecx;
+    F_42a790_gen(c);
+    const char *e = getenv("ATV_DEF_TIER");
+    if (!e || !self) return;
+    int tier = atoi(e); if (tier < 0) tier = 0; if (tier > 2) tier = 2;
+    static const uint32_t H[3] = { 540, 720, 1080 };
+    uint32_t h = H[tier], w = rt_mode_width(h);
+    if (!w) { h = 720; w = rt_mode_width(h); }
+    WR32(self + 0x110, tier ? 2 : 0);          /* GfxQualityMode: 0 baixa, 1 média, 2 alta */
+    WR8(self + 0x10e, tier ? 1 : 0);            /* ShadowsEnabled */
+    if (w) { WR32(self + 0x114, w); WR32(self + 0x118, h); }
+    const char *gpu = getenv("ATV_GPU_NAME");
+    diag("estado", "perfil novo: padrão do aparelho nível %d (%s) -> qualidade %s, sombras %s, %ux%u", tier,
+         gpu ? gpu : "?", tier ? "alta" : "baixa", tier ? "sim" : "não", w ? w : 1024, w ? h : 768);
+}

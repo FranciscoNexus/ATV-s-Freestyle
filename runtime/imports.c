@@ -678,6 +678,7 @@ static void k_GetPrivateProfileIntA(CPU *c) {
         }
         fclose(f);
     }
+    if (getenv("ATV_INILOG")) fprintf(stderr, "[ini] %s [%s] %s = %u (padrão %u)\n", p, STR(ARG(0)), STR(ARG(1)), r, ARG(2));
     RET_STD(4, r);
 }
 static int glob_match(const char *pat, const char *s) {

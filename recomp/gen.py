@@ -12,7 +12,7 @@ import argparse
 # a versão do runtime tem limite contra listas circulares
 # Invoke de filmes Flash (Scaleform, 2 variantes): troca nomes conforme o
 # estilo de botões (InitPC -> InitXenon ...)
-OVERRIDES = {0x3008fdb, 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0}
+OVERRIDES = {0x3008fdb, 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790}
 import collections
 import json
 import os

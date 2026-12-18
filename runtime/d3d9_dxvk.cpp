@@ -459,8 +459,10 @@ static void s_CreateDevice(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = nullptr;
     DWORD flags = ARG(4);
     HRESULT hr = ((IDirect3D9 *)o->host)->CreateDevice(ARG(1), (D3DDEVTYPE)ARG(2), host_window(), flags, &pp, &dev);
-    fprintf(stderr, "[d3d] CreateDevice %ux%u fmt=%u -> 0x%08x\n", pp.BackBufferWidth, pp.BackBufferHeight,
-            pp.BackBufferFormat, (unsigned)hr);
+    fprintf(stderr, "[d3d] CreateDevice %ux%u fmt=%u (ret %08x pp %08x) -> 0x%08x\n", pp.BackBufferWidth, pp.BackBufferHeight,
+            pp.BackBufferFormat, RD32(c->esp), ARG(5), (unsigned)hr);
+    if (getenv("ATV_STACK_DEV")) for (uint32_t i = 0; i < 0x800; i += 4) { uint32_t v = RD32(c->esp + i);
+        if (v > 0x401000 && v < 0x7e0000) fprintf(stderr, "[d3d]  pilha +%x: %08x\n", i, v); }
     if (SUCCEEDED(hr)) { pp_out(ARG(5), &pp); WR32(ARG(6), wrap(dev, K_DEV)); }
     else if (ARG(6)) WR32(ARG(6), 0);
     RET_STD(7, hr);
@@ -491,6 +493,7 @@ static void init_modes(void) {
     for (uint32_t h : hs) {
         uint32_t w = ((uint32_t)(h * asp + 1.0)) & ~1u;
         if (nh && h == nh) continue;
+        if (getenv("ATV_MIN_H") && h < (uint32_t)atoi(getenv("ATV_MIN_H"))) continue;
         if (nw && nh && h > nh) { /* acima da nativa: fica, para quem quiser supersampling */ }
         MODES[NMODES][0] = w; MODES[NMODES][1] = h; NMODES++;
     }
@@ -501,6 +504,12 @@ static void init_modes(void) {
     }
     diag("d3d", "tela %ux%u (proporção %.3f); %u resoluções oferecidas, de %ux%u a %ux%u", nw, nh, asp, NMODES,
          MODES[0][0], MODES[0][1], MODES[NMODES - 1][0], MODES[NMODES - 1][1]);
+}
+/* largura do modo oferecido com a altura h (0 se não há) */
+extern "C" uint32_t rt_mode_width(uint32_t h) {
+    init_modes();
+    for (uint32_t i = 0; i < NMODES; i++) if (MODES[i][1] == h) return MODES[i][0];
+    return 0;
 }
 static void s_GetAdapterModeCount(CPU *c, Obj *o) { init_modes(); RET_STD(3, ARG(2) == D3DFMT_X8R8G8B8 ? NMODES : 0); }
 static void s_EnumAdapterModes(CPU *c, Obj *o) {
@@ -515,7 +524,8 @@ static void s_EnumAdapterModes(CPU *c, Obj *o) {
 static void s_GetAdapterDisplayMode(CPU *c, Obj *o) {
     init_modes();
     uint32_t p = ARG(2);
-    uint32_t k = 0; for (uint32_t i = 0; i < NMODES; i++) if (MODES[i][1] == 1080) k = i;
+    uint32_t want = 1080; if (getenv("ATV_DESKTOP_H")) want = (uint32_t)atoi(getenv("ATV_DESKTOP_H"));
+    uint32_t k = 0; for (uint32_t i = 0; i < NMODES; i++) if (MODES[i][1] <= want) k = i;
     WR32(p, MODES[k][0]); WR32(p + 4, MODES[k][1]); WR32(p + 8, 60); WR32(p + 12, D3DFMT_X8R8G8B8);
     RET_STD(3, S_OK);
 }

@@ -51,7 +51,10 @@ public class MainActivity extends SDLActivity {
             if (save.isDirectory() && save.canWrite()) android.system.Os.setenv("ATV_SAVE_DIR", save.getAbsolutePath(), true);
             if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
-        } catch (Exception e) { }
+            int tier = Hardware.tier(this, prefs);
+            android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
+            android.system.Os.setenv("ATV_GPU_NAME", prefs.getString("gpu", "") + " | RAM " + prefs.getLong("ram_gb", 0) + " GB", true);
+        } catch (Throwable e) { }
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
         /* usa também a área do furo da câmera: imagem na tela inteira */
