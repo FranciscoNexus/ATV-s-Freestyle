@@ -180,6 +180,18 @@ static void pad_real_keys(uint8_t *keys) {
     if (!pad) return;
 #define BT(x) SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_##x)
 #define AX(x) SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_##x)
+    /* Agora o jogo reconhece o controle como Xbox 360 e usa o mapeamento
+       original dele (joystick do DirectInput + XInput nos menus). Do teclado
+       emulado fica só a pausa (Esc). O mapeamento antigo, botão -> tecla,
+       continua disponível com ATV_PAD_KEYS=1 ou ATV_NO_XPAD=1. */
+    if (!getenv("ATV_PAD_KEYS") && !getenv("ATV_NO_XPAD")) {
+#ifdef __ANDROID__
+        if (BT(START)) keys[0x01] = 0x80;
+#else
+        if (BT(BACK)) keys[0x01] = 0x80;
+#endif
+        return;
+    }
     const int T = 16000, TT = 8000;
     int rt = AX(TRIGGERRIGHT) > TT, lt = AX(TRIGGERLEFT) > TT;
     int lx = AX(LEFTX), ly = AX(LEFTY), rx = AX(RIGHTX), ry = AX(RIGHTY);
