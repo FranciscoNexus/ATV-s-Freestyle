@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <SDL2/SDL.h>
 #include "rt.h"
 
@@ -61,12 +62,51 @@ static SDL_GameController *pad;
 /* controle de toque (app Android, TouchControls.java): botões no formato
    XInput (B_*), analógico esquerdo no sentido do SDL (y para baixo positivo)
    e gatilhos 0..255. B_START no toque é o botão de pausa (tecla Esc). */
-static volatile int t_btn, t_lx, t_ly, t_lt, t_rt;
+static volatile int t_btn, t_lx, t_ly, t_lt, t_rt, t_rx, t_ry;
+
+/* texto digitado no teclado do celular: vira teclas do teclado do PC (o jogo
+   lê o teclado pelo DirectInput e converte com MapVirtualKey), uma tecla a
+   cada ~70 ms: apaga o que havia, digita e termina com Enter */
+typedef struct { uint8_t dik, shift; } TKey;
+static TKey t_q[300]; static volatile int t_qn, t_qi; static double t_qt0;
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static int char_dik(int ch, TKey *k) {
+    static const char *row1 = "1234567890-=", *row1s = "!@#$%^&*()_+";
+    static const uint8_t d1[] = { 2,3,4,5,6,7,8,9,10,11,12,13 };
+    static const char *letters = "qwertyuiopasdfghjklzxcvbnm";
+    static const uint8_t dl[] = { 0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18,0x19,0x1E,0x1F,0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x2C,0x2D,0x2E,0x2F,0x30,0x31,0x32 };
+    k->shift = 0;
+    if (ch >= 'A' && ch <= 'Z') { k->shift = 1; ch += 32; }
+    const char *p = strchr(letters, ch); if (ch && p) { k->dik = dl[p - letters]; return 1; }
+    p = strchr(row1, ch); if (ch && p) { k->dik = d1[p - row1]; return 1; }
+    p = strchr(row1s, ch); if (ch && p) { k->dik = d1[p - row1s]; k->shift = 1; return 1; }
+    if (ch == ' ') { k->dik = 0x39; return 1; }
+    if (ch == '.') { k->dik = 0x34; return 1; }
+    if (ch == ',') { k->dik = 0x33; return 1; }
+    return 0;
+}
+/* estado das teclas do texto neste instante (cada tecla: 40 ms apertada, 30 ms solta) */
+static void type_keys(uint8_t *keys) {
+    if (t_qi >= t_qn) return;
+    double el = now_s() - t_qt0; int i = (int)(el / 0.070);
+    if (i >= t_qn) { t_qi = t_qn; return; }
+    if (el - i * 0.070 < 0.040) { keys[t_q[i].dik] = 0x80; if (t_q[i].shift) keys[0x2A] = 0x80; }
+}
 #ifdef __ANDROID__
 #include <jni.h>
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeTouch(JNIEnv *e, jclass c,
-        jint btn, jint lx, jint ly, jint lt, jint rt) {
-    (void)e; (void)c; t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt;
+        jint btn, jint lx, jint ly, jint lt, jint rt, jint rx, jint ry) {
+    (void)e; (void)c; t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt; t_rx = rx; t_ry = ry;
+}
+JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeType(JNIEnv *e, jclass c, jstring js) {
+    (void)c;
+    const char *s = (*e)->GetStringUTFChars(e, js, NULL);
+    int n = 0;
+    for (int i = 0; i < 16 && n < 290; i++) { t_q[n].dik = 0x0E; t_q[n++].shift = 0; }   /* Backspace: limpa */
+    for (const char *p = s; p && *p && n < 298; p++) { TKey k; if (char_dik((unsigned char)*p, &k)) t_q[n++] = k; }
+    t_q[n].dik = 0x1C; t_q[n++].shift = 0;                                               /* Enter */
+    (*e)->ReleaseStringUTFChars(e, js, s);
+    t_qt0 = now_s(); t_qi = 0; t_qn = n;
 }
 /* 1 = corrida em andamento (layout de corrida), 0 = menus ou corrida encerrada */
 int rt_race_state(void);
@@ -133,6 +173,7 @@ static void fill_state(uint32_t p) {
     { int tb = t_btn & ~B_START;
       btn |= (uint16_t)tb;
       lx = absmax(lx, t_lx); ly = absmax(ly, -t_ly);
+      rx = absmax(rx, t_rx); ry = absmax(ry, -t_ry);
       if (t_lt > lt) lt = (uint8_t)t_lt;
       if (t_rt > rt) rt = (uint8_t)t_rt; }
     WR32(p, ++packet);
@@ -261,6 +302,7 @@ void pad_keyboard(uint8_t *keys) {
     memset(keys, 0, 256);
     pad_real_keys(keys);
     if (t_btn & B_START) keys[0x01] = 0x80;  /* pausa do controle de toque */
+    type_keys(keys);
     if (SDL_WasInit(SDL_INIT_VIDEO)) {
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         for (size_t i = 0; i < sizeof KEYMAP / sizeof KEYMAP[0]; i++)
@@ -353,6 +395,7 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
     }
     b |= (uint16_t)(t_btn & ~B_START);
     lx = absmax(lx, t_lx); ly = absmax(ly, t_ly);
+    rx = absmax(rx, t_rx); ry = absmax(ry, t_ry);
     if (t_lt > lt) lt = t_lt;
     if (t_rt > rt) rt = t_rt;
     axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;

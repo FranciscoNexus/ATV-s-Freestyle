@@ -27,7 +27,8 @@ import android.view.View;
    Edição: arrastar os botões, barra de transparência embaixo, Salvar. As
    posições ficam salvas como fração da tela (valem em qualquer resolução). */
 public class TouchControls extends View {
-    static native void nativeTouch(int buttons, int lx, int ly, int lt, int rt);
+    static native void nativeTouch(int buttons, int lx, int ly, int lt, int rt, int rx, int ry);
+    static native void nativeType(String text);
     static native int nativeRaceState();
 
     /* botões no formato XInput (como em input_pad.c) */
@@ -36,9 +37,9 @@ public class TouchControls extends View {
 
     static final int K_STICK = 0, K_ROUND = 1, K_PEDAL = 2, K_STAR = 3;
     /* aparência dos botões redondos */
-    static final int S_GHOST = 0, S_COLOR = 1, S_PAUSE = 2, S_BACK = 3, S_OK = 4, S_SWAP = 5;
+    static final int S_GHOST = 0, S_COLOR = 1, S_PAUSE = 2, S_BACK = 3, S_OK = 4, S_SWAP = 5, S_KB = 6;
     /* botão que não vai para o jogo: troca o layout */
-    static final int M_SWAP = 0x40000000;
+    static final int M_SWAP = 0x40000000, M_KB = 0x20000000;
 
     static final class Btn {
         final String id; final int kind, style, mask, trig; final String label; final int color;
@@ -78,6 +79,8 @@ public class TouchControls extends View {
             new Btn("back", K_ROUND, S_BACK, B_B, 0, null, 0, 1077, 256, 45, 0),
             new Btn("ok", K_ROUND, S_OK, B_A, 0, null, 0, 1195, 256, 45, 0),
             new Btn("swap", K_ROUND, S_SWAP, M_SWAP, 0, null, 0, 678, 38, 27, 0),
+            /* teclado do celular (nome do ATV) */
+            new Btn("kb", K_ROUND, S_KB, M_KB, 0, null, 0, 1136, 350, 30, 0),
         };
     }
 
@@ -97,6 +100,14 @@ public class TouchControls extends View {
     public interface SwapListener { void onSwap(int layout); }
     private SwapListener swapL;
     void setSwapListener(SwapListener l) { swapL = l; }
+    public interface KbListener { void onKeyboard(); }
+    private KbListener kbL;
+    void setKbListener(KbListener l) { kbL = l; }
+    /* tamanho dos botões: barra de 10% a 60%; 20% = tamanho das imagens, padrão 30% */
+    private float sizePct;
+    private float k() { return sizePct / 20f; }
+    /* câmera: dedo arrastado na metade direita, fora dos botões = analógico direito */
+    private int camPtr = -1; private float camX0, camY0, camX, camY;
     private final Path path = new Path();
     private final RectF rf = new RectF();
     private final float dp;
@@ -107,14 +118,15 @@ public class TouchControls extends View {
     private int stickPtr = -1;
     /* edição */
     private Btn drag; private float dragOx, dragOy;
-    private final RectF rSave = new RectF(), rSwap = new RectF(), rReset = new RectF(), rBar = new RectF();
-    private boolean barDrag;
+    private final RectF rSave = new RectF(), rSwap = new RectF(), rReset = new RectF(), rBar = new RectF(), rBar2 = new RectF();
+    private boolean barDrag, bar2Drag;
 
     public TouchControls(Context c, SharedPreferences prefs) {
         super(c);
         this.prefs = prefs;
         dp = c.getResources().getDisplayMetrics().density;
         alpha = prefs.getFloat("tc_alpha", 0.75f);
+        sizePct = prefs.getFloat("tc_size", 30f);
         haptic = prefs.getBoolean("tc_haptic", true);
         p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         p.setTextAlign(Paint.Align.CENTER);
@@ -134,7 +146,28 @@ public class TouchControls extends View {
 
     private String key(int l, Btn b, String k) { return "tc_" + (l == 0 ? "race_" : "menu_") + b.id + "_" + k; }
 
-    private float scale() { return getHeight() / 720f; }
+    private float scale() { return getHeight() / 720f * k(); }
+    /* grupo do botão: 0 analógico, 1 lado direito, 2 topo (pausa/troca) */
+    private static int grp(Btn b) { return b.kind == K_STICK ? 0 : b.dy < 80 ? 2 : 1; }
+    /* aumenta/diminui cada grupo em volta do próprio centro (os botões não se encostam) */
+    private void rescale(Btn[] L, float f) {
+        for (int g = 0; g < 3; g++) {
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f; int n = 0;
+            for (Btn b : L) if (grp(b) == g) { x0 = Math.min(x0, b.cx); x1 = Math.max(x1, b.cx); y0 = Math.min(y0, b.cy); y1 = Math.max(y1, b.cy); n++; }
+            if (n == 0) continue;
+            float gx = (x0 + x1) / 2, gy = (y0 + y1) / 2;
+            for (Btn b : L) if (grp(b) == g) { b.cx = gx + (b.cx - gx) * f; b.cy = gy + (b.cy - gy) * f; }
+        }
+        clampAll(L);
+    }
+    private void clampAll(Btn[] L) {
+        float s = scale(), W = getWidth(), H = getHeight();
+        for (Btn b : L) {
+            float hw = (b.kind == K_PEDAL ? b.w / 2 : b.w) * s, hh = (b.kind == K_PEDAL ? b.h / 2 : b.w) * s;
+            b.cx = Math.max(hw, Math.min(W - hw, b.cx));
+            b.cy = Math.max(hh, Math.min(H - hh, b.cy));
+        }
+    }
 
     /* posição padrão: o que está na metade esquerda da imagem fica à mesma
        distância da borda esquerda, o da direita à mesma distância da direita
@@ -143,15 +176,20 @@ public class TouchControls extends View {
         int W = getWidth(), H = getHeight();
         if (W == 0 || H == 0) return;
         float s = H / 720f;
-        for (int l = 0; l < 2; l++)
+        for (int l = 0; l < 2; l++) {
+            boolean saved = false;
             for (Btn b : layouts[l]) {
                 float fx = prefs.getFloat(key(l, b, "x"), -1), fy = prefs.getFloat(key(l, b, "y"), -1);
-                if (fx >= 0 && fy >= 0) { b.cx = fx * W; b.cy = fy * H; continue; }
+                if (fx >= 0 && fy >= 0) { b.cx = fx * W; b.cy = fy * H; saved = true; continue; }
                 if (Math.abs(b.dx - 640) < 80) b.cx = W / 2f + (b.dx - 640) * s;
                 else if (b.dx < 640) b.cx = b.dx * s;
                 else b.cx = W - (1280 - b.dx) * s;
                 b.cy = b.dy * s;
             }
+            /* posições salvas guardam o tamanho em que foram salvas (antes da 0.27: 1) */
+            float ks = saved ? prefs.getFloat("tc_pos_k", 1f) : 1f;
+            rescale(layouts[l], k() / ks);
+        }
         lastW = W; lastH = H;
     }
 
@@ -161,7 +199,7 @@ public class TouchControls extends View {
     @Override protected void onDraw(Canvas c) {
         if (getWidth() != lastW || getHeight() != lastH) place();
         float s = scale();
-        int a = Math.round(255 * (editing ? Math.max(alpha, 0.35f) : alpha));
+        int a = Math.round(255 * alpha);
         for (Btn b : layouts[cur]) {
             switch (b.kind) {
                 case K_STICK: drawStick(c, b, s, a); break;
@@ -182,6 +220,7 @@ public class TouchControls extends View {
 
     private void drawStick(Canvas c, Btn b, float s, int a) {
         float R = b.w * s;
+        a = Math.round(a * (0.35f + 0.65f * alpha));   /* o branco do analógico aparece mais: no mínimo fica bem mais fraco */
         /* base: círculo cinza translúcido com borda branca, setas e pontos */
         p.setStyle(Paint.Style.FILL); p.setColor(wa(Color.argb(110, 40, 40, 40), a)); c.drawCircle(b.cx, b.cy, R, p);
         p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2, 3 * s)); p.setColor(wa(Color.WHITE, a)); c.drawCircle(b.cx, b.cy, R, p);
@@ -259,11 +298,23 @@ public class TouchControls extends View {
         float R = b.w * s * (b.down ? 0.92f : 1f);
         p.setStyle(Paint.Style.FILL);
         switch (b.style) {
-            case S_GHOST: {   /* preto como os coloridos, com a letra vazada (transparente) */
-                int sc = c.saveLayer(b.cx - R - 2, b.cy - R - 2, b.cx + R + 2, b.cy + R + 2, null);
+            case S_GHOST:     /* preto como os coloridos, letra branca */
                 p.setColor(wa(Color.argb(235, 0, 0, 0), a)); c.drawCircle(b.cx, b.cy, R, p);
-                p.setXfermode(CLEAR); label(c, b, R); p.setXfermode(null);
-                c.restoreToCount(sc);
+                p.setColor(wa(Color.WHITE, a)); label(c, b, R);
+                break;
+            case S_KB: {      /* teclado: retângulo com teclas */
+                p.setColor(wa(Color.argb(90, 255, 255, 255), a)); c.drawCircle(b.cx, b.cy, R, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2, 3.5f * s)); p.setColor(wa(Color.BLACK, a));
+                c.drawCircle(b.cx, b.cy, R, p);
+                float kw = R * 1.1f, kh = R * 0.7f;
+                rf.set(b.cx - kw / 2, b.cy - kh / 2, b.cx + kw / 2, b.cy + kh / 2);
+                p.setStrokeWidth(Math.max(1.5f, 2.5f * s)); c.drawRoundRect(rf, kh * 0.15f, kh * 0.15f, p);
+                p.setStyle(Paint.Style.FILL);
+                float ks = kw / 7f;
+                for (int row = 0; row < 2; row++) for (int col = 0; col < 5; col++)
+                    c.drawRect(b.cx - kw / 2 + ks * (col + 1) - ks * 0.3f, b.cy - kh * 0.25f + row * kh * 0.25f - ks * 0.25f,
+                               b.cx - kw / 2 + ks * (col + 1) + ks * 0.3f, b.cy - kh * 0.25f + row * kh * 0.25f + ks * 0.25f, p);
+                c.drawRect(b.cx - kw * 0.25f, b.cy + kh * 0.22f - ks * 0.25f, b.cx + kw * 0.25f, b.cy + kh * 0.22f + ks * 0.25f, p);
                 break; }
             case S_COLOR:
                 p.setColor(wa(Color.argb(235, 0, 0, 0), a)); c.drawCircle(b.cx, b.cy, R, p);
@@ -368,7 +419,11 @@ public class TouchControls extends View {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int id = e.getPointerId(idx);
                 Btn b = find(e.getX(idx), e.getY(idx), true);
-                if (b == null) return true;   /* fora dos botões: o dedo fica livre e pode deslizar até um botão */
+                if (b == null) {
+                    /* metade direita, fora dos botões: câmera (só um dedo por vez) */
+                    if (e.getX(idx) > getWidth() / 2f && camPtr < 0) { camPtr = id; camX0 = e.getX(idx); camY0 = e.getY(idx); camX = camY = 0; }
+                    return true;   /* senão o dedo fica livre e pode deslizar até um botão */
+                }
                 if (id < owner.length) owner[id] = b;
                 if (b.kind == K_STICK) { stickPtr = id; moveStick(b, e.getX(idx), e.getY(idx)); }
                 else press(b);
@@ -380,6 +435,12 @@ public class TouchControls extends View {
                     if (id >= owner.length) continue;
                     float x = e.getX(i), y = e.getY(i);
                     if (id == stickPtr) { Btn sb = owner[id]; if (sb != null) moveStick(sb, x, y); continue; }
+                    if (id == camPtr) {   /* arrastar 70 dp = analógico direito no fim */
+                        float r = 70 * dp;
+                        camX = Math.max(-1, Math.min(1, (x - camX0) / r));
+                        camY = Math.max(-1, Math.min(1, (y - camY0) / r));
+                        continue;
+                    }
                     /* o dedo pode deslizar de um botão para outro */
                     Btn now = find(x, y, false), was = owner[id];
                     if (now != was) {
@@ -394,6 +455,7 @@ public class TouchControls extends View {
             case MotionEvent.ACTION_CANCEL: {
                 if (act == MotionEvent.ACTION_CANCEL) { releaseAll(); break; }
                 int id = e.getPointerId(idx);
+                if (id == camPtr) { camPtr = -1; camX = camY = 0; }
                 if (id >= owner.length) break;
                 Btn b = owner[id];
                 owner[id] = null;
@@ -403,7 +465,18 @@ public class TouchControls extends View {
             }
         }
         send();
-        invalidate();
+        if (visualChanged()) invalidate();   /* redesenha só quando algo muda na tela */
+        return true;
+    }
+
+    /* o desenho por cima do jogo custa GPU: nada de redesenhar a cada amostra do toque */
+    private int lastDownMask = -1; private int lastKx = Integer.MIN_VALUE, lastKy;
+    private boolean visualChanged() {
+        int m = 0, i = 0;
+        for (Btn b : layouts[cur]) { if (b.down) m |= 1 << i; i++; }
+        int kx = Math.round(stickX * 40), ky = Math.round(stickY * 40);
+        if (m == lastDownMask && kx == lastKx && ky == lastKy) return false;
+        lastDownMask = m; lastKx = kx; lastKy = ky;
         return true;
     }
 
@@ -411,6 +484,11 @@ public class TouchControls extends View {
     private boolean held(Btn b) { for (Btn o : owner) if (o == b) return true; return false; }
 
     private void press(Btn b) {
+        if (b.mask == M_KB) {
+            if (!b.down && kbL != null) post(() -> kbL.onKeyboard());
+            b.down = true;
+            return;
+        }
         if (b.mask == M_SWAP) {
             if (!b.down) {
                 if (haptic) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
@@ -437,24 +515,27 @@ public class TouchControls extends View {
     void releaseAll() {
         for (int i = 0; i < owner.length; i++) owner[i] = null;
         stickPtr = -1; stickX = stickY = 0;
+        camPtr = -1; camX = camY = 0;
+        lastDownMask = -1;
         for (Btn[] L : layouts) for (Btn b : L) b.down = false;
         send();
         invalidate();
     }
 
-    private int lastMask = -1, lastLx, lastLy, lastLt, lastRt;
+    private int lastMask = -1, lastLx, lastLy, lastLt, lastRt, lastRx, lastRy;
     private void send() {
         int mask = 0, lt = 0, rt = 0;
         for (Btn b : layouts[cur]) {
             if (!b.down) continue;
-            if (b.mask != M_SWAP) mask |= b.mask;
+            if (b.mask != M_SWAP && b.mask != M_KB) mask |= b.mask;
             if (b.trig == 1) rt = 255;
             if (b.trig == 2) lt = 255;
         }
         int lx = Math.round(stickX * 32767), ly = Math.round(stickY * 32767);
-        if (mask == lastMask && lx == lastLx && ly == lastLy && lt == lastLt && rt == lastRt) return;
-        lastMask = mask; lastLx = lx; lastLy = ly; lastLt = lt; lastRt = rt;
-        try { nativeTouch(mask, lx, ly, lt, rt); } catch (Throwable t) { }
+        int rx = Math.round(camX * 32767), ry = Math.round(camY * 32767);
+        if (mask == lastMask && lx == lastLx && ly == lastLy && lt == lastLt && rt == lastRt && rx == lastRx && ry == lastRy) return;
+        lastMask = mask; lastLx = lx; lastLy = ly; lastLt = lt; lastRt = rt; lastRx = rx; lastRy = ry;
+        try { nativeTouch(mask, lx, ly, lt, rt, rx, ry); } catch (Throwable t) { }
     }
 
     /* ---------- edição ---------- */
@@ -475,6 +556,8 @@ public class TouchControls extends View {
                     ed.putFloat(key(l, b, "y"), b.cy / H);
                 }
         ed.putFloat("tc_alpha", alpha);
+        ed.putFloat("tc_size", sizePct);
+        ed.putFloat("tc_pos_k", k());
         ed.apply();
         editing = false;
         drag = null;
@@ -486,6 +569,7 @@ public class TouchControls extends View {
         SharedPreferences.Editor ed = prefs.edit();
         for (Btn b : layouts[cur]) { ed.remove(key(cur, b, "x")); ed.remove(key(cur, b, "y")); }
         ed.commit();
+        sizePct = 30f;
         place();
         invalidate();
     }
@@ -507,7 +591,25 @@ public class TouchControls extends View {
         pill(c, rSave, Color.argb(240, 30, 140, 230), "Salvar");
         p.setColor(Color.argb(230, 255, 255, 255));
         p.setTextSize(13 * u);
-        c.drawText("Toque, segure e arraste os botões. Embaixo: transparência.", W / 2f, top + bh + 22 * u, p);
+        c.drawText("Toque, segure e arraste os botões. Embaixo: tamanho e transparência.", W / 2f, top + bh + 22 * u, p);
+        /* barra de tamanho (acima da de transparência): 20% = tamanho das imagens */
+        {
+            float bm2 = 60 * u, by2 = H - 28 * u - 64 * u;
+            rBar2.set(bm2, by2 - 18 * u, W - bm2, by2 + 18 * u);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(200, 20, 22, 26));
+            rf.set(rBar2.left - 14 * u, rBar2.top - 4 * u, rBar2.right + 14 * u, rBar2.bottom + 4 * u);
+            c.drawRoundRect(rf, 20 * u, 20 * u, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(6 * u); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(Color.argb(120, 255, 255, 255)); c.drawLine(rBar2.left, by2, rBar2.right, by2, p);
+            float kx2 = rBar2.left + (sizePct - 10f) / 50f * rBar2.width();
+            p.setColor(Color.argb(255, 255, 190, 80)); c.drawLine(rBar2.left, by2, kx2, by2, p);
+            p.setStrokeCap(Paint.Cap.BUTT);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); c.drawCircle(kx2, by2, 12 * u, p);
+            p.setTextSize(12 * u); p.setColor(Color.argb(230, 255, 255, 255));
+            p.setTextAlign(Paint.Align.LEFT); c.drawText("menor", rBar2.left - 4 * u, rBar2.top - 8 * u, p);
+            p.setTextAlign(Paint.Align.RIGHT); c.drawText("tamanho " + Math.round(sizePct) + "%  maior", rBar2.right + 4 * u, rBar2.top - 8 * u, p);
+            p.setTextAlign(Paint.Align.CENTER);
+        }
         /* barra de transparência na parte de baixo (direita = mais forte) */
         float bm = 60 * u, by = H - 28 * u;
         rBar.set(bm, by - 18 * u, W - bm, by + 18 * u);
@@ -537,6 +639,16 @@ public class TouchControls extends View {
         c.drawText(text, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2, p);
     }
 
+    private void setSizeFromX(float x) {
+        float f = (x - rBar2.left) / rBar2.width();
+        if (f < 0) f = 0; if (f > 1) f = 1;
+        float np = Math.round(10f + 50f * f);
+        if (np == sizePct) return;
+        float ratio = np / sizePct;
+        sizePct = np;
+        for (Btn[] L : layouts) rescale(L, ratio);
+        invalidate();
+    }
     private void setAlphaFromX(float x) {
         float f = (x - rBar.left) / rBar.width();
         if (f < 0) f = 0; if (f > 1) f = 1;
@@ -553,12 +665,15 @@ public class TouchControls extends View {
                 if (rReset.contains(x, y)) { resetLayout(); return true; }
                 RectF big = new RectF(rBar.left - 20 * dp, rBar.top - 14 * dp, rBar.right + 20 * dp, rBar.bottom + 14 * dp);
                 if (big.contains(x, y)) { barDrag = true; setAlphaFromX(x); return true; }
+                RectF big2 = new RectF(rBar2.left - 20 * dp, rBar2.top - 14 * dp, rBar2.right + 20 * dp, rBar2.bottom + 14 * dp);
+                if (big2.contains(x, y)) { bar2Drag = true; setSizeFromX(x); return true; }
                 drag = find(x, y, true);
                 if (drag != null) { dragOx = drag.cx - x; dragOy = drag.cy - y; invalidate(); }
                 return true;
             }
             case MotionEvent.ACTION_MOVE:
                 if (barDrag) { setAlphaFromX(x); return true; }
+                if (bar2Drag) { setSizeFromX(x); return true; }
                 if (drag != null) {
                     float nx = x + dragOx, ny = y + dragOy;
                     nx = Math.max(0, Math.min(getWidth(), nx));
@@ -569,7 +684,7 @@ public class TouchControls extends View {
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                barDrag = false;
+                barDrag = false; bar2Drag = false;
                 drag = null;
                 invalidate();
                 return true;

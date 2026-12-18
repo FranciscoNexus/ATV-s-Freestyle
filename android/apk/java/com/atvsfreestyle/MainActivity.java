@@ -74,6 +74,7 @@ public class MainActivity extends SDLActivity {
             touch = new TouchControls(this, prefs);
             touch.setHost(this::onTouchEditDone);
             touch.setSwapListener(l -> { manualLayout = l; manualAtState = lastRaceState; });
+            touch.setKbListener(this::showTextEntry);
             addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             touch.setVisibility(touchWanted() && !controllerConnected() ? View.VISIBLE : View.GONE);
             ui.postDelayed(layoutPoll, 500);
@@ -227,6 +228,55 @@ public class MainActivity extends SDLActivity {
 
     /* layout automático: corrida desde o começo da corrida até o "Finished";
        menus no resto. Parado enquanto o jogo está congelado. */
+    /* caixa de texto acima do teclado do celular; OK ou Enter manda o texto
+       para o jogo como teclas (apaga o que havia, digita e confirma com Enter) */
+    private LinearLayout textBox;
+    private void showTextEntry() {
+        if (textBox != null) return;
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setSingleLine(true);
+        et.setTextColor(Color.BLACK);
+        et.setTextSize(18);
+        et.setHint("Digite e toque em OK");
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(24) });
+        GradientDrawable eb = new GradientDrawable(); eb.setColor(Color.WHITE); eb.setCornerRadius(8 * dp);
+        et.setBackground(eb);
+        int pp = (int) (10 * dp); et.setPadding(pp, pp, pp, pp);
+        textBox = new LinearLayout(this);
+        textBox.setOrientation(LinearLayout.HORIZONTAL);
+        textBox.setPadding(pp, pp, pp, pp);
+        GradientDrawable bb = new GradientDrawable(); bb.setColor(Color.argb(235, 20, 22, 26));
+        textBox.setBackground(bb);
+        textBox.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView ok = new TextView(this); ok.setText("OK"); ok.setTextColor(Color.WHITE); ok.setTextSize(18);
+        ok.setPadding(2 * pp, pp, 2 * pp, pp);
+        TextView cancel = new TextView(this); cancel.setText("Cancelar"); cancel.setTextColor(Color.rgb(180, 180, 190)); cancel.setTextSize(16);
+        cancel.setPadding(pp, pp, pp, pp);
+        textBox.addView(ok); textBox.addView(cancel);
+        addContentView(textBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        final Runnable done = () -> {
+            String t = et.getText().toString();
+            closeTextEntry(et);
+            if (t.length() > 0) try { TouchControls.nativeType(t); } catch (Throwable e) { }
+        };
+        ok.setOnClickListener(v -> done.run());
+        cancel.setOnClickListener(v -> closeTextEntry(et));
+        et.setOnEditorActionListener((v, id, ev) -> { done.run(); return true; });
+        et.requestFocus();
+        et.postDelayed(() -> {
+            android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (im != null) im.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        }, 100);
+    }
+    private void closeTextEntry(View et) {
+        android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (im != null) im.hideSoftInputFromWindow(et.getWindowToken(), 0);
+        if (textBox != null) { ((ViewGroup) textBox.getParent()).removeView(textBox); textBox = null; }
+        if (mSurface != null) mSurface.requestFocus();
+    }
+
     private int manualLayout = -1, manualAtState, lastRaceState;
     private final Runnable layoutPoll = new Runnable() {
         @Override public void run() {
