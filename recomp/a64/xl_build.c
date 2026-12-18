@@ -152,3 +152,12 @@ int xl_make_cache(const char *exe, uint32_t base, const char *an, const char *ou
     free(jt);
     return r;
 }
+
+/* o cache existe e serve para estes arquivos? (só lê o cabeçalho) */
+int xl_cache_ok(const char *path, uint32_t id) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    Hdr h; int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "ATVX", 4) && h.ver == XL_CACHE_VER && h.id == id &&
+                    h.code_off == xl_code_offset();
+    if (ok) { fseek(f, 0, SEEK_END); ok = (size_t)ftell(f) == sizeof h + (size_t)h.nfuncs * 8 + h.size; }
+    fclose(f); return ok;
+}

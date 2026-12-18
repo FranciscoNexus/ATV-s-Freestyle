@@ -99,6 +99,43 @@ int rt_xl_module(int m, const char *gamedir, FuncEntry **out, unsigned *nout) {
     return 0;
 }
 
+/* Tela de preparação do APK: traduz o que faltar antes de abrir o jogo.
+   Progresso em milésimos, lido pela Java a cada instante. */
+static volatile int g_prog, g_mod_w0, g_mod_w;
+static void prep_prog(int d, int n) { g_prog = g_mod_w0 + (n ? (int)((long long)g_mod_w * d / n) : g_mod_w); }
+int rt_xl_prepare(const char *gamedir, const char *andir, const char *cdir) {
+    static const int W[NMOD] = { 860, 90, 35, 15 };   /* peso aproximado de cada módulo */
+    int acc = 0;
+    mkdir(cdir, 0755);
+    for (size_t m = 0; m < NMOD; m++) {
+        char exe[4096], an[4096], cpath[4096];
+        snprintf(exe, sizeof exe, "%s/%s", gamedir, mods[m].file);
+        snprintf(an, sizeof an, "%s/%s_an.txt", andir, mods[m].tag);
+        snprintf(cpath, sizeof cpath, "%s/%s_a64.bin", cdir, mods[m].tag);
+        g_mod_w0 = acc; g_mod_w = W[m];
+        if (!xl_cache_ok(cpath, xl_cache_id(exe, mods[m].base, an))) {
+            XlOut b;
+            int e = xl_make_cache(exe, mods[m].base, an, cpath, prep_prog, &b);
+            if (e) return (int)(m + 1) * 10 - e;   /* dezena = módulo, unidade = etapa */
+            free(b.blob); free(b.funcs);
+        }
+        acc += W[m]; g_prog = acc;
+    }
+    g_prog = 1000;
+    return 0;
+}
+#ifdef __ANDROID__
+#include <jni.h>
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_Recomp_nativePrepare(JNIEnv *env, jclass cls, jstring gd, jstring ad, jstring cd) {
+    (void)cls;
+    const char *g = (*env)->GetStringUTFChars(env, gd, 0), *a = (*env)->GetStringUTFChars(env, ad, 0), *c = (*env)->GetStringUTFChars(env, cd, 0);
+    int r = rt_xl_prepare(g, a, c);
+    (*env)->ReleaseStringUTFChars(env, gd, g); (*env)->ReleaseStringUTFChars(env, ad, a); (*env)->ReleaseStringUTFChars(env, cd, c);
+    return r;
+}
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_Recomp_nativeProgress(JNIEnv *env, jclass cls) { (void)env; (void)cls; return g_prog; }
+#endif
+
 /* diagnóstico: endereço do host dentro do código traduzido -> função x86 */
 int rt_xl_describe(uintptr_t pc, char *out, size_t n) {
     for (size_t m = 0; m < NMOD; m++) {

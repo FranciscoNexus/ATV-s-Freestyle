@@ -53,6 +53,11 @@ public class MainActivity extends SDLActivity {
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
             int tier = Hardware.tier(this, prefs);
             android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
+            if (Recomp.available(this)) {   /* versão final: código traduzido no aparelho */
+                String xd = Recomp.dir(this).getAbsolutePath();
+                android.system.Os.setenv("ATV_XL_ANALYSIS", xd, true);
+                android.system.Os.setenv("ATV_XL_CACHE", xd, true);
+            }
             android.system.Os.setenv("ATV_GPU_NAME", prefs.getString("gpu", "") + " | RAM " + prefs.getLong("ram_gb", 0) + " GB", true);
         } catch (Throwable e) { }
         super.onCreate(savedInstanceState);

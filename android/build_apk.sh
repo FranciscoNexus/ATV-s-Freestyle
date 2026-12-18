@@ -11,7 +11,10 @@ W=$(mktemp -d)
 mkdir -p "$W/res" "$W/classes" "$W/dex" "$W/apk/lib/arm64-v8a"
 for d in "$HERE"/icon/mipmap-* "$HERE"/apk/res/*; do cp -r "$d" "$W/res/"; done
 "$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"
-"$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay
+# XL_AN=<pasta com *_an.txt>: versão final (tradutor no aparelho); a análise vai em assets/xl
+ASSETS=""
+if [ -n "${XL_AN:-}" ]; then mkdir -p "$W/assets/xl"; cp "$XL_AN"/*_an.txt "$W/assets/xl/"; ASSETS="-A $W/assets"; fi
+"$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay $ASSETS
 javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.jar" -cp "$PLAT:$BT/core-lambda-stubs.jar" -d "$W/classes" \
   $(find "$SDL_SRC/android-project/app/src/main/java" -name '*.java') $(find "$HERE/apk/java" -name '*.java') > "$W/javac.log" 2>&1 || { cat "$W/javac.log"; echo "javac falhou"; exit 1; }
 "$BT/d8" --release --min-api 29 --lib "$PLAT" --classpath "$BT/core-lambda-stubs.jar" --output "$W/dex" $(find "$W/classes" -name '*.class')

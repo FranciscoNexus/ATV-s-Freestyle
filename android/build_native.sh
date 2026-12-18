@@ -18,15 +18,27 @@ OBJ=$OUT/obj; mkdir -p "$OBJ"
 SDLINC="-I$SDL_BUILD/include -I$SDL_BUILD/include-config-release -I$SDL_SRC/include -I$(dirname "$SDL_SRC")/sdlinc"
 mkdir -p "$(dirname "$SDL_SRC")/sdlinc"; ln -sfn "$SDL_SRC/include" "$(dirname "$SDL_SRC")/sdlinc/SDL2"
 CFLAGS="-std=gnu11 -fPIC -I$HERE/runtime -fno-strict-aliasing -fwrapv -w"
+XLLIB=""
+if [ -n "${XL:-}" ]; then
+  # XL=1: versão final. Nada do jogo dentro: o exe e as DLLs são traduzidos no
+  # aparelho (recomp/a64). GENROOT é ignorado. CS = Capstone arm64 com -fPIC.
+  CS=${CS:-/tmp/p3/cs-pic/libcapstone.a}; CSINC=${CSINC:-/tmp/p3/cs/include}
+  OBJ=$OUT/obj-xl; mkdir -p "$OBJ"; rm -f "$OBJ"/*.o
+  CFLAGS="$CFLAGS -DATV_XL -DATV_XL_DLLS -I$CSINC"
+  for f in xl xl_link xl_scan xl_pe xl_build helpers x87_helpers misc_helpers; do $CC $CFLAGS -O2 -c "$HERE/recomp/a64/$f.c" -o "$OBJ/xl-$f.o" & done
+  wait
+  XLLIB=$CS
+else
 # código gerado: em paralelo
 ls "$GENROOT"/gen*/part_*.c "$GENROOT"/gen*/table.c | while read -r f; do
   d=$(basename "$(dirname "$f")"); echo "$f $OBJ/$d-$(basename "${f%.c}").o"
 done > "$OBJ/list.txt"
 xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" || '"$CC $CFLAGS"' -O2 -c "$0" -o "$1"' < "$OBJ/list.txt"
-for f in rt diag imports input_null hlsl_mini overrides gfxpatch; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
+fi
+for f in rt diag imports input_null hlsl_mini overrides gfxpatch xlrt; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm.o"
 $CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
   -c "$HERE/runtime/d3d9_dxvk.cpp" -o "$OBJ/rt-d3d9_dxvk.o"
-$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections
+$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections
 echo "ok: $OUT/libmain.so"

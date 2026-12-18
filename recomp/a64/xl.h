@@ -70,3 +70,4 @@ int xl_is_ovr(uint32_t a);
 /* base 0 = endereço preferido do PE */
 int xl_make_cache(const char *exe, uint32_t base, const char *an, const char *out, void (*progress)(int, int), XlOut *res);
 int xl_pe_load_at(const char *path, uint32_t base, XlImage *im, uint8_t **alloc);
+int xl_cache_ok(const char *path, uint32_t id);

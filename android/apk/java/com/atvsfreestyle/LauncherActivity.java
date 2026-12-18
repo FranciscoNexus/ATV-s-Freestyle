@@ -111,6 +111,8 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (!gameOk) { show(ST_GAME); return; }
+        /* versão final: falta traduzir (app novo, atualizado ou jogo trocado) */
+        if (Recomp.available(this) && !Recomp.ready(this, prefs, dir)) { show(ST_PREP); return; }
         startGame();
     }
 
@@ -216,9 +218,15 @@ public class LauncherActivity extends Activity {
         "Este app não traz nenhum arquivo do jogo: ele usa a sua cópia, e o código roda nativo no processador ARM64.",
     };
     private void prepare() {
+        final boolean xl = Recomp.available(this);
         text("Preparando o jogo", 20, Color.WHITE, true);
-        ProgressBar pb = new ProgressBar(this);
-        box.addView(pb);
+        final ProgressBar pb = xl ? new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal) : new ProgressBar(this);
+        if (xl) {
+            pb.setMax(1000);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (320 * dp), LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            box.addView(pb, lp);
+        } else box.addView(pb);
         TextView tip = text(TIPS[0], 16, Color.rgb(230, 230, 180), false);
         TextView status = text("Conferindo os arquivos…", 13, Color.rgb(150, 150, 160), false);
         Handler h = new Handler(Looper.getMainLooper());
@@ -230,9 +238,11 @@ public class LauncherActivity extends Activity {
         h.postDelayed(rot, 4500);
         new Thread(() -> {
             long t0 = System.currentTimeMillis();
-            String msg = checkGame();
+            String m0 = checkGame();
+            if (m0 == null && xl) m0 = translate(h, pb, status);
+            final String msg = m0;
             /* tempo mínimo para dar para ler as dicas na primeira abertura */
-            long left = 9000 - (System.currentTimeMillis() - t0);
+            long left = (prefs.getBoolean(KEY_SETUP, false) ? 0 : 9000) - (System.currentTimeMillis() - t0);
             if (left > 0) try { Thread.sleep(left); } catch (InterruptedException e) { }
             h.post(() -> {
                 if (msg != null) { status.setText(msg); button("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
@@ -241,6 +251,34 @@ public class LauncherActivity extends Activity {
                 startGame();
             });
         }).start();
+    }
+    /* versão final: traduz o jogo para ARM64 (só na primeira vez ou depois de
+       atualizar o app / trocar o jogo); o progresso vem da libmain */
+    private String translate(Handler h, ProgressBar pb, TextView status) {
+        String dir = prefs.getString(KEY_DIR, null);
+        File exe = Recomp.find(new File(dir), "Pure.exe");
+        h.post(() -> status.setText("Conferindo o Pure.exe…"));
+        String sha = Recomp.sha256(exe);
+        final boolean known = sha.equals(Recomp.KNOWN_SHA);
+        try { Recomp.copyAssets(this); Recomp.load(); }
+        catch (Throwable e) { return "Não consegui iniciar o tradutor: " + e.getMessage(); }
+        final boolean[] done = { false };
+        Runnable poll = new Runnable() { public void run() {
+            if (done[0]) return;
+            int p = Recomp.nativeProgress();
+            pb.setProgress(p);
+            status.setText("Traduzindo o jogo para o processador do celular: " + p / 10 + "%" +
+                           (known ? "" : "\nAviso: este Pure.exe é diferente da versão testada; pode não funcionar."));
+            h.postDelayed(this, 250);
+        }};
+        h.post(poll);
+        String d = Recomp.dir(this).getAbsolutePath();
+        int r = Recomp.nativePrepare(dir, d, d);
+        done[0] = true;
+        if (r != 0) return Recomp.error(r);
+        prefs.edit().putString("xl_stamp", Recomp.stamp(this, dir)).putString("xl_sha", sha).apply();
+        h.post(() -> { pb.setProgress(1000); status.setText("Pronto."); });
+        return null;
     }
     private String checkGame() {
         String dir = prefs.getString(KEY_DIR, null);
