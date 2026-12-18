@@ -5,7 +5,7 @@ set -euo pipefail
 NATIVE=$1; OUTAPK=$2; KS=$3
 BT=${BT:-/tmp/android/android-14}; PLAT=${PLAT:-/tmp/android/android-34-ext12/android.jar}
 SDL_SRC=${SDL_SRC:-/tmp/android/SDL2}; SDL_BUILD=${SDL_BUILD:-/tmp/android/sdl-build}
-DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk-build}
+DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk262-build}
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 mkdir -p "$W/res" "$W/classes" "$W/dex" "$W/apk/lib/arm64-v8a"

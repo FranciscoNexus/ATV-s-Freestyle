@@ -10,7 +10,7 @@ set -euo pipefail
 GENROOT=$1; OUT=$2
 NDK=${NDK:-/tmp/android/android-ndk-r27c}
 SDL_SRC=${SDL_SRC:-/tmp/android/SDL2}; SDL_BUILD=${SDL_BUILD:-/tmp/android/sdl-build}
-DXVK_SRC=${DXVK_SRC:-/tmp/dxvk}; DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk-build}
+DXVK_SRC=${DXVK_SRC:-/tmp/dxvk262}; DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk262-build}
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 CC="$TC/aarch64-linux-android29-clang"; CXX="$TC/aarch64-linux-android29-clang++"
 HERE=$(cd "$(dirname "$0")/.." && pwd)

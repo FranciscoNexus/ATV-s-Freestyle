@@ -217,6 +217,7 @@ public class LauncherActivity extends Activity {
         "Para voltar a um save antigo: renomeie a pasta Save atual para outro nome e tire o \"_Old...\" da pasta que você quer, deixando só \"Save\". O jogo sempre lê a pasta chamada Save.",
         "Este app não traz nenhum arquivo do jogo: ele usa a sua cópia, e o código roda nativo no processador ARM64.",
     };
+    private int prepGen;
     private void prepare() {
         final boolean xl = Recomp.available(this);
         text("Preparando o jogo", 20, Color.WHITE, true);
@@ -236,6 +237,7 @@ public class LauncherActivity extends Activity {
             i[0] = (i[0] + 1) % TIPS.length; tip.setText(TIPS[i[0]]); h.postDelayed(this, 4500);
         }};
         h.postDelayed(rot, 4500);
+        final int gen = ++prepGen;
         new Thread(() -> {
             long t0 = System.currentTimeMillis();
             String m0 = checkGame();
@@ -245,6 +247,8 @@ public class LauncherActivity extends Activity {
             long left = (prefs.getBoolean(KEY_SETUP, false) ? 0 : 9000) - (System.currentTimeMillis() - t0);
             if (left > 0) try { Thread.sleep(left); } catch (InterruptedException e) { }
             h.post(() -> {
+                /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */
+                if (gen != prepGen || step != ST_PREP) return;
                 if (msg != null) { status.setText(msg); button("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
                 prefs.edit().putBoolean(KEY_SETUP, true).apply();
                 step = -1;
