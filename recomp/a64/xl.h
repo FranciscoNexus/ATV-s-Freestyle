@@ -25,6 +25,8 @@ struct Xl {
     void *user;
     struct { uint32_t addr, off; } *funcs; int nfuncs, capfuncs;
     struct { uint32_t at, kind; } *gfix; int ngfix, capgfix;
+    struct { uint32_t at, target; } *cfix; int ncfix, capcfix;       /* chamadas diretas (bl) */
+    int (*is_override)(Xl *, uint32_t);                               /* funções trocadas pelo runtime: sempre via rt_call */
     const char *err; uint32_t err_addr;
     int no_flagopt;                               /* 1 = sempre calcula os flags */
     unsigned n_unimpl; const char *last_unimpl;   /* instruções que viraram aviso (como no gen.py) */
@@ -37,5 +39,7 @@ void xl_add_got_fix(Xl *x, uint32_t at, uint32_t kind);
 /* monta o bloco final: [GOT][código]; devolve o tamanho; got preenchida com ptrs */
 size_t xl_link(Xl *x, uint8_t *out, size_t cap, const uint64_t *got);
 size_t xl_size(const Xl *x);
+size_t xl_code_offset(void);           /* onde começa o código dentro do bloco */
+void xl_add_call_fix(Xl *x, uint32_t at, uint32_t target);
 /* nomes dos helpers na ordem dos slots (para o runtime preencher a GOT) */
 extern const char *const XL_HELPER_NAMES[16];

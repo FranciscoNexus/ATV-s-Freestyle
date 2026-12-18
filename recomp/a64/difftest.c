@@ -53,7 +53,7 @@ static Xl X;
 static GuestFn a64_fn(uint32_t t) {
     int lo = 0, hi = X.nfuncs;
     while (lo < hi) { int m = (lo + hi) / 2; if (X.funcs[m].addr < t) lo = m + 1; else hi = m; }
-    if (lo < X.nfuncs && X.funcs[lo].addr == t) return (GuestFn)(blob + xl_size(&X) - X.code.n * 4 + X.funcs[lo].off * 4);
+    if (lo < X.nfuncs && X.funcs[lo].addr == t) return (GuestFn)(blob + xl_code_offset() + X.funcs[lo].off * 4);
     return NULL;
 }
 void rt_call(CPU *c, uint32_t t) {

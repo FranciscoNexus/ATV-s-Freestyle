@@ -221,7 +221,7 @@ static int table(Xl *x, cs_insn *in, const uint32_t **tb) {
 static void jump_to(F *f, uint32_t t) {
     if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(f->c, enc_b(0)); return; }
     /* fora da função: chamada de cauda */
-    mov_x0(f); a_movw(f->c, 1, t); call_slot(f, XL_GOT_CALL);
+    mov_x0(f); a_movw(f->c, 1, t); xl_add_call_fix(f->x, (uint32_t)f->c->n, t); a64(f->c, enc_bl(0));
     a64(f->c, enc_b(0)); fix(f, FX_BLOCK, 0xFFFFFFFFu); f->fx[f->nfx - 1].at = (uint32_t)f->c->n - 1;
 }
 static void epilogue(F *f) {
@@ -606,7 +606,9 @@ static int insn(F *f, cs_insn *in) {
         if (o[0].type == X86_OP_IMM) a_movw(c, 3, (uint32_t)o[0].imm); else rd(f, &o[0], 4, 3, 9);
         a_movw(c, 1, nxt); ldreg(f, 2, 4); a_subwi(c, 2, 2, 4); streg(f, 2, 4); a_str_g(c, 4, 1, RM, 2);
         a_movrw(c, 1, 3);
-        mov_x0(f); call_slot(f, XL_GOT_CALL);
+        mov_x0(f);
+        if (o[0].type == X86_OP_IMM) { xl_add_call_fix(f->x, (uint32_t)c->n, (uint32_t)o[0].imm); a64(c, enc_bl(0)); }
+        else call_slot(f, XL_GOT_CALL);
         return 0;
     }
     if (!strcmp(m, "jmp")) {
