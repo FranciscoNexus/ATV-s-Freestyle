@@ -249,7 +249,11 @@ static void loading_throttle(void) {
     if (loading && last_us) {
         Uint64 want = 1000000ull / (Uint64)g_loading_cap;
         if (now_us - last_us < want) SDL_Delay((Uint32)((want - (now_us - last_us)) / 1000));
-        static bool said; if (!said) { said = true; diag("d3d", "carregamento detectado: animação limitada a %d qps", g_loading_cap); }
+    }
+    static bool was;
+    if (loading != was) {
+        was = loading;
+        static int nlog; if (nlog++ < 40) diag("d3d", loading ? "carregamento: animação limitada a %d qps" : "fim do carregamento (limite de %d qps desligado)", g_loading_cap);
     }
     last_us = SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
 }
