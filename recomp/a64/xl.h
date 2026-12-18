@@ -43,3 +43,12 @@ size_t xl_code_offset(void);           /* onde começa o código dentro do bloco
 void xl_add_call_fix(Xl *x, uint32_t at, uint32_t target);
 /* nomes dos helpers na ordem dos slots (para o runtime preencher a GOT) */
 extern const char *const XL_HELPER_NAMES[16];
+
+/* imagem carregada (seções nos endereços virtuais) */
+typedef struct { char name[9]; uint32_t va, vsize, rawsize, flags; } XlSec;
+typedef struct { const uint8_t *mem; uint32_t base, size, entry; XlSec sec[16]; int nsec; uint32_t *exp; int nexp; } XlImage;
+typedef struct { uint32_t *v; int n, cap; } XlSet;
+void xl_scan(const XlImage *im, const XlSet *angr, XlSet *fset, XlSet *roots);
+void xl_set_sort(XlSet *s);
+int xl_set_has(const XlSet *s, uint32_t v);
+int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
