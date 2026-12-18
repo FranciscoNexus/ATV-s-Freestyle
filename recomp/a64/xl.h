@@ -29,6 +29,7 @@ struct Xl {
     int (*is_override)(Xl *, uint32_t);                               /* funções trocadas pelo runtime: sempre via rt_call */
     const char *err; uint32_t err_addr;
     int no_flagopt;                               /* 1 = sempre calcula os flags */
+    int no_regcache;                              /* 1 = registradores x86 sempre no struct */
     unsigned n_unimpl; const char *last_unimpl;   /* instruções que viraram aviso (como no gen.py) */
 };
 
@@ -55,7 +56,7 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
 
 /* módulo inteiro (xl_build.c) */
 #define XL_CACHE_VER 1
-#define XL_REV "xl-4"   /* mude quando o tradutor mudar: invalida os caches */
+#define XL_REV "xl-6"   /* mude quando o tradutor mudar: invalida os caches */
 typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
 typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
 int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,

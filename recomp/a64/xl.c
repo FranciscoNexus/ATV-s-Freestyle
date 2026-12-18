@@ -30,7 +30,8 @@ typedef struct {
     Fix *fx; int nfx, capfx;
     const char *err;
     uint32_t got_adrp;
-    uint32_t fuse_at; int fuse_kind;   /* flags só nos NZCV do A64, para o jcc em fuse_at (1 = sub, 2 = and) */
+    uint32_t fuse_at; int fuse_kind;
+    int8_t hr[8];                      /* registrador do host que guarda cada registrador x86 (-1 = no struct) */   /* flags só nos NZCV do A64, para o jcc em fuse_at (1 = sub, 2 = and) */
 } F;
 
 static Ent *ent(F *f, uint32_t a, int make) {
@@ -68,10 +69,18 @@ static int reg32(x86_reg r, int *part) {
 /* ---------- tabela de ponteiros (GOT) ---------- */
 static void got_load(F *f, int rd, int slot) { a_ldrx_i(f->c, rd, RG, (uint32_t)slot * 8); }
 static void call_slot(F *f, int slot) { got_load(f, 16, slot); a_blr(f->c, 16); }
+static void sync_out(F *f);
+static void sync_in(F *f);
+/* chamada que pode ler/escrever os registradores x86 no struct */
+static void call_sync(F *f, int slot) { sync_out(f); call_slot(f, slot); sync_in(f); }
 
 /* ---------- operandos ---------- */
-static void ldreg(F *f, int w, int r) { a_ldrw_i(f->c, w, RC, REGOFF[r]); }
-static void streg(F *f, int w, int r) { a_strw_i(f->c, w, RC, REGOFF[r]); }
+static void ldreg(F *f, int w, int r) { if (f->hr[r] >= 0) a_movrw(f->c, w, f->hr[r]); else a_ldrw_i(f->c, w, RC, REGOFF[r]); }
+static void streg(F *f, int w, int r) { if (f->hr[r] >= 0) a_movrw(f->c, f->hr[r], w); else a_strw_i(f->c, w, RC, REGOFF[r]); }
+/* registradores x86 guardados em x23..x28 dentro da função: o struct CPU só
+   vale nas bordas (chamadas, retorno, helpers que leem os registradores) */
+static void sync_out(F *f) { for (int r = 0; r < 8; r++) if (f->hr[r] >= 0) a_strw_i(f->c, f->hr[r], RC, REGOFF[r]); }
+static void sync_in(F *f) { for (int r = 0; r < 8; r++) if (f->hr[r] >= 0) a_ldrw_i(f->c, f->hr[r], RC, REGOFF[r]); }
 
 /* endereço efetivo em w(dst) */
 static int ea(F *f, const cs_x86_op *op, int dst) {
@@ -223,29 +232,39 @@ static int table(Xl *x, cs_insn *in, const uint32_t **tb) {
 static void jump_to(F *f, uint32_t t) {
     if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(f->c, enc_b(0)); return; }
     /* fora da função: chamada de cauda */
-    mov_x0(f); a_movw(f->c, 1, t); xl_add_call_fix(f->x, (uint32_t)f->c->n, t); a64(f->c, enc_bl(0));
+    sync_out(f); mov_x0(f); a_movw(f->c, 1, t); xl_add_call_fix(f->x, (uint32_t)f->c->n, t); a64(f->c, enc_bl(0));
     a64(f->c, enc_b(0)); fix(f, FX_BLOCK, 0xFFFFFFFFu); f->fx[f->nfx - 1].at = (uint32_t)f->c->n - 1;
 }
+/* sai da função; quem chama já gravou os registradores no struct (sync_out) */
 static void epilogue(F *f) {
     Code *c = f->c;
+    int use[3] = { 0, 0, 0 };
+    for (int r = 0; r < 8; r++) if (f->hr[r] >= 0) use[(f->hr[r] - 23) / 2] = 1;
+    for (int p = 2; p >= 0; p--) if (use[p]) a_ldp(c, 23 + 2 * p, 24 + 2 * p, SP, 48 + 16 * p);
     a_ldp(c, 21, 22, SP, 32);
     a_ldp(c, 19, 20, SP, 16);
-    a_ldp_post(c, 29, 30, SP, 48);
+    a_ldp_post(c, 29, 30, SP, 96);
     a_ret(c);
 }
 static void prologue(F *f) {
     Code *c = f->c;
-    a_stp_pre(c, 29, 30, SP, -48);
+    a_stp_pre(c, 29, 30, SP, -96);
     a_stp(c, 19, 20, SP, 16);
     a_stp(c, 21, 22, SP, 32);
+    {
+        int use[3] = { 0, 0, 0 };
+        for (int r = 0; r < 8; r++) if (f->hr[r] >= 0) use[(f->hr[r] - 23) / 2] = 1;
+        for (int p = 0; p < 3; p++) if (use[p]) a_stp(c, 23 + 2 * p, 24 + 2 * p, SP, 48 + 16 * p);
+    }
     a_movrx(c, RC, 0);
     f->got_adrp = (uint32_t)c->n;
     fix(f, FX_GOT, 0); a64(c, enc_adrp(RG, 0));
     fix(f, FX_GOT, 1); a_addxi(c, RG, RG, 0);
     got_load(f, RM, XL_GOT_M);
+    sync_in(f);
 }
 
-static void misc(F *f, int idx) { mov_x0(f); call_slot(f, XL_GOT_MISC + idx); }
+static void misc(F *f, int idx) { mov_x0(f); call_sync(f, XL_GOT_MISC + idx); }
 /* chama helper h(c, w1, w2) -> w0 */
 static void helper(F *f, int slot) { mov_x0(f); call_slot(f, slot); }
 
@@ -410,7 +429,9 @@ static int insn(F *f, cs_insn *in) {
         } else slot = 8 + (modrm & 63);
         int g = (op0 - 0xD8) * 72 + slot;
         if (!XL_X87[g]) { f->err = "x87"; return 1; }
-        mov_x0(f); call_slot(f, XL_GOT_X87 + g);
+        mov_x0(f);
+        if (op0 == 0xDF && modrm == 0xE0) call_sync(f, XL_GOT_X87 + g);   /* fnstsw ax escreve eax */
+        else call_slot(f, XL_GOT_X87 + g);
         return 0;
     }
     if (!strcmp(m, "nop") || !strcmp(m, "pause") || !strcmp(m, "wait") || !strcmp(m, "fwait")) return 0;
@@ -419,7 +440,7 @@ static int insn(F *f, cs_insn *in) {
             "iretd", "ljmp", "int1", "les", "insb", "insd", "outsb", "outsd", "salc", "into", "bound", "retf",
             "xlatb", "arpl", "verw", "sldt", "lcall", "int", "lds", "enter", NULL };
         for (int i = 0; J[i]; i++) if (!strcmp(m, J[i])) {
-            mov_x0(f); a_movw(c, 1, (uint32_t)in->address); call_slot(f, XL_GOT_UNIMPL); return 1;
+            sync_out(f); mov_x0(f); a_movw(c, 1, (uint32_t)in->address); call_slot(f, XL_GOT_UNIMPL); return 1;
         }
     }
     if (!strcmp(m, "mov") || !strcmp(m, "movzx")) {
@@ -630,6 +651,7 @@ static int insn(F *f, cs_insn *in) {
             a_movw(c, 2, 1);
             if (m[0] == 'i') a_addsw(c, 0, 1, 2); else a_subsw(c, 0, 1, 2);
         }
+        else if (!strcmp(m, "neg")) { a_movrw(c, 2, 1); a_movw(c, 1, 0); inline_flags(f, "sub", s); }
         else helper(f, helper_slot(m, s));
         wr(f, &o[0], s, 0, RA, 1);
         return 0;
@@ -644,9 +666,32 @@ static int insn(F *f, cs_insn *in) {
             wr(f, &o[0], 4, 0, RA, 1);
             return 0;
         }
+        if (s == 4 && fn[0] == 's' && (x->op_count == 1 || (o[1].type == X86_OP_IMM && (o[1].imm & 0x1F)))) {
+            /* contagem fixa, flags vivos: cf/of/zf/sf/pfres inline, como no x86ops.h */
+            int k = x->op_count == 1 ? 1 : (int)(o[1].imm & 0x1F);
+            if (o[0].type == X86_OP_MEM) a_ldr_g(c, 4, 1, RM, RA); else rd(f, &o[0], 4, 1, 9);
+            if (fn[1] == 'h' && fn[2] == 'l') {
+                a_lslwi(c, 0, 1, k); a_ubfmw(c, 3, 1, 32 - k, 32 - k);
+                a_lsrwi(c, 4, 0, 31); a_eorw(c, 4, 4, 3);
+            } else {
+                if (fn[1] == 'h') { a_lsrwi(c, 0, 1, k); a_lsrwi(c, 4, 1, 31); }
+                else { a_asrwi(c, 0, 1, k); a_movw(c, 4, 0); }
+                a_ubfmw(c, 3, 1, k - 1, k - 1);
+            }
+            a_strw_i(c, 3, RC, OFF(cf)); a_strw_i(c, 4, RC, OFF(of));
+            a_andsw(c, XZR, 0, 0);
+            a_csetw(c, 3, CC_EQ); a_strw_i(c, 3, RC, OFF(zf));
+            a_csetw(c, 3, CC_MI); a_strw_i(c, 3, RC, OFF(sf));
+            a_uxtb(c, 3, 0); a_strw_i(c, 3, RC, OFF(pfres));
+            wr(f, &o[0], 4, 0, RA, 1);
+            return 0;
+        }
         if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
         if (x->op_count > 1) rd(f, &o[1], 1, 2, 9); else a_movw(c, 2, 1);
-        helper(f, helper_slot(fn, s));
+        if (s == 4 && fn[0] == 's' && x->op_count > 1 && o[1].type == X86_OP_REG && flags_dead(f, in, 3)) {
+            /* contagem em cl: o A64 também usa a contagem módulo 32 */
+            if (fn[1] == 'h' && fn[2] == 'l') a_lslvw(c, 0, 1, 2); else if (fn[1] == 'h') a_lsrvw(c, 0, 1, 2); else a_asrvw(c, 0, 1, 2);
+        } else helper(f, helper_slot(fn, s));
         wr(f, &o[0], s, 0, RA, 1);
         return 0;
     }
@@ -674,15 +719,17 @@ static int insn(F *f, cs_insn *in) {
         ldreg(f, 1, 4);
         if (4 + n < 4096) a_addwi(c, 1, 1, 4 + n); else { a_movw(c, 2, 4 + n); a_addw(c, 1, 1, 2); }
         streg(f, 1, 4);
-        epilogue(f); return 1;
+        sync_out(f); epilogue(f); return 1;
     }
     if (!strcmp(m, "call")) {
         if (o[0].type == X86_OP_IMM) a_movw(c, 3, (uint32_t)o[0].imm); else rd(f, &o[0], 4, 3, 9);
         a_movw(c, 1, nxt); ldreg(f, 2, 4); a_subwi(c, 2, 2, 4); streg(f, 2, 4); a_str_g(c, 4, 1, RM, 2);
         a_movrw(c, 1, 3);
         mov_x0(f);
+        sync_out(f);
         if (o[0].type == X86_OP_IMM) { xl_add_call_fix(f->x, (uint32_t)c->n, (uint32_t)o[0].imm); a64(c, enc_bl(0)); }
         else call_slot(f, XL_GOT_CALL);
+        sync_in(f);
         return 0;
     }
     if (!strcmp(m, "jmp")) {
@@ -695,7 +742,7 @@ static int insn(F *f, cs_insn *in) {
             if (dup || !is_start(f, t)) continue;
             a_movw(c, 2, tb[i]); a_cmpw(c, 1, 2); fix(f, FX_BLOCK, t); a64(c, enc_bcond(0, CC_EQ));
         }
-        mov_x0(f); call_slot(f, XL_GOT_CALL); epilogue(f); return 1;
+        sync_out(f); mov_x0(f); call_slot(f, XL_GOT_CALL); epilogue(f); return 1;
     }
     if (m[0] == 'j') {
         int cc = cc_of(m, "j");
@@ -731,6 +778,34 @@ static cs_insn *decode_at(F *f, uint32_t a) {
 }
 static int is_jcc(const char *m) { return (m[0] == 'j' && strcmp(m, "jmp")) || !strcmp(m, "loop") || !strcmp(m, "loope") || !strcmp(m, "loopne"); }
 static int cmp_u32(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+
+/* escolhe até 6 registradores x86 mais usados na função para x23..x28 */
+static void choose_regs(F *f) {
+    int cnt[8] = { 0 }, p;
+    memset(f->hr, -1, sizeof f->hr);
+    if (f->x->no_regcache) return;
+    for (uint32_t h = 0; h <= f->mask; h++) {
+        cs_insn *in = f->map[h].used ? f->map[h].in : NULL;
+        if (!in) continue;
+        cs_x86 *d = &in->detail->x86;
+        for (int k = 0; k < d->op_count; k++) {
+            const cs_x86_op *o = &d->operands[k]; int r;
+            if (o->type == X86_OP_REG && (r = reg32(o->reg, &p)) >= 0) cnt[r]++;
+            if (o->type == X86_OP_MEM) {
+                if (o->mem.base != X86_REG_INVALID && (r = reg32(o->mem.base, &p)) >= 0) cnt[r]++;
+                if (o->mem.index != X86_REG_INVALID && (r = reg32(o->mem.index, &p)) >= 0) cnt[r]++;
+            }
+        }
+        const char *m = in->mnemonic;
+        if (!strcmp(m, "push") || !strcmp(m, "pop") || !strcmp(m, "call") || !strncmp(m, "ret", 3) || !strcmp(m, "leave")) cnt[4] += 2;
+    }
+    for (int k = 0; k < 6; k++) {
+        int best = -1;
+        for (int r = 0; r < 8; r++) if (f->hr[r] < 0 && cnt[r] >= 3 && (best < 0 || cnt[r] > cnt[best])) best = r;
+        if (best < 0) break;
+        f->hr[best] = (int8_t)(23 + k);
+    }
+}
 
 /* mesma descoberta do gen.py (FuncGen.discover) */
 int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
@@ -779,6 +854,7 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
     for (uint32_t h = 0; h <= f.mask; h++) if (f.map[h].used && f.map[h].start) order[norder++] = f.map[h].addr;
     qsort(order, norder, sizeof(uint32_t), cmp_u32);
     if (!norder) { f.err = "vazia"; goto out; }
+    choose_regs(&f);
     prologue(&f);
     if (order[0] != fa) jump_to(&f, fa);
     for (int i = 0; i < norder && !f.err; i++) {
@@ -788,7 +864,7 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
         int ended = 0;
         for (;;) {
             Ent *ie = ent(&f, a, 0);
-            if (!ie || !ie->in) { mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL); ended = 1; break; }
+            if (!ie || !ie->in) { sync_out(&f); mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL); ended = 1; break; }
             cs_insn *in = ie->in;
             size_t c0 = x->code.n; int fx0 = f.nfx;
             int end = insn(&f, in);
@@ -797,7 +873,7 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
                 x->code.n = c0; f.nfx = fx0; x->n_unimpl++; x->last_unimpl = f.err; x->err_addr = a;
                 if (getenv("XL_LIST_UNIMPL")) fprintf(stderr, "[xl] aviso %08x %s %s: %s\n", a, in->mnemonic, in->op_str, f.err);
                 f.err = NULL; f.fuse_at = 0; f.fuse_kind = 0;
-                mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL);
+                sync_out(&f); mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL);
                 ended = 1; break;
             }
             a += in->size;

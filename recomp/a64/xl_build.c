@@ -33,6 +33,8 @@ int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt,
     }
     Xl *x = calloc(1, sizeof *x);
     if (xl_init(x, im->mem)) { free(c.isf); free(x); return -1; }
+    x->no_regcache = getenv("XL_NO_REGCACHE") != NULL;   /* diagnóstico */
+    x->no_flagopt = getenv("XL_NO_FLAGOPT") != NULL;
     x->user = &c; x->is_func = b_is_func; x->jt = b_jt; x->is_override = b_ovr;
     for (int i = 0; i < im->nsec && x->ncode < 16; i++)
         if (im->sec[i].flags & 0x20000000u) { x->code_lo[x->ncode] = im->sec[i].va; x->code_hi[x->ncode] = im->sec[i].va + im->sec[i].vsize; x->ncode++; }

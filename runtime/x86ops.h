@@ -209,9 +209,14 @@ static inline uint32_t SUBn(CPU *c, uint32_t a, uint32_t b, int sz) {
 static inline uint32_t ACCn(CPU *c, int sz) { return sz == 1 ? (c->eax & 0xFFu) : sz == 2 ? (c->eax & 0xFFFFu) : c->eax; }
 #define STEP(c, sz) ((c)->df ? (uint32_t)-(sz) : (uint32_t)(sz))
 static inline void STR_MOVS(CPU *c, int sz, int rep) {
-    if (rep && !c->df && sz == 4 && c->ecx) {
-        memmove(M + c->edi, M + c->esi, (size_t)c->ecx * 4);
-        c->esi += c->ecx * 4; c->edi += c->ecx * 4; c->ecx = 0; return;
+    if (rep && !c->df && c->ecx) {
+        /* cópia em bloco; com sobreposição para a frente (destino logo depois da
+           origem) o x86 replica o padrão: aí segue elemento a elemento */
+        uint32_t n = c->ecx * (uint32_t)sz;
+        if (sz == 4 || c->edi - c->esi >= n) {
+            memmove(M + c->edi, M + c->esi, n);
+            c->esi += n; c->edi += n; c->ecx = 0; return;
+        }
     }
     do {
         if (rep && !c->ecx) break;
@@ -222,6 +227,12 @@ static inline void STR_MOVS(CPU *c, int sz, int rep) {
 static inline void STR_STOS(CPU *c, int sz, int rep) {
     if (rep && !c->df && sz == 1 && c->ecx) {
         memset(M + c->edi, (int)(c->eax & 0xFF), c->ecx); c->edi += c->ecx; c->ecx = 0; return;
+    }
+    if (rep && !c->df && sz == 4 && c->ecx) {
+        uint32_t v = c->eax, d = c->edi, n = c->ecx;
+        if (v == 0) memset(M + d, 0, (size_t)n * 4);
+        else for (uint32_t i = 0; i < n; i++) WR32(d + 4 * i, v);
+        c->edi = d + 4 * n; c->ecx = 0; return;
     }
     do {
         if (rep && !c->ecx) break;
