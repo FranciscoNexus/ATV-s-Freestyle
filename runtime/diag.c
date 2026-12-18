@@ -155,10 +155,24 @@ static _Unwind_Reason_Code bt_cb(struct _Unwind_Context *ctx, void *arg) {
     if (pc && b->n < b->max) b->v[b->n++] = (void *)pc;
     return b->n < b->max ? _URC_NO_REASON : _URC_END_OF_STACK;
 }
+int rt_xl_describe(uintptr_t pc, char *out, size_t n) __attribute__((weak));
 static void on_fatal(int sig, siginfo_t *si, void *uc) {
     (void)uc;
     if (df) {
         fprintf(df, "%8.2f q%-6u [falha] sinal %d em %p\n", now_s(), &g_frame ? g_frame : 0, sig, si ? si->si_addr : 0);
+#if defined(__aarch64__)
+        if (uc) {
+            uintptr_t pc = ((ucontext_t *)uc)->uc_mcontext.pc;
+            char w[160] = "";
+            if (rt_xl_describe) rt_xl_describe(pc, w, sizeof w);
+            fprintf(df, "    pc %p %s\n", (void *)pc, w);
+            if (w[0] && getenv("ATV_XL_REGS")) {
+                const unsigned long long *r = ((ucontext_t *)uc)->uc_mcontext.regs;
+                for (int i = 0; i < 31; i++) fprintf(df, "    x%d=%llx%s", i, r[i], i % 4 == 3 ? "\n" : "");
+                fprintf(df, "\n");
+            }
+        }
+#endif
         void *v[48]; struct bt b = { v, 0, 48 };
         _Unwind_Backtrace(bt_cb, &b);
         for (int i = 0; i < b.n; i++) {

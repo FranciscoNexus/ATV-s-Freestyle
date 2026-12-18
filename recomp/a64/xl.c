@@ -595,7 +595,7 @@ static int insn(F *f, cs_insn *in) {
         a_cmpwi(c, 0, 0); a_cselw(c, 1, 1, 2, CC_NE);
         wr(f, &o[0], s, 1, 9, 0); return 0;
     }
-    if (!strcmp(m, "ret")) {
+    if (!strcmp(m, "ret") || !strcmp(m, "repz ret") || !strcmp(m, "rep ret") || !strcmp(m, "bnd ret")) {
         uint32_t n = x->op_count ? (uint32_t)o[0].imm : 0;
         ldreg(f, 1, 4);
         if (4 + n < 4096) a_addwi(c, 1, 1, 4 + n); else { a_movw(c, 2, 4 + n); a_addw(c, 1, 1, 2); }
@@ -714,7 +714,9 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
             int end = insn(&f, in);
             if (f.err) {
                 /* como o gen.py: instrução sem tradução vira aviso de não implementado */
-                x->code.n = c0; f.nfx = fx0; x->n_unimpl++; x->last_unimpl = f.err; x->err_addr = a; f.err = NULL;
+                x->code.n = c0; f.nfx = fx0; x->n_unimpl++; x->last_unimpl = f.err; x->err_addr = a;
+                if (getenv("XL_LIST_UNIMPL")) fprintf(stderr, "[xl] aviso %08x %s %s: %s\n", a, in->mnemonic, in->op_str, f.err);
+                f.err = NULL;
                 mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL);
                 ended = 1; break;
             }

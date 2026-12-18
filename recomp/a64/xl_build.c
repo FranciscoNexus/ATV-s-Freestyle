@@ -120,3 +120,34 @@ int xl_read_analysis(const char *path, XlSet *angr, XlJt **jt, int *njt) {
     xl_set_sort(angr);
     return 0;
 }
+
+/* id do cache: versão do tradutor + exe + análise */
+static uint32_t file_hash(const char *p, uint32_t h) {
+    FILE *f = fopen(p, "rb"); if (!f) return h ^ 0xdead;
+    static uint8_t buf[1 << 16]; size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) h = xl_hash(buf, n, h);
+    fclose(f); return h;
+}
+uint32_t xl_cache_id(const char *exe, const char *an) {
+    return file_hash(an, file_hash(exe, xl_hash((const uint8_t *)XL_REV, strlen(XL_REV), 0)));
+}
+
+/* funções do Pure.exe trocadas pelo runtime (OVERRIDES do gen.py, só as do exe):
+   chamadas para elas sempre passam pelo rt_call */
+const uint32_t XL_PURE_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0 };
+int xl_pure_is_ovr(uint32_t a) { for (int i = 0; XL_PURE_OVR[i]; i++) if (XL_PURE_OVR[i] == a) return 1; return 0; }
+
+/* tudo de uma vez: lê o exe e a análise, descobre, traduz e grava o cache */
+int xl_make_cache(const char *exe, const char *an, const char *out, void (*progress)(int, int), XlOut *res) {
+    XlImage im; uint8_t *al;
+    if (xl_pe_load(exe, &im, &al)) return -1;
+    XlSet angr, fset, roots; XlJt *jt; int njt;
+    if (xl_read_analysis(an, &angr, &jt, &njt)) { free(al); return -2; }
+    xl_scan(&im, &angr, &fset, &roots);
+    int r = xl_build(&im, &roots, &fset, jt, njt, xl_pure_is_ovr, progress, res);
+    if (!r && out && xl_save(out, res, xl_cache_id(exe, an))) r = -3;
+    free(al); free(im.exp); free(angr.v); free(fset.v); free(roots.v);
+    for (int i = 0; i < njt; i++) free(jt[i].t);
+    free(jt);
+    return r;
+}
