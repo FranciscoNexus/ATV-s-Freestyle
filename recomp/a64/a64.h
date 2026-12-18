@@ -106,6 +106,20 @@ static inline void a_strd_i(Code *c, int t, int n, uint32_t off) { a64(c, 0xFD00
 static inline void a_fcvt_ds(Code *c, int d, int n) { a64(c, 0x1E22C000u | n << 5 | d); }
 static inline void a_fcvt_sd(Code *c, int d, int n) { a64(c, 0x1E624000u | n << 5 | d); }
 static inline void a_fop_d(Code *c, uint32_t op, int d, int n, int m) { a64(c, op | m << 16 | n << 5 | d); }
+static inline void a_fneg_d(Code *c, int d, int n) { a64(c, 0x1E614000u | n << 5 | d); }
+static inline void a_fabs_d(Code *c, int d, int n) { a64(c, 0x1E60C000u | n << 5 | d); }
+static inline void a_fsqrt_d(Code *c, int d, int n) { a64(c, 0x1E61C000u | n << 5 | d); }
+static inline void a_fmov_d1(Code *c, int d) { a64(c, 0x1E6E1000u | d); }          /* fmov dd, #1.0 */
+static inline void a_fmov_d0(Code *c, int d) { a64(c, 0x9E6703E0u | d); }          /* fmov dd, xzr */
+static inline void a_fcmp_d(Code *c, int n, int m) { a64(c, 0x1E602000u | m << 16 | n << 5); }
+static inline void a_scvtf_dw(Code *c, int d, int n) { a64(c, 0x1E620000u | n << 5 | d); }
+static inline void a_ldrhw_i(Code *c, int t, int n, uint32_t off) { a64(c, 0x79400000u | (off / 2) << 10 | n << 5 | t); }
+static inline void a_strhw_i(Code *c, int t, int n, uint32_t off) { a64(c, 0x79000000u | (off / 2) << 10 | n << 5 | t); }
+enum { FR_N = 0x1E644000u, FR_P = 0x1E64C000u, FR_M = 0x1E654000u, FR_Z = 0x1E65C000u };
+static inline void a_frint_d(Code *c, uint32_t op, int d, int n) { a64(c, op | n << 5 | d); }
+static inline void a_fcsel_d(Code *c, int d, int n, int m, int cc) { a64(c, 0x1E600C00u | m << 16 | (uint32_t)cc << 12 | n << 5 | d); }
+static inline void a_fcvtzs_xd(Code *c, int d, int n) { a64(c, 0x9E780000u | n << 5 | d); }
+static inline void a_cmp_x_wsxtw(Code *c, int n, int m) { a64(c, 0xEB20C01Fu | m << 16 | n << 5); }  /* cmp xn, wm, sxtw */
 enum { F_ADD = 0x1E602800u, F_SUB = 0x1E603800u, F_MUL = 0x1E600800u, F_DIV = 0x1E601800u };
 static inline void a_add_uxtw3(Code *c, int d, int n, int wm) { a64(c, 0x8B204C00u | wm << 16 | n << 5 | d); } /* add xd, xn, wm, uxtw #3 */
 static inline void a_and7w(Code *c, int d, int n) { a64(c, 0x12000800u | n << 5 | d); }                        /* and wd, wn, #7 */

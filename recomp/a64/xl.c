@@ -31,6 +31,7 @@ typedef struct {
     const char *err;
     uint32_t got_adrp;
     uint32_t fuse_at; int fuse_kind;
+    const char *mn;                    /* instrução atual (estatística XL_STATS) */
     int8_t hr[8];                      /* registrador do host que guarda cada registrador x86 (-1 = no struct) */   /* flags só nos NZCV do A64, para o jcc em fuse_at (1 = sub, 2 = and) */
 } F;
 
@@ -68,7 +69,19 @@ static int reg32(x86_reg r, int *part) {
 
 /* ---------- tabela de ponteiros (GOT) ---------- */
 static void got_load(F *f, int rd, int slot) { a_ldrx_i(f->c, rd, RG, (uint32_t)slot * 8); }
-static void call_slot(F *f, int slot) { got_load(f, 16, slot); a_blr(f->c, 16); }
+/* XL_STATS: quantas chamadas a helpers cada mnemônico gerou (no código todo) */
+static struct { char m[16]; long n; } g_st[256]; static int g_nst;
+static void stat_call(F *f) {
+    if (!f->mn || !getenv("XL_STATS")) return;
+    for (int i = 0; i < g_nst; i++) if (!strcmp(g_st[i].m, f->mn)) { g_st[i].n++; return; }
+    if (g_nst < 256) { snprintf(g_st[g_nst].m, 16, "%s", f->mn); g_st[g_nst++].n = 1; }
+}
+void xl_stats_dump(void) {
+    for (int i = 0; i < g_nst; i++) for (int j = i + 1; j < g_nst; j++)
+        if (g_st[j].n > g_st[i].n) { __typeof__(g_st[0]) t = g_st[i]; g_st[i] = g_st[j]; g_st[j] = t; }
+    for (int i = 0; i < g_nst && i < 60; i++) fprintf(stderr, "[stats] %8ld %s\n", g_st[i].n, g_st[i].m);
+}
+static void call_slot(F *f, int slot) { stat_call(f); got_load(f, 16, slot); a_blr(f->c, 16); }
 static void sync_out(F *f);
 static void sync_in(F *f);
 /* chamada que pode ler/escrever os registradores x86 no struct */
@@ -168,7 +181,14 @@ static void cond(F *f, int cc) {
     case 2: flag(f, 0, OFF(zf)); break;
     case 3: flag(f, 0, OFF(cf)); flag(f, 1, OFF(zf)); a_orrw(c, 0, 0, 1); break;
     case 4: flag(f, 0, OFF(sf)); break;
-    case 5: mov_x0(f); call_slot(f, XL_GOT_PF); break;
+    case 5:   /* PF = paridade par do byte baixo de pfres, sem chamar helper */
+        flag(f, 0, OFF(pfres)); a_uxtb(c, 0, 0);
+        a_lsrwi(c, 1, 0, 4); a_eorw(c, 0, 0, 1);
+        a_lsrwi(c, 1, 0, 2); a_eorw(c, 0, 0, 1);
+        a_lsrwi(c, 1, 0, 1); a_eorw(c, 0, 0, 1);
+        a64(c, 0x12000000u);   /* and w0, w0, #1 */
+        a64(c, 0x52000000u);   /* eor w0, w0, #1 */
+        break;
     case 6: flag(f, 0, OFF(sf)); flag(f, 1, OFF(of)); a_eorw(c, 0, 0, 1); break;
     case 7: flag(f, 0, OFF(sf)); flag(f, 1, OFF(of)); a_eorw(c, 0, 0, 1); flag(f, 1, OFF(zf)); a_orrw(c, 0, 0, 1); break;
     }
@@ -425,8 +445,107 @@ static void fpop(F *f) {   /* depois de st_addr: w9 = top */
     Code *c = f->c;
     a_addwi(c, 9, 9, 1); a_and7w(c, 9, 9); a_strw_i(c, 9, RC, OFF(top));
 }
+/* x10 = &st0 - OFF(st), x12 = &st(i) - OFF(st), w9 = top */
+static void st_pair(F *f, int i) {
+    Code *c = f->c;
+    a_ldrw_i(c, 9, RC, OFF(top)); a_add_uxtw3(c, 10, RC, 9);
+    if (i) { a_addwi(c, 11, 9, (uint32_t)i); a_and7w(c, 11, 11); a_add_uxtw3(c, 12, RC, 11); }
+    else a_movrx(c, 12, 10);
+}
+/* fsw_cc como o FCOM do runtime: > 0, < C0, = C3, sem ordem C0|C2|C3 (compara d0 com d1) */
+static void fcom_d01(F *f) {
+    Code *c = f->c;
+    a_fcmp_d(c, 0, 1);
+    a_movw(c, 11, 0);
+    a_movw(c, 13, 0x100); a_cselw(c, 11, 13, 11, 4);      /* mi: menor */
+    a_movw(c, 13, 0x4000); a_cselw(c, 11, 13, 11, 0);     /* eq */
+    a_movw(c, 13, 0x4500); a_cselw(c, 11, 13, 11, 6);     /* vs: sem ordem */
+    a_strhw_i(c, 11, RC, OFF(fsw_cc));
+}
 static int x87_inline(F *f, int op0, int modrm, int slot) {
     Code *c = f->c;
+    if (slot < 8) {
+        int r = slot;
+        if ((op0 == 0xD8 || op0 == 0xDC) && (r == 2 || r == 3)) {   /* fcom/fcomp m32/m64 */
+            if (op0 == 0xDC) a_ldrd_r(c, 1, RM, 1); else { a_ldrs_r(c, 1, RM, 1); a_fcvt_ds(c, 1, 1); }
+            st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+            fcom_d01(f);
+            if (r == 3) fpop(f);
+            return 1;
+        }
+        if (op0 == 0xD9 && r == 5) {                                /* fldcw */
+            a_ldr_g(c, 2, 11, RM, 1); a_strhw_i(c, 11, RC, OFF(fcw)); return 1;
+        }
+        if (op0 == 0xD9 && r == 7) {                                /* fnstcw */
+            a_ldrhw_i(c, 11, RC, OFF(fcw)); a_str_g(c, 2, 11, RM, 1); return 1;
+        }
+        if (op0 == 0xDB && (r == 2 || r == 3)) {                    /* fist/fistp m32, como o FIST32 do runtime */
+            st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+            a_frint_d(c, FR_N, 2, 0); a_frint_d(c, FR_M, 3, 0); a_frint_d(c, FR_P, 4, 0); a_frint_d(c, FR_Z, 5, 0);
+            a_ldrhw_i(c, 11, RC, OFF(fcw)); a_ubfmw(c, 11, 11, 10, 11);   /* RC = (fcw >> 10) & 3 */
+            a_cmpwi(c, 11, 1); a_fcsel_d(c, 2, 3, 2, 0);
+            a_cmpwi(c, 11, 2); a_fcsel_d(c, 2, 4, 2, 0);
+            a_cmpwi(c, 11, 3); a_fcsel_d(c, 2, 5, 2, 0);
+            a_fcvtzs_xd(c, 12, 2);
+            a_movw(c, 13, 0x80000000u);
+            a_cmp_x_wsxtw(c, 12, 12); a_cselw(c, 12, 12, 13, 0);      /* fora do int32 -> 0x80000000 */
+            a_fcmp_d(c, 2, 2); a_cselw(c, 12, 13, 12, 6);             /* NaN -> 0x80000000 */
+            a_str_g(c, 4, 12, RM, 1);
+            if (r == 3) fpop(f);
+            return 1;
+        }
+        if ((op0 == 0xDB || op0 == 0xDF) && r == 0) {               /* fild m32/m16 */
+            if (op0 == 0xDB) a_ldr_g(c, 4, 11, RM, 1); else { a_ldr_g(c, 2, 11, RM, 1); a_sxth(c, 11, 11); }
+            a_scvtf_dw(c, 0, 11);
+            fpush_d0(f); return 1;
+        }
+    } else {
+        int rm = modrm & 63, reg = rm >> 3, i = rm & 7;
+        static const uint32_t AOP[8] = { F_ADD, F_MUL, 0, 0, F_SUB, F_SUB, F_DIV, F_DIV };
+        if (op0 == 0xD8 && AOP[reg]) {                 /* st0 = st0 op st(i) (4/6 normal, 5/7 invertido) */
+            st_pair(f, i); a_ldrd_i(c, 0, 10, OFF(st)); a_ldrd_i(c, 1, 12, OFF(st));
+            if (reg == 5 || reg == 7) a_fop_d(c, AOP[reg], 0, 1, 0); else a_fop_d(c, AOP[reg], 0, 0, 1);
+            a_strd_i(c, 0, 10, OFF(st)); return 1;
+        }
+        if ((op0 == 0xDC || op0 == 0xDE) && AOP[reg]) {  /* st(i) = st(i) op st0 (4 e 6 invertidos); DE tira da pilha */
+            st_pair(f, i); a_ldrd_i(c, 0, 10, OFF(st)); a_ldrd_i(c, 1, 12, OFF(st));
+            if (reg == 4 || reg == 6) a_fop_d(c, AOP[reg], 1, 0, 1); else a_fop_d(c, AOP[reg], 1, 1, 0);
+            a_strd_i(c, 1, 12, OFF(st));
+            if (op0 == 0xDE) fpop(f);
+            return 1;
+        }
+        if (((op0 == 0xD8 || op0 == 0xDC) && (reg == 2 || reg == 3)) || (op0 == 0xDD && (reg == 4 || reg == 5))) {
+            st_pair(f, i); a_ldrd_i(c, 0, 10, OFF(st)); a_ldrd_i(c, 1, 12, OFF(st));
+            fcom_d01(f);
+            if (reg == 3 || reg == 5) fpop(f);
+            return 1;
+        }
+        if ((op0 == 0xDE && rm == 0x19) || (op0 == 0xDA && rm == 0x29)) {   /* fcompp / fucompp */
+            st_pair(f, 1); a_ldrd_i(c, 0, 10, OFF(st)); a_ldrd_i(c, 1, 12, OFF(st));
+            fcom_d01(f);
+            a_addwi(c, 9, 9, 2); a_and7w(c, 9, 9); a_strw_i(c, 9, RC, OFF(top));
+            return 1;
+        }
+        if (op0 == 0xD9 && (rm == 0x20 || rm == 0x21 || rm == 0x3A)) {      /* fchs, fabs, fsqrt */
+            st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+            if (rm == 0x20) a_fneg_d(c, 0, 0); else if (rm == 0x21) a_fabs_d(c, 0, 0); else a_fsqrt_d(c, 0, 0);
+            a_strd_i(c, 0, 10, OFF(st)); return 1;
+        }
+        if (op0 == 0xD9 && rm == 0x24) {                                    /* ftst */
+            st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st)); a_fmov_d0(c, 1); fcom_d01(f); return 1;
+        }
+        if (op0 == 0xD9 && (rm == 0x28 || rm == 0x2E)) {                    /* fld1, fldz */
+            if (rm == 0x28) a_fmov_d1(c, 0); else a_fmov_d0(c, 0);
+            fpush_d0(f); return 1;
+        }
+        if (op0 == 0xDF && rm == 0x20) {                                    /* fnstsw ax */
+            a_ldrhw_i(c, 11, RC, OFF(fsw_cc));
+            a_ldrw_i(c, 9, RC, OFF(top)); a_and7w(c, 9, 9);
+            a_addw_lsl(c, 11, 11, 9, 11);
+            ldreg(f, 12, 0); a_bfiw(c, 12, 11, 0, 16); streg(f, 12, 0);
+            return 1;
+        }
+    }
     static const uint32_t OPS[8] = { F_ADD, F_MUL, 0, 0, F_SUB, F_SUB, F_DIV, F_DIV };
     if (slot < 8) {
         int r = slot, d64 = op0 == 0xDD || op0 == 0xDC;
@@ -947,6 +1066,7 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
             if (!ie || !ie->in) { sync_out(&f); mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL); ended = 1; break; }
             cs_insn *in = ie->in;
             size_t c0 = x->code.n; int fx0 = f.nfx;
+            f.mn = in->mnemonic;
             int end = insn(&f, in);
             if (f.err) {
                 /* como o gen.py: instrução sem tradução vira aviso de não implementado */

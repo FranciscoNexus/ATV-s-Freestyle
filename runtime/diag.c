@@ -64,6 +64,7 @@ static void on_prof(int sig, siginfo_t *si, void *ucv) {
     if (i < PROF_MAX / 2) { prof_buf[2 * i] = tid; prof_buf[2 * i + 1] = pc; }
 }
 static void prof_start(const char *dir);
+void rt_xl_ranges(FILE *out) __attribute__((weak));
 static void *prof_writer(void *u) {
     (void)u;
     for (;;) {
@@ -82,6 +83,7 @@ static void *prof_writer(void *u) {
         FILE *in = fopen("/proc/self/maps", "r"), *out = fopen(mp, "w");
         if (in && out) { char line[512]; while (fgets(line, sizeof line, in)) if (strstr(line, " r-xp ")) fputs(line, out); }
         if (in) fclose(in);
+        if (out && rt_xl_ranges) rt_xl_ranges(out);
         if (out) fclose(out);
     }
     return NULL;

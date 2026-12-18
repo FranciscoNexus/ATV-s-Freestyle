@@ -137,6 +137,14 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_Recomp_nativePrepare(JNIEnv *env, 
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_Recomp_nativeProgress(JNIEnv *env, jclass cls) { (void)env; (void)cls; return g_prog; }
 #endif
 
+/* medição (ATV_PROF): onde ficou o código traduzido de cada módulo, para
+   dar nome aos endereços com o mesmo cache gerado no PC (atvrecomp) */
+void rt_xl_ranges(FILE *out) {
+    for (size_t m = 0; m < NMOD; m++) {
+        XlOut *X = &mods[m].x;
+        if (mods[m].code) fprintf(out, "xl %s %p %p\n", mods[m].tag, (void *)mods[m].code, (void *)((uint8_t *)X->blob + X->size));
+    }
+}
 /* diagnóstico: endereço do host dentro do código traduzido -> função x86 */
 int rt_xl_describe(uintptr_t pc, char *out, size_t n) {
     for (size_t m = 0; m < NMOD; m++) {
