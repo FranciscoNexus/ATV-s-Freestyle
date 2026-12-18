@@ -13,7 +13,8 @@ uint8_t *M;
 
 /* Tabelas de funções recompiladas, uma por módulo (o exe e as DLLs do
    próprio jogo). Módulos não gerados ficam com símbolo fraco nulo. */
-extern const FuncTable g_table_pure;
+extern const FuncTable g_table_pure __attribute__((weak));
+int rt_xl_init(const char *exe, FuncEntry **out, unsigned *n);
 extern const FuncTable g_table_fmodex __attribute__((weak));
 extern const FuncTable g_table_fmod_event __attribute__((weak));
 extern const FuncTable g_table_binkw32 __attribute__((weak));
@@ -24,11 +25,20 @@ static int fe_cmp(const void *a, const void *b) {
     uint32_t x = ((const FuncEntry *)a)->addr, y = ((const FuncEntry *)b)->addr;
     return x < y ? -1 : x > y;
 }
-static void merge_tables(void) {
+static void merge_tables(const char *exe) {
     const FuncTable *t[] = { &g_table_pure, &g_table_fmodex, &g_table_fmod_event, &g_table_binkw32 };
     unsigned n = 0;
+    FuncEntry *xf = NULL; unsigned nx = 0;
+#ifdef ATV_XL
+    /* sem o C gerado do exe: tradução A64 feita no aparelho */
+    if (!t[0] && rt_xl_init(exe, &xf, &nx)) { fprintf(stderr, "[rt] tradução do exe falhou\n"); exit(6); }
+#else
+    (void)exe;
+#endif
     for (size_t i = 0; i < 4; i++) if (t[i]) n += t[i]->n;
+    n += nx;
     g_funcs = malloc(n * sizeof *g_funcs);
+    if (nx) { memcpy(g_funcs, xf, nx * sizeof *g_funcs); g_nfuncs = nx; free(xf); }
     for (size_t i = 0; i < 4; i++) if (t[i]) { memcpy(g_funcs + g_nfuncs, t[i]->funcs, t[i]->n * sizeof *g_funcs); g_nfuncs += t[i]->n; }
     qsort(g_funcs, g_nfuncs, sizeof *g_funcs, fe_cmp);
 }
@@ -432,7 +442,7 @@ void rt_cpu_init(CPU *c, uint32_t stack_size) {
     c->top = 0;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(ATV_HEADLESS)
 /* No Android o SDL chama SDL_main. A pasta do jogo fica no armazenamento do
    app (Android/data/<pacote>/files/Pure), o save em .../files/userdata e o
    log em .../files/atv.log. */
@@ -441,7 +451,7 @@ void rt_cpu_init(CPU *c, uint32_t stack_size) {
 #include <unistd.h>
 #endif
 int main(int argc, char **argv) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(ATV_HEADLESS)
     static char gdir[1024], udir[1024], logp[1024];
     const char *ext = SDL_AndroidGetExternalStoragePath();
     if (!ext) ext = "/sdcard/Android/data/com.atvsfreestyle/files";
@@ -485,7 +495,7 @@ int main(int argc, char **argv) {
     g_trace_calls = getenv("ATV_TRACE_CALLS") != NULL;
     char exe[4096];
     snprintf(exe, sizeof exe, "%s/Pure.exe", argv[1]);
-    merge_tables();
+    merge_tables(exe);
     imp_init();
     /* DLLs do jogo: carregadas na ordem de dependência */
     for (size_t i = 0; i < NMODS; i++) {

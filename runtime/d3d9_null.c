@@ -488,3 +488,7 @@ _Static_assert(sizeof M_DEV / sizeof M_DEV[0] == 119, "IDirect3DDevice9 tem 119 
 _Static_assert(sizeof M_TEX / sizeof M_TEX[0] == 22, "IDirect3DTexture9 tem 22 métodos");
 _Static_assert(sizeof M_SURF / sizeof M_SURF[0] == 17, "IDirect3DSurface9 tem 17 métodos");
 _Static_assert(sizeof M_BUF / sizeof M_BUF[0] == 14, "buffers têm 14 métodos");
+
+/* mesmos serviços que o d3d9_dxvk.cpp oferece ao resto do runtime */
+int rt_d3d_guest_state(uint32_t g) { (void)g; return 0; }
+uint32_t rt_mode_width(uint32_t h) { return (h * 16 + 8) / 9; }

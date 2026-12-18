@@ -52,3 +52,16 @@ void xl_scan(const XlImage *im, const XlSet *angr, XlSet *fset, XlSet *roots);
 void xl_set_sort(XlSet *s);
 int xl_set_has(const XlSet *s, uint32_t v);
 int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
+
+/* módulo inteiro (xl_build.c) */
+#define XL_CACHE_VER 1
+#define XL_REV "xl-1"   /* mude quando o tradutor mudar: invalida os caches */
+typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
+typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
+int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,
+             int (*is_override)(uint32_t), void (*progress)(int, int), XlOut *o);
+int xl_save(const char *path, const XlOut *o, uint32_t id);
+int xl_load(const char *path, XlOut *o, uint32_t id, void *(*alloc_exec)(size_t));
+uint32_t xl_hash(const uint8_t *p, size_t n, uint32_t h);
+int xl_read_analysis(const char *path, XlSet *angr, XlJt **jt, int *njt);
+void xl_fill_got(uint64_t *got, void *mem, void *call, void *unimpl);
