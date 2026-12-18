@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include "../../runtime/cpu.h"
 #include "xl.h"
 
@@ -159,6 +160,53 @@ int main(int argc, char **argv) {
     printf("código A64: %zu KB\n", sz / 1024);
     if (getenv("DT_DBG")) { extern void dbg_one(void); out->crashed = 0; dbg_one(); }
 
+    /* DT_BENCH=N: tempo de N execuções de cada função, C x A64 (no qemu o
+       tempo acompanha o número de instruções executadas) */
+    if (getenv("DT_BENCH")) {
+        int N = atoi(getenv("DT_BENCH")); if (N < 1) N = 20;
+        double tc = 0, tx = 0; int nb = 0;
+        double *bt = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        for (int i = 0; i < X.nfuncs; i++) {
+            uint32_t fa = X.funcs[i].addr;
+            GuestFn fv[2] = { part_fn(fa), a64_fn(fa) };
+            if (!fv[0] || !fv[1]) continue;
+            rnd_state = fa * 2654435761u + 1;
+            CPU c0; memset(&c0, 0, sizeof c0);
+            uint32_t *r = &c0.eax;
+            for (int k = 0; k < 8; k++) r[k] = (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd();
+            c0.esp = STK + STKN / 2 + (rnd() & 0xFF0); c0.fcw = 0x27f;
+            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd());
+            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & 1) ? SCR + (rnd() % (SCRN - 64)) : rnd());
+            int okb = 1;
+            for (int v = 0; v < 2 && okb; v++) {
+                bt[v] = -1;
+                pid_t p = fork();
+                if (!p) {
+                    use_a64 = v; memset(out, 0, sizeof *out);
+                    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = seg; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+                    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); alarm(5);
+                    struct timespec a0, a1; double best = 1e30;
+                    for (int k = 0; k < N; k++) {
+                        CPU c = c0; out->ncall = 0;
+                        clock_gettime(CLOCK_MONOTONIC, &a0);
+                        if (sigsetjmp(jb, 1)) _exit(0);
+                        fv[v](&c);
+                        clock_gettime(CLOCK_MONOTONIC, &a1);
+                        double d = (a1.tv_sec - a0.tv_sec) * 1e9 + (a1.tv_nsec - a0.tv_nsec);
+                        if (d < best) best = d;
+                    }
+                    bt[v] = best; _exit(0);
+                }
+                int st; waitpid(p, &st, 0);
+                if (bt[v] < 0) okb = 0;
+            }
+            if (!okb) continue;
+            nb++; tc += bt[0]; tx += bt[1];
+            printf("BENCH %x %.0f %.0f %.2f\n", fa, bt[0], bt[1], bt[1] / (bt[0] > 1 ? bt[0] : 1));
+        }
+        printf("BENCH total: %d funções, C %.0f ns, A64 %.0f ns, razão %.2f\n", nb, tc, tx, tx / (tc > 1 ? tc : 1));
+        return 0;
+    }
     /* compara */
     int same = 0, diff = 0, both_crash = 0;
     const char *only = getenv("DT_ONLY");
