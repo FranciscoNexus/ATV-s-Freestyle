@@ -255,6 +255,84 @@ static int helper_slot(const char *fn, int s) {
     return -1;
 }
 
+/* ---------- vivacidade dos flags (gen.py: flags_dead/_flags_live) ---------- */
+static int cond_reads(const char *sfx) {
+    if (!strcmp(sfx, "b") || !strcmp(sfx, "ae") || !strcmp(sfx, "c") || !strcmp(sfx, "nc") || !strcmp(sfx, "nae") || !strcmp(sfx, "nb")) return 1;
+    if (!strcmp(sfx, "be") || !strcmp(sfx, "a") || !strcmp(sfx, "na") || !strcmp(sfx, "nbe")) return 3;
+    return 2;
+}
+static int in_list(const char *m, const char *const *l) { for (; *l; l++) if (!strcmp(m, *l)) return 1; return 0; }
+static const char *const FLAG_KILL[] = { "add", "sub", "and", "or", "xor", "cmp", "test", "neg", "imul", "mul", NULL };
+static const char *const FLAG_NEUTRAL[] = { "mov", "movzx", "movsx", "lea", "push", "pop", "nop", "not", "xchg", "bswap",
+    "cdq", "cwde", "cbw", "cwd", "cld", "std", "leave", NULL };
+typedef struct { uint32_t a[128]; uint8_t need[128]; int n; int budget; } Seen;
+static int flags_live(F *f, uint32_t a, int need, Seen *sn) {
+    for (;;) {
+        for (int i = 0; i < sn->n; i++) if (sn->a[i] == a && sn->need[i] == need) return 0;
+        if (sn->n < 128) { sn->a[sn->n] = a; sn->need[sn->n] = (uint8_t)need; sn->n++; }
+        if (--sn->budget < 0) return 1;
+        Ent *e = ent(f, a, 0);
+        if (!e || !e->in) return 1;
+        cs_insn *n = e->in; cs_x86 *d = &n->detail->x86; const cs_x86_op *ops = d->operands;
+        const char *m = n->mnemonic;
+        if (!strcmp(m, "call") || !strcmp(m, "ret") || !strcmp(m, "repz ret") || !strcmp(m, "rep ret") || !strcmp(m, "bnd ret")) return 0;
+        if (!strcmp(m, "hlt") || !strcmp(m, "int3") || !strcmp(m, "ud2")) return 0;
+        if (m[0] == 'j' && strcmp(m, "jmp")) {
+            int r = (!strcmp(m, "jecxz") || !strcmp(m, "jcxz")) ? 0 : cond_reads(m + 1);
+            if (r & need) return 1;
+            if (!d->op_count || ops[0].type != X86_OP_IMM) return 1;
+            uint32_t t = (uint32_t)ops[0].imm;
+            if (!(f->x->is_func(f->x, t) && t != f->faddr) && flags_live(f, t, need, sn)) return 1;
+            a += n->size; continue;
+        }
+        if (!strcmp(m, "loop") || !strcmp(m, "loope") || !strcmp(m, "loopne")) {
+            int r = !strcmp(m, "loop") ? 0 : 2;
+            if (r & need) return 1;
+            if (!d->op_count || ops[0].type != X86_OP_IMM) return 1;
+            if (flags_live(f, (uint32_t)ops[0].imm, need, sn)) return 1;
+            a += n->size; continue;
+        }
+        if (!strcmp(m, "jmp")) {
+            if (!d->op_count || ops[0].type != X86_OP_IMM) return 1;
+            uint32_t t = (uint32_t)ops[0].imm;
+            if (f->x->is_func(f->x, t) && t != f->faddr) return 0;
+            a = t; continue;
+        }
+        if (!strncmp(m, "set", 3) || !strncmp(m, "cmov", 4)) {
+            if (cond_reads(m + (m[0] == 's' ? 3 : 4)) & need) return 1;
+            a += n->size; continue;
+        }
+        if (!strcmp(m, "adc") || !strcmp(m, "sbb") || !strcmp(m, "rcl") || !strcmp(m, "rcr") || !strcmp(m, "cmc")) {
+            if (need & 1) return 1;
+            if (!strcmp(m, "adc") || !strcmp(m, "sbb")) return 0;
+            a += n->size; continue;
+        }
+        if (!strcmp(m, "pushfd") || !strcmp(m, "pushf") || !strcmp(m, "lahf") || !strcmp(m, "into") || !strcmp(m, "salc")) return 1;
+        if (in_list(m, FLAG_KILL)) return 0;
+        if ((!strcmp(m, "shl") || !strcmp(m, "sal") || !strcmp(m, "shr") || !strcmp(m, "sar")) && d->op_count > 1 && ops[1].type == X86_OP_IMM) {
+            if (ops[1].imm & 0x1F) return 0;
+            a += n->size; continue;
+        }
+        if (!strcmp(m, "inc") || !strcmp(m, "dec")) { need &= ~2; if (!need) return 0; a += n->size; continue; }
+        if (!strcmp(m, "bt") || !strcmp(m, "bts") || !strcmp(m, "btr") || !strcmp(m, "btc") || !strcmp(m, "rol") || !strcmp(m, "ror")) {
+            if (!strncmp(m, "bt", 2) || (d->op_count > 1 && ops[1].type == X86_OP_IMM && (ops[1].imm & 0x1F))) need &= ~1;
+            if (!need) return 0;
+            a += n->size; continue;
+        }
+        if (in_list(m, FLAG_NEUTRAL) || (m[0] == 'f' && strcmp(m, "fcomi") && strcmp(m, "fcomip") && strcmp(m, "fucomi") && strcmp(m, "fucomip"))) {
+            a += n->size; continue;
+        }
+        const char *last = strrchr(m, ' '); last = last ? last + 1 : m;
+        if (!strncmp(last, "stos", 4) || !strncmp(last, "movs", 4) || !strncmp(last, "lods", 4)) { a += n->size; continue; }
+        return 1;
+    }
+}
+static int flags_dead(F *f, cs_insn *in, int need) {
+    if (f->x->no_flagopt) return 0;
+    Seen sn; sn.n = 0; sn.budget = 96;
+    return !flags_live(f, (uint32_t)in->address + in->size, need, &sn);
+}
+
 /* ---------- uma instrução; devolve 1 se encerra o bloco ---------- */
 static int insn(F *f, cs_insn *in) {
     Code *c = f->c;
@@ -444,6 +522,27 @@ static int insn(F *f, cs_insn *in) {
         !strcmp(m, "or") || !strcmp(m, "xor") || !strcmp(m, "cmp") || !strcmp(m, "test")) {
         const char *fn = !strcmp(m, "cmp") ? "sub" : !strcmp(m, "test") ? "and" : m;
         int store = strcmp(m, "cmp") && strcmp(m, "test");
+        int dead = strcmp(m, "adc") && strcmp(m, "sbb") && flags_dead(f, in, 3);
+        if ((!strcmp(m, "xor") || !strcmp(m, "sub")) && o[0].type == X86_OP_REG && o[1].type == X86_OP_REG && o[0].reg == o[1].reg) {
+            a_movw(c, 1, 0); wr(f, &o[0], s, 1, 9, 0);
+            if (!dead) { a_strw_i(c, 1, RC, OFF(cf)); a_strw_i(c, 1, RC, OFF(of)); a_strw_i(c, 1, RC, OFF(sf));
+                         a_strw_i(c, 1, RC, OFF(pfres)); a_movw(c, 2, 1); a_strw_i(c, 2, RC, OFF(zf)); }
+            return 0;
+        }
+        if (dead && !store) return 0;
+        if (dead) {
+            if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+            if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+            rd(f, &o[1], s, 2, 9);
+            switch (fn[0]) {
+            case 'a': if (fn[1] == 'd') a_addw(c, 0, 1, 2); else a_andw(c, 0, 1, 2); break;
+            case 's': a_subw(c, 0, 1, 2); break;
+            case 'o': a_orrw(c, 0, 1, 2); break;
+            default: a_eorw(c, 0, 1, 2); break;
+            }
+            wr(f, &o[0], s, 0, RA, 1);
+            return 0;
+        }
         if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
         if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
         rd(f, &o[1], s, 2, 9);
@@ -455,6 +554,9 @@ static int insn(F *f, cs_insn *in) {
         if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
         if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
         if (!strcmp(m, "not")) { a_mvnw(c, 0, 1); }
+        else if ((!strcmp(m, "inc") || !strcmp(m, "dec")) && flags_dead(f, in, 2)) {
+            if (m[0] == 'i') a_addwi(c, 0, 1, 1); else a_subwi(c, 0, 1, 1);
+        }
         else helper(f, helper_slot(m, s));
         wr(f, &o[0], s, 0, RA, 1);
         return 0;
@@ -462,6 +564,13 @@ static int insn(F *f, cs_insn *in) {
     if (!strcmp(m, "shl") || !strcmp(m, "sal") || !strcmp(m, "shr") || !strcmp(m, "sar") || !strcmp(m, "rol") || !strcmp(m, "ror")) {
         const char *fn = !strcmp(m, "sal") ? "shl" : m;
         if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (s == 4 && fn[0] == 's' && x->op_count > 1 && o[1].type == X86_OP_IMM && (o[1].imm & 0x1F) && flags_dead(f, in, 3)) {
+            int k = (int)(o[1].imm & 0x1F);
+            if (o[0].type == X86_OP_MEM) a_ldr_g(c, 4, 1, RM, RA); else rd(f, &o[0], 4, 1, 9);
+            if (fn[1] == 'h' && fn[2] == 'l') a_lslwi(c, 0, 1, k); else if (fn[1] == 'h') a_lsrwi(c, 0, 1, k); else a_asrwi(c, 0, 1, k);
+            wr(f, &o[0], 4, 0, RA, 1);
+            return 0;
+        }
         if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
         if (x->op_count > 1) rd(f, &o[1], 1, 2, 9); else a_movw(c, 2, 1);
         helper(f, helper_slot(fn, s));
