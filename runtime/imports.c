@@ -107,7 +107,7 @@ static void map_path(const char *win, char *out, size_t n) {
         snprintf(alt, sizeof alt, "%.*s_%s.gfx", (int)(L - 7), out, style == 1 ? "XBOX" : "PS");
         if (access(alt, R_OK) == 0) snprintf(out, n, "%s", alt);
     }
-    if (L > 4 && !strcasecmp(out + L - 4, ".gfx")) {
+    if (L > 4 && (!strcasecmp(out + L - 4, ".gfx") || !strcasecmp(out + L - 4, ".dct"))) {
         char alt[4096];
         if (rt_gfx_patch(out, user_dir, style, alt, sizeof alt)) snprintf(out, n, "%s", alt);
     }

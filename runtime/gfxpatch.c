@@ -266,12 +266,39 @@ static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
     return 1;
 }
 
+/* Dicionário de textos (*.dct): strings terminadas em NUL com tabela de
+   deslocamentos. Troca no mesmo lugar, completando com NUL, sem mudar offsets. */
+static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
+    static const char *rep[][2] = {
+        {"Press Enter or ESC", "Press START"},
+        {"Druk op Enter of op ESC", "Druk op START"},
+        {"Appuyer sur Entr\xc3\xa9" "e ou Echap", "Appuyer sur START"},
+        {"Enter oder ESC dr\xc3\xbc" "cken.", "START dr\xc3\xbc" "cken."},
+        {"Premi Invio o ESC", "Premi START"},
+        {"Naci\xc5\x9bnij ENTER lub ESC", "Naci\xc5\x9bnij START"},
+        {"Pulsa Enter o ESC", "Pulsa START"},
+    };
+    if (n < 8 || memcmp(in, "DICT", 4)) return 0;
+    bput(out, in, n);
+    int hits = 0;
+    for (size_t r = 0; r < sizeof rep / sizeof rep[0]; r++) {
+        size_t a = strlen(rep[r][0]), b = strlen(rep[r][1]);
+        for (size_t i = 1; i + a < n; i++)
+            if (!out->b[i - 1] && !out->b[i + a] && !memcmp(out->b + i, rep[r][0], a)) {
+                memset(out->b + i, 0, a); memcpy(out->b + i, rep[r][1], b); hits++;
+            }
+    }
+    return hits > 0;
+}
+
 /* Devolve 1 e o caminho do arquivo ajustado em out quando há ajuste para src. */
 int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n) {
     const char *base = strrchr(src, '/'); base = base ? base + 1 : src;
     int which = 0;
     if (style && !strcasecmp(base, "Prompt_Bar.gfx")) which = 1;
     if (!strcasecmp(base, "MainMenu.gfx")) which = 2;
+    size_t bl = strlen(base);
+    if (style && bl > 10 && !strcasecmp(base + bl - 10, "_WIN32.dct")) which = 3;
     if (!which) return 0;
     /* nome no cache: pasta-mãe + nome, para separar Common/Frontend/InGame */
     char tag[256] = "";
@@ -291,6 +318,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     Buf o = {0}; int ok = 0;
     if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
     if (got == (size_t)ss.st_size && which == 2) ok = patch_main_menu(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 3) ok = patch_dict(in, got, &o);
     free(in);
     if (ok) {
         char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
