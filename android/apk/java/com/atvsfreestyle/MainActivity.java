@@ -181,7 +181,7 @@ public class MainActivity extends SDLActivity {
     /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
     private void applyShadow() {
         int k = prefs.getInt("sombra", 0);
-        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.2f : 0.4f); } catch (Throwable e) { }
+        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.15f : 0.35f); } catch (Throwable e) { }
     }
     private String shadowLabel() {
         int k = prefs.getInt("sombra", 0);

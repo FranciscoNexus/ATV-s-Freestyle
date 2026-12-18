@@ -68,7 +68,8 @@ struct Obj {
     uint32_t shadow = 0, shadow_size = 0;  /* buffers: cópia no convidado */
     std::vector<LockRec> locks;
     std::vector<uint8_t> blob;             /* ID3DXBuffer */
-    int16_t amb = -1, sky = -1, gnd = -1, dif = -1; /* pixel shader de luz de pilotos/ATVs */
+    int16_t amb = -1, sky = -1, gnd = -1, dif = -1;      /* pixel shader de luz de pilotos/ATVs (versão "S") */
+    int16_t amb2 = -1, sky2 = -1, gnd2 = -1, dif2 = -1;  /* as mesmas luzes sem o "S" */
 };
 static std::vector<Obj *> g_objs;
 static std::unordered_map<IUnknown *, Obj *> g_by_host;
@@ -367,10 +368,15 @@ static void ps_parse_ctab(Obj *s, uint32_t fn) {
                 uint32_t no = RD32(e); uint16_t set = RD16(e + 4), reg = RD16(e + 6);
                 if (set != 2 || no >= sz || reg >= 224) continue; /* D3DXRS_FLOAT4 */
                 const char *nm = (const char *)(M + ct + no);
+                if (getenv("ATV_CTAB_DUMP")) fprintf(stderr, "[ctab] ps%p c%u %s\n", (void *)s, reg, nm);
                 if (!strcmp(nm, "light_ambientS")) s->amb = reg;
                 else if (!strcmp(nm, "light_skyS")) s->sky = reg;
                 else if (!strcmp(nm, "light_groundS")) s->gnd = reg;
                 else if (!strcmp(nm, "light_diffuseS")) s->dif = reg;
+                else if (!strcmp(nm, "light_ambient")) s->amb2 = reg;
+                else if (!strcmp(nm, "light_sky")) s->sky2 = reg;
+                else if (!strcmp(nm, "light_ground")) s->gnd2 = reg;
+                else if (!strcmp(nm, "light_diffuse")) s->dif2 = reg;
             }
             return;
         }
@@ -378,22 +384,34 @@ static void ps_parse_ctab(Obj *s, uint32_t fn) {
     }
 }
 static bool ps_boosts(const Obj *s) { return s && (s->amb >= 0 || s->sky >= 0 || s->gnd >= 0); }
-static void ps_put(IDirect3DDevice9 *dev, int reg, const Obj *s, float k) {
+/* luz ambiente += k x luz do sol (ou x(1+3k) se o shader não tem a do sol) */
+static void ps_put(IDirect3DDevice9 *dev, int reg, int dif, float k) {
     if (reg < 0) return;
     float v[4]; memcpy(v, g_psc[reg], sizeof v);
-    if (k > 0 && s) {
-        if (s->dif >= 0) for (int i = 0; i < 3; i++) v[i] += k * g_psc[s->dif][i];
+    if (k > 0) {
+        if (dif >= 0) for (int i = 0; i < 3; i++) v[i] += k * g_psc[dif][i];
         else for (int i = 0; i < 3; i++) v[i] *= 1.0f + 3.0f * k;
     }
     dev->SetPixelShaderConstantF(reg, v, 1);
 }
+/* os shaders de pilotos e ATVs têm as duas versões das luzes (com e sem "S");
+   os dois conjuntos recebem o realce. O cenário (sem as versões "S") fica igual. */
 static void ps_apply(IDirect3DDevice9 *dev, const Obj *s, float k) {
-    ps_put(dev, s->amb, s, k); ps_put(dev, s->sky, s, k); ps_put(dev, s->gnd, s, k);
+    ps_put(dev, s->amb, s->dif, k); ps_put(dev, s->sky, s->dif, k); ps_put(dev, s->gnd, s->dif, k);
+    ps_put(dev, s->amb2, s->dif2, k); ps_put(dev, s->sky2, s->dif2, k); ps_put(dev, s->gnd2, s->dif2, k);
 }
 static void s_CreatePixelShader(CPU *c, Obj *o) {
     uint32_t fn = ARG(1), pp = ARG(2);
     generic(c, o, idx_CreatePS, IFACES[K_DEV].sig[idx_CreatePS]);
-    if (c->eax == 0 && pp) { Obj *s = obj_of(RD32(pp)); if (s) ps_parse_ctab(s, fn); }
+    if (c->eax == 0 && pp) {
+        Obj *s = obj_of(RD32(pp));
+        if (s) {
+            ps_parse_ctab(s, fn);
+            static int total, hits;
+            total++;
+            if (ps_boosts(s)) { hits++; if (hits <= 5) diag("sombra", "pixel shader com luz ambiente (amb c%d céu c%d chão c%d sol c%d); %d de %d", s->amb, s->sky, s->gnd, s->dif, hits, total); }
+        }
+    }
 }
 static void s_SetPixelShader(CPU *c, Obj *o) {
     Obj *prev = g_cur_ps, *next = ARG(1) ? obj_of(ARG(1)) : nullptr;
@@ -415,7 +433,7 @@ static void s_SetPixelShaderConstantF(CPU *c, Obj *o) {
     Obj *s = g_cur_ps;
     if (k > 0 && ps_boosts(s)) {
         auto in = [&](int r) { return r >= 0 && (uint32_t)r >= start && (uint32_t)r < start + cnt; };
-        if (in(s->amb) || in(s->sky) || in(s->gnd) || in(s->dif)) ps_apply((IDirect3DDevice9 *)o->host, s, k);
+        if (in(s->amb) || in(s->sky) || in(s->gnd) || in(s->dif) || in(s->amb2) || in(s->sky2) || in(s->gnd2) || in(s->dif2)) ps_apply((IDirect3DDevice9 *)o->host, s, k);
     }
 }
 
