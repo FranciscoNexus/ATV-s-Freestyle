@@ -6,7 +6,8 @@
 
 /* tabela de ponteiros no início do bloco gerado */
 enum { XL_GOT_M = 0, XL_GOT_CALL = 1, XL_GOT_UNIMPL = 2, XL_GOT_PF = 3, XL_GOT_HELPERS = 4,
-       XL_GOT_N = XL_GOT_HELPERS + 16 * 3 };
+       XL_GOT_X87 = XL_GOT_HELPERS + 16 * 3, XL_GOT_N = XL_GOT_X87 + 8 * 72 };
+extern void *const XL_X87[8 * 72];   /* x87_helpers.c (gerado do gen.py) */
 
 typedef struct Xl Xl;
 struct Xl {

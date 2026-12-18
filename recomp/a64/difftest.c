@@ -134,6 +134,10 @@ int main(int argc, char **argv) {
             bad++; int k; for (k = 0; k < ne; k++) if (errs[k] == X.err) break;
             if (k == ne && ne < 64) errs[ne++] = X.err;
             if (k < 64) nerr[k]++;
+            if (getenv("DT_MN") && X.err && !strcmp(X.err, "instrução")) {
+                cs_insn *in; size_t c = cs_disasm(X.cs, M + X.err_addr, 15, X.err_addr, 1, &in);
+                if (c) { fprintf(stderr, "MN %s\n", in->mnemonic); cs_free(in, c); }
+            }
             X.err = NULL;
         }
     }

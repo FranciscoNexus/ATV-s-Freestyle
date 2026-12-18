@@ -255,7 +255,28 @@ static int insn(F *f, cs_insn *in) {
     uint32_t nxt = (uint32_t)in->address + in->size;
     int s = x->op_count ? o[0].size : 4;
 
+    if (m[0] == 'f' && x->opcode[0] >= 0xD8 && x->opcode[0] <= 0xDF) {
+        int op0 = x->opcode[0], modrm = x->modrm, slot;
+        if ((modrm >> 6) != 3) {
+            int k; for (k = 0; k < x->op_count && o[k].type != X86_OP_MEM; k++) ;
+            if (k == x->op_count) { f->err = "x87 mem"; return 1; }
+            if (!ea(f, &o[k], 1)) return 1;
+            slot = (modrm >> 3) & 7;
+        } else slot = 8 + (modrm & 63);
+        int g = (op0 - 0xD8) * 72 + slot;
+        if (!XL_X87[g]) { f->err = "x87"; return 1; }
+        mov_x0(f); call_slot(f, XL_GOT_X87 + g);
+        return 0;
+    }
     if (!strcmp(m, "nop") || !strcmp(m, "pause") || !strcmp(m, "wait") || !strcmp(m, "fwait")) return 0;
+    {   /* o gen.py também não traduz estas (código que nunca roda): fica o aviso de não implementado */
+        static const char *const J[] = { "int3", "hlt", "in", "out", "cli", "sti", "aam", "aas", "aaa", "daa", "das",
+            "iretd", "ljmp", "int1", "les", "insb", "insd", "outsb", "outsd", "salc", "into", "bound", "retf",
+            "xlatb", "arpl", "verw", "sldt", "lcall", "int", "lds", "enter", NULL };
+        for (int i = 0; J[i]; i++) if (!strcmp(m, J[i])) {
+            mov_x0(f); a_movw(c, 1, (uint32_t)in->address); call_slot(f, XL_GOT_UNIMPL); return 1;
+        }
+    }
     if (!strcmp(m, "mov") || !strcmp(m, "movzx")) {
         rd(f, &o[1], o[1].size, 1, 9); wr(f, &o[0], s, 1, 9, 0); return 0;
     }
