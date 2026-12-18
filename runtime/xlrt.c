@@ -1,6 +1,6 @@
-/* Fase 3: código do Pure.exe traduzido no próprio aparelho (recomp/a64).
-   Na primeira execução traduz o exe do usuário e grava o bloco num cache;
-   nas seguintes só carrega o cache. Compilado só com -DATV_XL. */
+/* Fase 3: código do jogo traduzido no próprio aparelho (recomp/a64).
+   Na primeira execução traduz o exe e as DLLs do usuário e grava os blocos
+   num cache; nas seguintes só carrega o cache. Compilado só com -DATV_XL. */
 #ifdef ATV_XL
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -13,24 +13,41 @@
 #include "diag.h"
 #include "../recomp/a64/xl.h"
 
-/* funções trocadas pelo runtime (mesma lista do OVERRIDES do gen.py, só as do exe) */
-#define OVR_LIST(X) X(6950c0) X(698960) X(494520) X(4ca5a0) X(646750) X(6476a0) X(42a790)
+/* módulos que o tradutor cobre: o exe e as DLLs do próprio jogo */
+typedef struct { const char *file, *tag; uint32_t base; XlOut x; uint8_t *code; } Mod;
+static Mod mods[] = {
+    { "Pure.exe", "pure", 0, { 0 }, 0 },
+    { "fmodex.dll", "fmodex", 0x03000000u, { 0 }, 0 },
+    { "fmod_event.dll", "fmod_event", 0x03200000u, { 0 }, 0 },
+    { "binkw32.dll", "binkw32", 0x03300000u, { 0 }, 0 },
+};
+#define NMOD (sizeof mods / sizeof mods[0])
+
+GuestFn rt_xl_fn(uint32_t a) {
+    for (size_t m = 0; m < NMOD; m++) {
+        XlOut *X = &mods[m].x;
+        int lo = 0, hi = X->nfuncs;
+        while (lo < hi) { int k = (lo + hi) / 2; if (X->funcs[k].addr < a) lo = k + 1; else hi = k; }
+        if (lo < X->nfuncs && X->funcs[lo].addr == a) return (GuestFn)(mods[m].code + X->funcs[lo].off * 4);
+    }
+    return NULL;
+}
+/* funções trocadas pelo runtime (mesma lista do OVERRIDES do gen.py) */
+#define OVR_LIST(X) X(6950c0) X(698960) X(494520) X(4ca5a0) X(646750) X(6476a0) X(42a790) X(3008fdb)
 #define DECL(a) void F_##a(CPU *c);
 OVR_LIST(DECL)
 #define ENT(a) { 0x##a##u, F_##a },
 static const FuncEntry OVR[] = { OVR_LIST(ENT) };
 #define NOVR (sizeof OVR / sizeof OVR[0])
-
-static XlOut X;
-static uint8_t *code;
-GuestFn rt_xl_fn(uint32_t a) {
-    int lo = 0, hi = X.nfuncs;
-    while (lo < hi) { int m = (lo + hi) / 2; if (X.funcs[m].addr < a) lo = m + 1; else hi = m; }
-    return lo < X.nfuncs && X.funcs[lo].addr == a ? (GuestFn)(code + X.funcs[lo].off * 4) : NULL;
-}
-/* a versão original (traduzida) que cada troca chama por dentro */
+/* a versão original (traduzida) que cada troca chama por dentro, e funções
+   do jogo que o runtime chama direto pelo nome */
 #define GEN(a) void F_##a##_gen(CPU *c) { static GuestFn f; if (!f) f = rt_xl_fn(0x##a##u); f(c); }
 OVR_LIST(GEN)
+#define BYNAME(a) void F_##a(CPU *c) { static GuestFn f; if (!f) f = rt_xl_fn(0x##a##u); f(c); }
+/* só quando a DLL vem do tradutor (sem o C gerado dela) */
+#ifdef ATV_XL_DLLS
+BYNAME(300a970) BYNAME(300aa45)
+#endif
 
 /* instrução que o tradutor não soube traduzir (o código gerado passa só o endereço) */
 static void xl_unimpl(CPU *c, uint32_t a) { rt_unimpl(c, a, "instrução sem tradução A64"); }
@@ -45,47 +62,55 @@ static void prog(int d, int n) {
     if (pc / 10 != last) { last = pc / 10; fprintf(stderr, "[xl] traduzindo: %d%%\n", pc); }
 }
 
-int rt_xl_init(const char *exe, FuncEntry **out, unsigned *nout) {
-    const char *an = getenv("ATV_XL_ANALYSIS"); if (!an || !*an) an = "pure_an.txt";
+/* traduz (ou carrega do cache) o módulo de índice m; devolve as entradas da tabela de funções */
+int rt_xl_module(int m, const char *gamedir, FuncEntry **out, unsigned *nout) {
+    Mod *md = &mods[m];
+    char exe[4096], an[4096], cpath[4096];
+    snprintf(exe, sizeof exe, "%s/%s", gamedir, md->file);
+    const char *ad = getenv("ATV_XL_ANALYSIS"); if (!ad || !*ad) ad = ".";
+    snprintf(an, sizeof an, "%s/%s_an.txt", ad, md->tag);
     const char *cdir = getenv("ATV_XL_CACHE"); if (!cdir || !*cdir) cdir = ".";
-    char cpath[4096]; snprintf(cpath, sizeof cpath, "%s/pure_a64.bin", cdir);
+    snprintf(cpath, sizeof cpath, "%s/%s_a64.bin", cdir, md->tag);
     double t0 = now();
-    uint32_t id = xl_cache_id(exe, an);
-    int r = getenv("ATV_XL_REBUILD") ? -1 : xl_load(cpath, &X, id, alloc_rw);
+    XlOut *X = &md->x;
+    int r = getenv("ATV_XL_REBUILD") ? -1 : xl_load(cpath, X, xl_cache_id(exe, md->base, an), alloc_rw);
     if (r == 0) {
-        fprintf(stderr, "[xl] cache carregado: %s (%d funções, %zu KB)\n", cpath, X.nfuncs, X.size >> 10);
+        fprintf(stderr, "[xl] %s: cache carregado (%d funções, %zu KB)\n", md->file, X->nfuncs, X->size >> 10);
     } else {
         XlOut b;
         mkdir(cdir, 0755);
-        int e = xl_make_cache(exe, an, cpath, prog, &b);
-        if (e) { diag("falha", "tradutor: erro %d (exe %s, análise %s)", e, exe, an); return -1; }
-        fprintf(stderr, "[xl] tradução: %d funções, %u recusadas, %u avisos, %zu KB, %.1f s\n", b.nfuncs, b.nfail, b.nunimpl, b.size >> 10, now() - t0);
-        diag("tradutor", "Pure.exe traduzido: %d funções, %u recusadas, %.1f s", b.nfuncs, b.nfail, now() - t0);
-        X = b; X.blob = alloc_rw(b.size); memcpy(X.blob, b.blob, b.size); free(b.blob);
+        int e = xl_make_cache(exe, md->base, an, cpath, prog, &b);
+        if (e) { diag("falha", "tradutor: erro %d (%s, análise %s)", e, exe, an); return -1; }
+        fprintf(stderr, "[xl] %s: %d funções, %u recusadas, %u avisos, %zu KB, %.1f s\n", md->file, b.nfuncs, b.nfail, b.nunimpl, b.size >> 10, now() - t0);
+        diag("tradutor", "%s traduzido: %d funções, %u recusadas, %.1f s", md->file, b.nfuncs, b.nfail, now() - t0);
+        *X = b; X->blob = alloc_rw(b.size); memcpy(X->blob, b.blob, b.size); free(b.blob);
     }
     uint64_t got[XL_GOT_N]; xl_fill_got(got, M, (void *)rt_call, (void *)xl_unimpl);
-    memcpy(X.blob, got, sizeof got);
-    if (mprotect(X.blob, X.size, PROT_READ | PROT_EXEC)) { perror("mprotect"); diag("falha", "tradutor: sem permissão de execução"); return -1; }
-    __builtin___clear_cache((char *)X.blob, (char *)X.blob + X.size);
-    code = X.blob + xl_code_offset();
-    FuncEntry *e = malloc(sizeof *e * X.nfuncs);
-    for (int i = 0; i < X.nfuncs; i++) {
-        e[i].addr = X.funcs[i].addr; e[i].fn = (GuestFn)(code + X.funcs[i].off * 4);
+    memcpy(X->blob, got, sizeof got);
+    if (mprotect(X->blob, X->size, PROT_READ | PROT_EXEC)) { perror("mprotect"); diag("falha", "tradutor: sem permissão de execução"); return -1; }
+    __builtin___clear_cache((char *)X->blob, (char *)X->blob + X->size);
+    md->code = X->blob + xl_code_offset();
+    FuncEntry *e = malloc(sizeof *e * (X->nfuncs ? X->nfuncs : 1));
+    for (int i = 0; i < X->nfuncs; i++) {
+        e[i].addr = X->funcs[i].addr; e[i].fn = (GuestFn)(md->code + X->funcs[i].off * 4);
         for (size_t k = 0; k < NOVR; k++) if (OVR[k].addr == e[i].addr) e[i].fn = OVR[k].fn;
     }
-    *out = e; *nout = X.nfuncs;
-    fprintf(stderr, "[xl] pronto em %.2f s\n", now() - t0);
+    *out = e; *nout = X->nfuncs;
     return 0;
 }
 
 /* diagnóstico: endereço do host dentro do código traduzido -> função x86 */
 int rt_xl_describe(uintptr_t pc, char *out, size_t n) {
-    if (!code || pc < (uintptr_t)code || pc >= (uintptr_t)X.blob + X.size) return 0;
-    uint32_t off = (uint32_t)((pc - (uintptr_t)code) / 4);
-    int best = -1;   /* funcs está ordenado por endereço x86, não por posição: busca linear */
-    for (int i = 0; i < X.nfuncs; i++) if (X.funcs[i].off <= off && (best < 0 || X.funcs[i].off > X.funcs[best].off)) best = i;
-    if (best < 0) return 0;
-    snprintf(out, n, "(código traduzido: função x86 0x%08x + instrução A64 %u, posição 0x%x)", X.funcs[best].addr, off - X.funcs[best].off, off * 4);
-    return 1;
+    for (size_t m = 0; m < NMOD; m++) {
+        XlOut *X = &mods[m].x; uint8_t *code = mods[m].code;
+        if (!code || pc < (uintptr_t)code || pc >= (uintptr_t)X->blob + X->size) continue;
+        uint32_t off = (uint32_t)((pc - (uintptr_t)code) / 4);
+        int best = -1;   /* funcs está ordenado por endereço x86, não por posição: busca linear */
+        for (int i = 0; i < X->nfuncs; i++) if (X->funcs[i].off <= off && (best < 0 || X->funcs[i].off > X->funcs[best].off)) best = i;
+        if (best < 0) return 0;
+        snprintf(out, n, "(código traduzido de %s: função x86 0x%08x + instrução A64 %u)", mods[m].file, X->funcs[best].addr, off - X->funcs[best].off);
+        return 1;
+    }
+    return 0;
 }
 #endif

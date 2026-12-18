@@ -14,7 +14,7 @@ uint8_t *M;
 /* Tabelas de funções recompiladas, uma por módulo (o exe e as DLLs do
    próprio jogo). Módulos não gerados ficam com símbolo fraco nulo. */
 extern const FuncTable g_table_pure __attribute__((weak));
-int rt_xl_init(const char *exe, FuncEntry **out, unsigned *n);
+int rt_xl_module(int m, const char *gamedir, FuncEntry **out, unsigned *n);
 extern const FuncTable g_table_fmodex __attribute__((weak));
 extern const FuncTable g_table_fmod_event __attribute__((weak));
 extern const FuncTable g_table_binkw32 __attribute__((weak));
@@ -25,20 +25,20 @@ static int fe_cmp(const void *a, const void *b) {
     uint32_t x = ((const FuncEntry *)a)->addr, y = ((const FuncEntry *)b)->addr;
     return x < y ? -1 : x > y;
 }
-static void merge_tables(const char *exe) {
+static void merge_tables(const char *gamedir) {
     const FuncTable *t[] = { &g_table_pure, &g_table_fmodex, &g_table_fmod_event, &g_table_binkw32 };
     unsigned n = 0;
-    FuncEntry *xf = NULL; unsigned nx = 0;
+    FuncEntry *xf[4] = { 0 }; unsigned nx[4] = { 0 };
 #ifdef ATV_XL
-    /* sem o C gerado do exe: tradução A64 feita no aparelho */
-    if (!t[0] && rt_xl_init(exe, &xf, &nx)) { fprintf(stderr, "[rt] tradução do exe falhou\n"); exit(6); }
+    /* módulo sem o C gerado: tradução A64 feita no aparelho */
+    for (int i = 0; i < 4; i++)
+        if (!t[i] && rt_xl_module(i, gamedir, &xf[i], &nx[i])) { fprintf(stderr, "[rt] tradução do módulo %d falhou\n", i); exit(6); }
 #else
-    (void)exe;
+    (void)gamedir;
 #endif
-    for (size_t i = 0; i < 4; i++) if (t[i]) n += t[i]->n;
-    n += nx;
+    for (size_t i = 0; i < 4; i++) n += t[i] ? t[i]->n : nx[i];
     g_funcs = malloc(n * sizeof *g_funcs);
-    if (nx) { memcpy(g_funcs, xf, nx * sizeof *g_funcs); g_nfuncs = nx; free(xf); }
+    for (int i = 0; i < 4; i++) if (nx[i]) { memcpy(g_funcs + g_nfuncs, xf[i], nx[i] * sizeof *g_funcs); g_nfuncs += nx[i]; free(xf[i]); }
     for (size_t i = 0; i < 4; i++) if (t[i]) { memcpy(g_funcs + g_nfuncs, t[i]->funcs, t[i]->n * sizeof *g_funcs); g_nfuncs += t[i]->n; }
     qsort(g_funcs, g_nfuncs, sizeof *g_funcs, fe_cmp);
 }
@@ -495,11 +495,13 @@ int main(int argc, char **argv) {
     g_trace_calls = getenv("ATV_TRACE_CALLS") != NULL;
     char exe[4096];
     snprintf(exe, sizeof exe, "%s/Pure.exe", argv[1]);
-    merge_tables(exe);
+    merge_tables(argv[1]);
     imp_init();
     /* DLLs do jogo: carregadas na ordem de dependência */
     for (size_t i = 0; i < NMODS; i++) {
+#ifndef ATV_XL   /* com o tradutor, toda DLL do jogo é traduzida */
         if (!mods[i].table) continue;
+#endif
         char p[4096];
         snprintf(p, sizeof p, "%s/%s", argv[1], mods[i].name);
         load_pe(p, mods[i].base);

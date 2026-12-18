@@ -34,7 +34,7 @@ int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt,
     Xl *x = calloc(1, sizeof *x);
     if (xl_init(x, im->mem)) { free(c.isf); free(x); return -1; }
     x->user = &c; x->is_func = b_is_func; x->jt = b_jt; x->is_override = b_ovr;
-    for (int i = 0; i < im->nsec && x->ncode < 4; i++)
+    for (int i = 0; i < im->nsec && x->ncode < 16; i++)
         if (im->sec[i].flags & 0x20000000u) { x->code_lo[x->ncode] = im->sec[i].va; x->code_hi[x->ncode] = im->sec[i].va + im->sec[i].vsize; x->ncode++; }
     x->img_lo = im->base; x->img_hi = im->base + im->size;
     for (int i = 0; i < roots->n; i++) {
@@ -128,24 +128,25 @@ static uint32_t file_hash(const char *p, uint32_t h) {
     while ((n = fread(buf, 1, sizeof buf, f)) > 0) h = xl_hash(buf, n, h);
     fclose(f); return h;
 }
-uint32_t xl_cache_id(const char *exe, const char *an) {
-    return file_hash(an, file_hash(exe, xl_hash((const uint8_t *)XL_REV, strlen(XL_REV), 0)));
+uint32_t xl_cache_id(const char *exe, uint32_t base, const char *an) {
+    uint32_t h = file_hash(an, file_hash(exe, xl_hash((const uint8_t *)XL_REV, strlen(XL_REV), 0)));
+    return xl_hash((const uint8_t *)&base, 4, h);
 }
 
-/* funções do Pure.exe trocadas pelo runtime (OVERRIDES do gen.py, só as do exe):
+/* funções trocadas pelo runtime (OVERRIDES do gen.py):
    chamadas para elas sempre passam pelo rt_call */
-const uint32_t XL_PURE_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0 };
-int xl_pure_is_ovr(uint32_t a) { for (int i = 0; XL_PURE_OVR[i]; i++) if (XL_PURE_OVR[i] == a) return 1; return 0; }
+const uint32_t XL_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x3008fdb, 0 };
+int xl_is_ovr(uint32_t a) { for (int i = 0; XL_OVR[i]; i++) if (XL_OVR[i] == a) return 1; return 0; }
 
 /* tudo de uma vez: lê o exe e a análise, descobre, traduz e grava o cache */
-int xl_make_cache(const char *exe, const char *an, const char *out, void (*progress)(int, int), XlOut *res) {
+int xl_make_cache(const char *exe, uint32_t base, const char *an, const char *out, void (*progress)(int, int), XlOut *res) {
     XlImage im; uint8_t *al;
-    if (xl_pe_load(exe, &im, &al)) return -1;
+    if (xl_pe_load_at(exe, base, &im, &al)) return -1;
     XlSet angr, fset, roots; XlJt *jt; int njt;
     if (xl_read_analysis(an, &angr, &jt, &njt)) { free(al); return -2; }
     xl_scan(&im, &angr, &fset, &roots);
-    int r = xl_build(&im, &roots, &fset, jt, njt, xl_pure_is_ovr, progress, res);
-    if (!r && out && xl_save(out, res, xl_cache_id(exe, an))) r = -3;
+    int r = xl_build(&im, &roots, &fset, jt, njt, xl_is_ovr, progress, res);
+    if (!r && out && xl_save(out, res, xl_cache_id(exe, base, an))) r = -3;
     free(al); free(im.exp); free(angr.v); free(fset.v); free(roots.v);
     for (int i = 0; i < njt; i++) free(jt[i].t);
     free(jt);

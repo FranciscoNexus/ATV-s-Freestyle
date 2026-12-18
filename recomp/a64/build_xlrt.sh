@@ -12,10 +12,12 @@ O=$(mktemp -d)
 XLDEF=-DATV_XL; EXTRA=""
 # REF=1: referência com o C gerado do exe (gen-*.o) em vez do tradutor
 if [ -n "${REF:-}" ]; then XLDEF=""; EXTRA=$(ls "$DLLOBJ"/gen-*.o); fi
+# DLLS=1: as DLLs também vêm do tradutor (nenhum C gerado)
+DLLC="$DLLOBJ/gen_*-*.o"; if [ -n "${DLLS:-}" ]; then XLDEF="$XLDEF -DATV_XL_DLLS"; DLLC=""; fi
 CF="-std=gnu11 -O2 -g -fno-strict-aliasing -fwrapv -w -DATV_HEADLESS $XLDEF -I$R/runtime -I$CSINC"
 for f in rt diag imports input_null hlsl_mini overrides gfxpatch d3d9_null xlrt; do $CC $CF -c "$R/runtime/$f.c" -o "$O/rt_$f.o" & done
 for f in xl xl_link xl_scan xl_pe xl_build helpers x87_helpers misc_helpers; do $CC $CF -c "$R/recomp/a64/$f.c" -o "$O/xl_$f.o" & done
 wait
-$CC -static -o "$OUT" "$O"/*.o "$DLLOBJ"/gen_*-*.o $EXTRA "$CS" -lm -ldl
+$CC -static -o "$OUT" "$O"/*.o $DLLC $EXTRA "$CS" -lm -ldl
 rm -rf "$O"
 echo "ok: $OUT"

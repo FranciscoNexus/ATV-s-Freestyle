@@ -20,7 +20,7 @@ struct Xl {
     Code code;
     int (*is_func)(Xl *, uint32_t);
     int (*jt)(Xl *, uint32_t jmp_addr, const uint32_t **targets);   /* tabela de salto conhecida */
-    uint32_t code_lo[4], code_hi[4]; int ncode;                       /* seções executáveis */
+    uint32_t code_lo[16], code_hi[16]; int ncode;                       /* seções executáveis */
     uint32_t img_lo, img_hi;                                          /* imagem inteira */
     void *user;
     struct { uint32_t addr, off; } *funcs; int nfuncs, capfuncs;
@@ -55,7 +55,7 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
 
 /* módulo inteiro (xl_build.c) */
 #define XL_CACHE_VER 1
-#define XL_REV "xl-2"   /* mude quando o tradutor mudar: invalida os caches */
+#define XL_REV "xl-3"   /* mude quando o tradutor mudar: invalida os caches */
 typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
 typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
 int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,
@@ -65,6 +65,8 @@ int xl_load(const char *path, XlOut *o, uint32_t id, void *(*alloc_exec)(size_t)
 uint32_t xl_hash(const uint8_t *p, size_t n, uint32_t h);
 int xl_read_analysis(const char *path, XlSet *angr, XlJt **jt, int *njt);
 void xl_fill_got(uint64_t *got, void *mem, void *call, void *unimpl);
-uint32_t xl_cache_id(const char *exe, const char *an);
-int xl_pure_is_ovr(uint32_t a);
-int xl_make_cache(const char *exe, const char *an, const char *out, void (*progress)(int, int), XlOut *res);
+uint32_t xl_cache_id(const char *exe, uint32_t base, const char *an);
+int xl_is_ovr(uint32_t a);
+/* base 0 = endereço preferido do PE */
+int xl_make_cache(const char *exe, uint32_t base, const char *an, const char *out, void (*progress)(int, int), XlOut *res);
+int xl_pe_load_at(const char *path, uint32_t base, XlImage *im, uint8_t **alloc);

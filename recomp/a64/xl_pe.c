@@ -9,7 +9,7 @@
 static uint32_t r32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t r16(const uint8_t *p) { return p[0] | p[1] << 8; }
 
-int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc) {
+int xl_pe_load_at(const char *path, uint32_t want, XlImage *im, uint8_t **alloc) {
     memset(im, 0, sizeof *im);
     FILE *f = fopen(path, "rb"); if (!f) return -1;
     fseek(f, 0, SEEK_END); long fl = ftell(f); fseek(f, 0, SEEK_SET);
@@ -21,7 +21,8 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc) {
     if (pe + 0xf8 > (uint32_t)fl || r32(fb + pe) != 0x4550) { free(fb); return -2; }
     const uint8_t *fh = fb + pe + 4, *oh = fh + 20;
     int nsec = r16(fh + 2), ohs = r16(fh + 16);
-    uint32_t base = r32(oh + 28), isize = r32(oh + 56), hsize = r32(oh + 60);
+    uint32_t pref = r32(oh + 28), isize = r32(oh + 56), hsize = r32(oh + 60);
+    uint32_t base = want ? want : pref;
     im->base = base; im->size = isize; im->entry = base + r32(oh + 16);
     uint8_t *m = calloc(isize, 1);
     memcpy(m, fb, hsize < (uint32_t)fl ? hsize : (uint32_t)fl);
@@ -51,8 +52,24 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc) {
             }
         }
     }
+    /* DLL fora do endereço preferido: aplica as realocações (só HIGHLOW em PE32) */
+    uint32_t rrva = r32(oh + 136), rsz = r32(oh + 140);
+    if (base != pref && rrva && rrva + rsz <= isize) {
+        uint32_t d = base - pref, p = rrva;
+        while (p + 8 <= rrva + rsz) {
+            uint32_t page = r32(m + p), bs = r32(m + p + 4);
+            if (bs < 8 || p + bs > rrva + rsz) break;
+            for (uint32_t k = 8; k + 2 <= bs; k += 2) {
+                uint16_t e = r16(m + p + k);
+                uint32_t at = page + (e & 0xfff);
+                if (e >> 12 == 3 && at + 4 <= isize) { uint32_t v = r32(m + at) + d; memcpy(m + at, &v, 4); }
+            }
+            p += bs;
+        }
+    }
     free(fb);
     *alloc = m;
     im->mem = m - base;
     return 0;
 }
+int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc) { return xl_pe_load_at(path, 0, im, alloc); }
