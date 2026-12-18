@@ -5,7 +5,7 @@
       reagir tarde (o que faz o frametime oscilar).
    2) Afinidade: a thread do jogo e a thread de comandos da DXVK ficam só nos
       núcleos grandes; nos pequenos um quadro pode levar o dobro.
-   ATV_NOHINT=1 desliga os dois. */
+   Só com ATV_PACING=1 (menu "Ritmo estável"); ATV_NOHINT=1 desliga. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
@@ -101,7 +101,8 @@ void perf_frame_end(double hz) {
     if (g_state < 0) return;
     int64_t t = now_ns();
     if (g_state == 0) {
-        if (getenv("ATV_NOHINT")) { g_state = -1; return; }
+        const char *pc = getenv("ATV_PACING");
+        if (getenv("ATV_NOHINT") || !(pc && *pc == '1')) { g_state = -1; return; }
         void *h = dlopen("libandroid.so", RTLD_NOW);
         if (h) {
             ph_get = (getManager_t)dlsym(h, "APerformanceHint_getManager");

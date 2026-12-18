@@ -258,6 +258,24 @@ void F_42a790(CPU *c) {
          gpu ? gpu : "?", tier ? "alta" : "baixa", tier ? "sim" : "não", w ? w : 1024, w ? h : 768);
 }
 
+/* 0x42af80 (thiscall, 1 arg: o leitor/gravador): lê ou grava as opções de
+   vídeo do perfil (GfxScreenResolutionWidth/Height em this+0x114/0x118).
+   Perfis antigos guardam 1280x720 (16:9), que no celular sai esticado. Se a
+   altura existe na lista de resoluções (que segue a proporção da tela),
+   troca a largura pela da lista: o jogo usa campo de visão vertical, então
+   a imagem fica mais larga dos lados, sem esticar. */
+void F_42af80_gen(CPU *c);
+void F_42af80(CPU *c) {
+    uint32_t self = c->ecx;
+    F_42af80_gen(c);
+    if (!self || getenv("ATV_ASPECT_16_9")) return;
+    uint32_t w = RD32(self + 0x114), h = RD32(self + 0x118), mw = h ? rt_mode_width(h) : 0;
+    if (mw && w != mw) {
+        WR32(self + 0x114, mw);
+        diag("estado", "resolução do perfil %ux%u -> %ux%u (formato da tela)", w, h, mw, h);
+    }
+}
+
 /* 0x4e17b0 (thiscall, 1 arg): máquina de estados da corrida, chamada a cada
    quadro enquanto há uma corrida. Estado em this+8: 0 RESET, 1 LEVEL_INTRO,
    2 PLAYER_INTRO, 3 PLAYER_INTRO_COUNTDOWN, 4 RACING_WAITING_FOR_PLAYERS,
@@ -279,6 +297,7 @@ void F_4e17b0(CPU *c) {
     if (st != g_race_st) diag("corrida", "estado da corrida: %d", st);
     g_race_st = st;
     g_race_t = mono();
+    { extern volatile int rt_prof_tag; rt_prof_tag = st >= 3 && st <= 6; }   /* perfil: amostras da corrida */
 }
 int rt_race_state(void) {
     if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;

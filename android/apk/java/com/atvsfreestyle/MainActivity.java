@@ -52,7 +52,7 @@ public class MainActivity extends SDLActivity {
             if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
             if (save.isDirectory() && save.canWrite()) android.system.Os.setenv("ATV_SAVE_DIR", save.getAbsolutePath(), true);
             if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
-            if (!prefs.getBoolean("pacing", true)) android.system.Os.setenv("ATV_PACING", "0", true);
+            android.system.Os.setenv("ATV_PACING", prefs.getBoolean("pacing", false) ? "1" : "0", true);
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
             int tier = Hardware.tier(this, prefs);
             android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
@@ -61,6 +61,11 @@ public class MainActivity extends SDLActivity {
                 android.system.Os.setenv("ATV_XL_ANALYSIS", xd, true);
                 android.system.Os.setenv("ATV_XL_CACHE", xd, true);
             }
+            try {   /* tamanho real da tela (o SDL ainda não sabe quando o jogo pede a lista de resoluções) */
+                android.graphics.Point sz = new android.graphics.Point();
+                getWindowManager().getDefaultDisplay().getRealSize(sz);
+                if (sz.x > 0 && sz.y > 0) android.system.Os.setenv("ATV_SCREEN", sz.x + "x" + sz.y, true);
+            } catch (Throwable e) { }
             android.system.Os.setenv("ATV_GPU_NAME", prefs.getString("gpu", "") + " | RAM " + prefs.getLong("ram_gb", 0) + " GB", true);
         } catch (Throwable e) { }
         super.onCreate(savedInstanceState);
@@ -161,7 +166,7 @@ public class MainActivity extends SDLActivity {
             profItem.setText(profLabel());
         });
         pacingItem = item(pacingLabel(), v -> {
-            prefs.edit().putBoolean("pacing", !prefs.getBoolean("pacing", true)).apply();
+            prefs.edit().putBoolean("pacing", !prefs.getBoolean("pacing", false)).apply();
             pacingItem.setText(pacingLabel());
         });
         padItem = item(padLabel(), v -> {
@@ -174,12 +179,8 @@ public class MainActivity extends SDLActivity {
             try { android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true); } catch (Exception e) { }
             padItem.setText(padLabel());
         });
-        gradeItem = item(gradeLabel(), v -> {
-            int g = (prefs.getInt("grade", 0) + 1) % 3;
-            prefs.edit().putInt("grade", g).apply();
-            applyGrade();
-            gradeItem.setText(gradeLabel());
-        });
+        /* filtro de cor: fora do menu por enquanto, imagem sempre original */
+        prefs.edit().putInt("grade", 0).apply();
         applyGrade();
         shadowItem = item(shadowLabel(), v -> {
             int k = (prefs.getInt("sombra", 0) + 1) % 3;
@@ -386,7 +387,7 @@ public class MainActivity extends SDLActivity {
     }
     private ScrollView panel;
     /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */
-    private String pacingLabel() { return "Ritmo estável dos quadros: " + (prefs.getBoolean("pacing", true) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
+    private String pacingLabel() { return "Ritmo estável dos quadros: " + (prefs.getBoolean("pacing", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String profLabel() { return "Medir uso do processador: " + (prefs.getBoolean("prof", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
 

@@ -352,6 +352,15 @@ static float g_psc[256][4];
 static Obj *g_cur_ps;
 static int idx_CreatePS = -1, idx_SetPS = -1, idx_SetPSC = -1;
 extern "C" void rt_set_shadow_boost(float v) { g_shadow_boost.store(v); }
+/* o realce vale só durante a corrida: nos menus a imagem fica original */
+extern "C" int rt_race_state(void);
+static float boost_now(void) {
+    float k = g_shadow_boost.load();
+    if (k <= 0) return 0.0f;
+    static unsigned n; static int racing;
+    if ((n++ & 255) == 0) racing = rt_race_state();   /* consulta o relógio só de vez em quando */
+    return racing ? k : 0.0f;
+}
 
 static void ps_parse_ctab(Obj *s, uint32_t fn) {
     if (!fn) return;
@@ -417,7 +426,7 @@ static void s_SetPixelShader(CPU *c, Obj *o) {
     Obj *prev = g_cur_ps, *next = ARG(1) ? obj_of(ARG(1)) : nullptr;
     generic(c, o, idx_SetPS, IFACES[K_DEV].sig[idx_SetPS]);
     g_cur_ps = next;
-    float k = g_shadow_boost.load();
+    float k = boost_now();
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
     if (ps_boosts(prev) && prev != next) ps_apply(dev, prev, 0);   /* devolve os valores originais */
     if (k > 0 && ps_boosts(next)) ps_apply(dev, next, k);
@@ -429,7 +438,7 @@ static void s_SetPixelShaderConstantF(CPU *c, Obj *o) {
         memcpy(g_psc[start], M + data, n * 16);
     }
     generic(c, o, idx_SetPSC, IFACES[K_DEV].sig[idx_SetPSC]);
-    float k = g_shadow_boost.load();
+    float k = boost_now();
     Obj *s = g_cur_ps;
     if (k > 0 && ps_boosts(s)) {
         auto in = [&](int r) { return r >= 0 && (uint32_t)r >= start && (uint32_t)r < start + cnt; };
@@ -484,6 +493,10 @@ static void init_modes(void) {
     SDL_DisplayMode dm;
     if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0) {
         nw = (uint32_t)(dm.w > dm.h ? dm.w : dm.h); nh = (uint32_t)(dm.w > dm.h ? dm.h : dm.w);
+    }
+    if (!nw || !nh) {   /* no celular o app informa a tela (o SDL pode ainda não ter vídeo) */
+        unsigned a = 0, b = 0; const char *e = getenv("ATV_SCREEN");
+        if (e && sscanf(e, "%ux%u", &a, &b) == 2 && a && b) { nw = a > b ? a : b; nh = a > b ? b : a; }
     }
     double asp = 16.0 / 9.0;
 #ifdef __ANDROID__

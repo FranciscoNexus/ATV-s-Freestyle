@@ -274,8 +274,22 @@ static void k_GetCurrentProcess(CPU *c) { RET_STD(0, 0xFFFFFFFFu); }
 static void k_GetCurrentThread(CPU *c) { RET_STD(0, 0xFFFFFFFEu); }
 static void k_GetTickCount(CPU *c) { RET_STD(0, (uint32_t)(now_ns() / 1000000ull)); }
 static void w_timeGetTime(CPU *c) { RET_STD(0, (uint32_t)(now_ns() / 1000000ull)); }
+/* o jogo lê o relógio de alta precisão muitas vezes por quadro (cronômetros
+   internos): no ARM64 lê direto o contador do processador (cntvct_el0, sem
+   chamar o sistema), que é monotônico e tem frequência fixa (cntfrq_el0) */
+#if defined(__aarch64__)
+static uint64_t cnt_freq(void) { static uint64_t f; if (!f) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f; }
+static void k_QueryPerformanceCounter(CPU *c) {
+    uint64_t v; __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
+    uint64_t p = g_pause_ns;   /* tempo congelado pelo menu não conta */
+    if (p) v -= (uint64_t)((unsigned __int128)p * cnt_freq() / 1000000000u);
+    WR64(ARG(0), v); RET_STD(1, 1);
+}
+static void k_QueryPerformanceFrequency(CPU *c) { WR64(ARG(0), cnt_freq()); RET_STD(1, 1); }
+#else
 static void k_QueryPerformanceCounter(CPU *c) { WR64(ARG(0), now_ns() / 100ull); RET_STD(1, 1); }
 static void k_QueryPerformanceFrequency(CPU *c) { WR64(ARG(0), 10000000ull); RET_STD(1, 1); }
+#endif
 static void k_GetSystemTimeAsFileTime(CPU *c) {
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
     uint64_t ft = ((uint64_t)ts.tv_sec + 11644473600ull) * 10000000ull + (uint64_t)ts.tv_nsec / 100;

@@ -47,6 +47,8 @@ static void on_fatal(int sig, siginfo_t *si, void *uc);
 #include <ucontext.h>
 #define PROF_MAX (1u << 22)
 static uint64_t *prof_buf; static volatile uint32_t prof_n;
+/* marca das amostras (bits 32+ da thread): 1 = corrida em andamento */
+volatile int rt_prof_tag;
 static char prof_path[1200];
 static void on_prof(int sig, siginfo_t *si, void *ucv) {
     (void)sig; (void)si;
@@ -61,7 +63,7 @@ static void on_prof(int sig, siginfo_t *si, void *ucv) {
     static __thread uint64_t tid;
     if (!tid) { int e = errno; tid = (uint64_t)syscall(SYS_gettid); errno = e; }
     uint32_t i = __atomic_fetch_add(&prof_n, 1, __ATOMIC_RELAXED);
-    if (i < PROF_MAX / 2) { prof_buf[2 * i] = tid; prof_buf[2 * i + 1] = pc; }
+    if (i < PROF_MAX / 2) { prof_buf[2 * i] = tid | ((uint64_t)rt_prof_tag << 32); prof_buf[2 * i + 1] = pc; }
 }
 static void prof_start(const char *dir);
 void rt_xl_ranges(FILE *out) __attribute__((weak));

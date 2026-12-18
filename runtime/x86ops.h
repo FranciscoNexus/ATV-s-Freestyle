@@ -298,10 +298,17 @@ DEF_CMPXCHG(32, uint32_t, 0xFFFFFFFFu)
 #define ST(i) (c->st[(c->top + (i)) & 7u])
 static inline void FPUSH(CPU *c, double v) { c->top = (c->top - 1) & 7u; c->st[c->top] = v; }
 static inline void FPOP(CPU *c) { c->top = (c->top + 1) & 7u; }
+#ifdef ATV_TSO
+static inline double LDF32(uint32_t a) { uint32_t u = RD32(a); float f; memcpy(&f, &u, 4); return f; }
+static inline double LDF64(uint32_t a) { uint64_t u = RD64(a); double d; memcpy(&d, &u, 8); return d; }
+static inline void STF32(uint32_t a, double v) { float f = (float)v; uint32_t u; memcpy(&u, &f, 4); WR32(a, u); }
+static inline void STF64(uint32_t a, double v) { uint64_t u; memcpy(&u, &v, 8); WR64(a, u); }
+#else
 static inline double LDF32(uint32_t a) { float f; memcpy(&f, M + a, 4); return f; }
 static inline double LDF64(uint32_t a) { double d; memcpy(&d, M + a, 8); return d; }
 static inline void STF32(uint32_t a, double v) { float f = (float)v; memcpy(M + a, &f, 4); }
 static inline void STF64(uint32_t a, double v) { memcpy(M + a, &v, 8); }
+#endif
 static inline double LDF80(uint32_t a) {
     uint64_t mant = RD64(a); uint16_t se = RD16(a + 8);
     int sign = se >> 15, exp = se & 0x7FFF;
