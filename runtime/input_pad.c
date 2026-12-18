@@ -82,13 +82,27 @@ static void type_keys(uint8_t *keys) {
     if (i >= t_qn) { t_qi = t_qn; return; }
     if (el - i * 0.070 < 0.040) { keys[t_q[i].dik] = 0x80; if (t_q[i].shift) keys[0x2A] = 0x80; }
 }
+/* com uma caixa de texto aberta o jogo só sai dela pelos caracteres Enter
+   (13, confirma) e Esc (27, cancela): o A e o B do toque ou do controle viram
+   esses caracteres */
+int rt_text_active(void) __attribute__((weak));
+void rt_post_message(uint32_t msg, uint32_t wp, uint32_t lp) __attribute__((weak));
+static void text_enter_edge(int src, int btn) {
+    static int prev[2];
+    int now = btn & (B_A | B_B), edge = now & ~prev[src];
+    prev[src] = now;
+    if (!edge || !rt_text_active || !rt_post_message || !rt_text_active()) return;
+    if (edge & B_A) rt_post_message(0x102, 13, 1);        /* confirma */
+    else if (edge & B_B) rt_post_message(0x102, 27, 1);   /* cancela */
+}
 #ifdef __ANDROID__
 #include <jni.h>
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeTouch(JNIEnv *e, jclass c,
         jint btn, jint lx, jint ly, jint lt, jint rt, jint rx, jint ry) {
-    (void)e; (void)c; t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt; t_rx = rx; t_ry = ry;
+    (void)e; (void)c;
+    text_enter_edge(1, btn);
+    t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt; t_rx = rx; t_ry = ry;
 }
-void rt_post_message(uint32_t msg, uint32_t wp, uint32_t lp);  /* imports.c */
 int rt_text_active(void);
 /* o texto vai como WM_CHAR pela fila de mensagens da janela (o WndProc do
    jogo entrega à caixa de texto ativa); quando a fila esvazia, um Enter pelo
@@ -105,7 +119,7 @@ JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeType(JNIEnv *e
         rt_post_message(0x102, cp, 1);
     }
     (*e)->ReleaseStringUTFChars(e, js, s);
-    t_q[0].dik = 0x1C; t_q[0].shift = 0; t_qi = 0; t_qn = 0; t_enter_wait = 1;
+    rt_post_message(0x102, 13, 1);   /* Enter: a caixa de texto do jogo só fecha com o caractere 13 */
 }
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeTextActive(JNIEnv *e, jclass c) {
     (void)e; (void)c; return rt_text_active();
@@ -172,6 +186,7 @@ static void fill_state(uint32_t p) {
         if (k[SDL_SCANCODE_Q]) btn |= B_LB;
         if (k[SDL_SCANCODE_E]) btn |= B_RB;
     }
+    text_enter_edge(0, btn);
     { int tb = t_btn & ~B_START;
       btn |= (uint16_t)tb;
       lx = absmax(lx, t_lx); ly = absmax(ly, -t_ly);

@@ -824,12 +824,13 @@ static void u_DispatchMessageA(CPU *c) {
     }
     RET_STD(1, r);
 }
-/* 1 = o jogo está com uma caixa de texto aberta esperando digitação
-   (objeto da janela em 0x8f70b4, campo +0x1324: o WndProc só repassa
-   WM_CHAR quando ele está ligado) */
+/* 1 = o jogo está com uma caixa de texto aberta esperando digitação: o
+   objeto da janela (0x8f70b4) guarda em +0x158c quem recebe os WM_CHAR
+   (zero = ninguém). Na caixa de texto (0x641610): 13 confirma,
+   27 cancela, 8 apaga. */
 int rt_text_active(void) {
     uint32_t o = RD32(0x8f70b4u);
-    return o && RD8(o + 0x1324u) ? 1 : 0;
+    return o && RD32(o + 0x158cu) ? 1 : 0;
 }
 static void u_DefWindowProcA(CPU *c) { RET_STD(4, 0); }
 static void u_PostQuitMessage(CPU *c) { RET_STD(1, 0); }
