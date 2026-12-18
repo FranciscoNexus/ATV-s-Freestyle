@@ -127,3 +127,18 @@ void F_494520(CPU *c) {
         WR32(self + 0x90, 1);
     F_494520_gen(c);
 }
+
+/* Resposta da caixa "Are you sure you want to quit?" do menu principal
+   (1 = sim). No PC o jogo desmonta tudo (FMOD, threads) antes de sair, e aqui
+   esse desmonte trava. O save já está gravado nesse ponto, então ao confirmar
+   o processo sai direto, como o "Sair do jogo" do menu lateral. */
+#include <unistd.h>
+void F_4ca5a0_gen(CPU *c);
+void F_4ca5a0(CPU *c) {
+    if (RD32(c->esp + 4) == 1 && !getenv("ATV_QUIT_NORMAL")) {
+        diag("estado", "Quit confirmado no menu do jogo: saindo");
+        fflush(NULL);
+        _exit(0);
+    }
+    F_4ca5a0_gen(c);
+}

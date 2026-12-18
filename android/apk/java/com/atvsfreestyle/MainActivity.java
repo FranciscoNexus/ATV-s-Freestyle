@@ -25,7 +25,7 @@ import org.libsdl.app.SDLActivity;
 
    Menu lateral do app: Select no controle, botão voltar do Android ou arrastar
    o dedo a partir da borda esquerda congelam o jogo e abrem o menu (painel de
-   desempenho, layout do painel, medição, sair; atalho e troca de pasta ficam
+   desempenho, medição, sair; atalho e troca de pasta ficam
    no toque longo do ícone). Start fica com o jogo (Esc). */
 public class MainActivity extends SDLActivity {
     static native void nativeSetMenu(boolean open);
@@ -63,8 +63,17 @@ public class MainActivity extends SDLActivity {
         try {
             hud = new HudOverlay(this);
             hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
-            addContentView(hud, hudParams(prefs.getBoolean("hud_col", false)));
+            addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
             hud.setColumn(prefs.getBoolean("hud_col", false));
+            hud.setListener((col, x, y) -> prefs.edit().putBoolean("hud_col", col)
+                .putFloat("hud_x", x).putFloat("hud_y", y).apply());
+            /* posição salva; na primeira vez, centralizado no topo */
+            hud.post(() -> {
+                View p = (View) hud.getParent();
+                float dx = p != null ? (p.getWidth() - hud.getWidth()) / 2f : 0;
+                hud.clampTo(prefs.getFloat("hud_x", dx), prefs.getFloat("hud_y", 0));
+            });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
             buildMenu();
         } catch (Exception e) { }
@@ -87,16 +96,6 @@ public class MainActivity extends SDLActivity {
             }
         });
         return v;
-    }
-
-    private FrameLayout.LayoutParams hudParams(boolean col) {
-        if (col) {
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
-            lp.leftMargin = (int) (24 * dp); lp.topMargin = (int) (12 * dp);
-            return lp;
-        }
-        return new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
     }
 
     private TextView item(String text, View.OnClickListener l) {
@@ -136,18 +135,11 @@ public class MainActivity extends SDLActivity {
         hudItem = item(hudLabel(), v -> {
             boolean on = !prefs.getBoolean("hud", true);
             prefs.edit().putBoolean("hud", on).apply();
-            if (hud != null) hud.setVisibility(on ? View.VISIBLE : View.GONE);
-            hudItem.setText(hudLabel());
+            hudItem.setText(hudLabel());   /* aparece/some ao fechar o menu */
         });
         profItem = item(profLabel(), v -> {
             prefs.edit().putBoolean("prof", !prefs.getBoolean("prof", false)).apply();
             profItem.setText(profLabel());
-        });
-        layoutItem = item(layoutLabel(), v -> {
-            boolean col = !prefs.getBoolean("hud_col", false);
-            prefs.edit().putBoolean("hud_col", col).apply();
-            if (hud != null) { hud.setLayoutParams(hudParams(col)); hud.setColumn(col); }
-            layoutItem.setText(layoutLabel());
         });
         padItem = item(padLabel(), v -> {
             /* automático -> PC -> Xbox -> PlayStation -> automático */
@@ -185,7 +177,7 @@ public class MainActivity extends SDLActivity {
         addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView profItem, layoutItem, padItem, gradeItem, shadowItem;
+    private TextView profItem, padItem, gradeItem, shadowItem;
     static native void nativeSetShadowBoost(float k);
     /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
     private void applyShadow() {
@@ -232,7 +224,6 @@ public class MainActivity extends SDLActivity {
         return "Botões na tela: " + (p.equals("auto") ? "automático (" + n + ")" : n) + " (vale nas próximas telas)";
     }
     private ScrollView panel;
-    private String layoutLabel() { return "Layout do painel: " + (prefs.getBoolean("hud_col", false) ? "coluna" : "linha"); }
     /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */
     private String profLabel() { return "Medir uso do processador: " + (prefs.getBoolean("prof", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
@@ -241,6 +232,9 @@ public class MainActivity extends SDLActivity {
         if (menu == null || menuOpen) return;
         menuOpen = true;
         try { nativeSetMenu(true); } catch (Throwable e) { }
+        /* o painel de desempenho some enquanto o menu está aberto (por cima
+           dele o menu aparecia cortado) */
+        if (hud != null) hud.setVisibility(View.GONE);
         panel.setVisibility(View.VISIBLE);
         panel.setTranslationX(-300 * dp);
         panel.scrollTo(0, 0);
@@ -251,7 +245,10 @@ public class MainActivity extends SDLActivity {
     private void closeMenu() {
         if (menu == null || !menuOpen) return;
         menuOpen = false;
-        panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> panel.setVisibility(View.GONE)).start();
+        panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> {
+            panel.setVisibility(View.GONE);
+            if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
+        }).start();
         try { nativeSetMenu(false); } catch (Throwable e) { }
         View s = getWindow().getDecorView().findFocus();
         if (s != null) s.clearFocus();

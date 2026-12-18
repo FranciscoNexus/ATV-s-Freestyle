@@ -82,7 +82,7 @@ public class LauncherActivity extends Activity {
         box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        int pad = (int) (28 * dp);
+        int pad = (int) (12 * dp);
         box.setPadding(pad, pad, pad, pad);
         sv.addView(box);
         setContentView(sv);
@@ -129,13 +129,15 @@ public class LauncherActivity extends Activity {
         t.setText(s); t.setTextSize(size); t.setTextColor(color);
         if (bold) t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(0, (int) (6 * dp), 0, (int) (6 * dp));
+        t.setPadding(0, (int) (3 * dp), 0, (int) (3 * dp));
         box.addView(t, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         return t;
     }
     private Button button(String s, boolean primary, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(s); b.setAllCaps(false); b.setTextSize(16);
+        b.setText(s); b.setAllCaps(false); b.setTextSize(15);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setPadding((int) (12 * dp), (int) (10 * dp), (int) (12 * dp), (int) (10 * dp));
         b.setTextColor(primary ? Color.BLACK : Color.WHITE);
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(12 * dp);
@@ -143,7 +145,7 @@ public class LauncherActivity extends Activity {
         b.setBackground(g);
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (320 * dp), LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = (int) (10 * dp);
+        lp.topMargin = (int) (8 * dp);
         lp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(b, lp);
         b.setFocusable(true);
@@ -154,8 +156,7 @@ public class LauncherActivity extends Activity {
     private void show(int s) {
         step = s;
         box.removeAllViews();
-        text("ATV's Freestyle", 26, Color.rgb(120, 200, 255), true);
-        if (!single) text(stepLabel(s), 13, Color.rgb(150, 150, 160), false);
+        text("ATV's Freestyle" + (single ? "" : "  ·  " + stepLabel(s)), 18, Color.rgb(120, 200, 255), true);
         switch (s) {
         case ST_PERM:
             text("Acesso ao armazenamento", 20, Color.WHITE, true);
@@ -173,18 +174,17 @@ public class LauncherActivity extends Activity {
             break;
         case ST_LOGS:
             text("Pasta dos logs", 20, Color.WHITE, true);
-            text("Escolha onde será criada a pasta \"Logs\". Os logs ajudam a achar erros: é deles que vêm os relatórios de cada teste.\n\n" +
-                 "Atual: " + logsDir(this).getAbsolutePath(), 15, Color.LTGRAY, false);
+            text("Escolha a pasta onde será criada a pasta \"Logs\" (relatórios para achar erros)." +
+                 (prefs.getString(KEY_LOGS, null) != null ? "\nAtual: " + logsDir(this).getAbsolutePath() : ""), 14, Color.LTGRAY, false);
             button("Escolher pasta", true, v -> pick(REQ_LOGS)).requestFocus();
-            button(prefs.getString(KEY_LOGS, null) != null ? "Manter a atual" : "Usar a pasta padrão do app", false, v -> next());
+            if (prefs.getString(KEY_LOGS, null) != null) button("Manter a atual", false, v -> next());
             break;
         case ST_SAVE:
             text("Pasta do save", 20, Color.WHITE, true);
-            text("Escolha onde será criada a pasta \"Save\" (progresso e configurações do jogo). " +
-                 "Se você já tem um save, ele é copiado para a pasta nova.\n\n" +
-                 "Atual: " + saveDir(this).getAbsolutePath(), 15, Color.LTGRAY, false);
+            text("Escolha a pasta onde será criada a pasta \"Save\" (progresso e configurações). O save que você já tem é copiado para ela." +
+                 (prefs.getString(KEY_SAVE, null) != null ? "\nAtual: " + saveDir(this).getAbsolutePath() : ""), 14, Color.LTGRAY, false);
             button("Escolher pasta", true, v -> pick(REQ_SAVE)).requestFocus();
-            button(prefs.getString(KEY_SAVE, null) != null ? "Manter a atual" : "Usar a pasta padrão do app", false, v -> next());
+            if (prefs.getString(KEY_SAVE, null) != null) button("Manter a atual", false, v -> next());
             break;
         case ST_GAME: {
             String dir = prefs.getString(KEY_DIR, null);

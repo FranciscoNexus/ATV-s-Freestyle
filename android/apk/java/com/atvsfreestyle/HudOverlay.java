@@ -20,7 +20,7 @@ import java.io.FileReader;
 /* Painel fixo no topo da tela (estilo HUD de desempenho): CPU, GPU, RAM,
    potência em W, temperatura da bateria, FPS e o gráfico do tempo de cada
    quadro. Os tempos de quadro vêm do runtime nativo (nativeFrameStats).
-   Atualiza a cada 500 ms; não recebe toques. */
+   Atualiza a cada 500 ms. Toque rápido troca linha/coluna; arrastar move. */
 public class HudOverlay extends View {
     /* preenche out com os últimos tempos de quadro em ms (mais antigo
        primeiro) e devolve quantos são */
@@ -49,7 +49,7 @@ public class HudOverlay extends View {
         lbl.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         line.setColor(Color.rgb(40, 210, 40)); line.setStrokeWidth(1.5f * dp); line.setStyle(Paint.Style.STROKE); line.setAntiAlias(true);
         grid.setColor(Color.argb(110, 255, 255, 255)); grid.setStrokeWidth(1 * dp);
-        setClickable(false); setFocusable(false);
+        setFocusable(false);
         h.post(tick);
     }
 
@@ -157,16 +157,68 @@ public class HudOverlay extends View {
         catch (Exception e) { return null; }
     }
 
-    /* layout: linha no topo (padrão) ou coluna no canto superior esquerdo */
+    /* formato: linha ou coluna. Um toque rápido troca o formato; tocar,
+       segurar e arrastar move o painel, que fica onde for solto. Formato e
+       posição ficam salvos. */
     private boolean column;
     public void setColumn(boolean c) { column = c; requestLayout(); invalidate(); }
     public boolean isColumn() { return column; }
     private float rowH() { return 20 * dp; }
+    private static final String[] TPL = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120" };
+
+    private float rowWidth() {
+        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
+        float gap = 7 * dp, total = 0;
+        for (int i = 0; i < lab.length; i++) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
+        return total + 70 * dp + 16 * dp;
+    }
 
     @Override protected void onMeasure(int w, int hs) {
-        if (column) {
-            setMeasuredDimension((int) (150 * dp), (int) (8 * rowH() + 14 * dp));
-        } else setMeasuredDimension(MeasureSpec.getSize(w), (int) (22 * dp));
+        if (column) setMeasuredDimension((int) (150 * dp), (int) (8 * rowH() + 14 * dp));
+        else setMeasuredDimension((int) rowWidth(), (int) (22 * dp));
+    }
+
+    /* ---------- toque: arrastar ou trocar o formato ---------- */
+    public interface Listener { void onHudChanged(boolean column, float x, float y); }
+    private Listener listener;
+    public void setListener(Listener l) { listener = l; setClickable(true); }
+    private float downX, downY, startX, startY;
+    private long downT;
+    private boolean dragging;
+
+    /* mantém o painel inteiro dentro da tela */
+    public void clampTo(float x, float y) {
+        View p = (View) getParent();
+        if (p == null) { setX(x); setY(y); return; }
+        float mw = Math.max(0, p.getWidth() - getWidth()), mh = Math.max(0, p.getHeight() - getHeight());
+        setX(Math.max(0, Math.min(x, mw)));
+        setY(Math.max(0, Math.min(y, mh)));
+    }
+
+    @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+        if (listener == null) return false;
+        switch (e.getActionMasked()) {
+        case android.view.MotionEvent.ACTION_DOWN:
+            downX = e.getRawX(); downY = e.getRawY(); startX = getX(); startY = getY();
+            downT = SystemClock.uptimeMillis(); dragging = false;
+            return true;
+        case android.view.MotionEvent.ACTION_MOVE: {
+            float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+            if (!dragging && Math.hypot(dx, dy) > 10 * dp) dragging = true;
+            if (dragging) clampTo(startX + dx, startY + dy);
+            return true;
+        }
+        case android.view.MotionEvent.ACTION_UP:
+            if (!dragging && SystemClock.uptimeMillis() - downT < 350) {
+                setColumn(!column);
+                /* depois do novo tamanho, ajusta para não sair da tela */
+                post(() -> { clampTo(getX(), getY()); listener.onHudChanged(column, getX(), getY()); });
+            } else listener.onHudChanged(column, getX(), getY());
+            return true;
+        case android.view.MotionEvent.ACTION_CANCEL:
+            return true;
+        }
+        return true;
     }
 
     private void drawColumn(Canvas cv, String[] lab, String[] val, int[] col) {
@@ -201,11 +253,8 @@ public class HudOverlay extends View {
         String[] val = { gpu, cpu, ram, pwr, ctemp, temp, fps };
         int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS };
         if (column) { drawColumn(cv, lab, val, col); return; }
-        float gap = 7 * dp, total = 0;
-        for (int i = 0; i < lab.length; i++) total += lbl.measureText(lab[i]) + txt.measureText(val[i]) + 2 * gap;
-        total += gw;
-        float x0 = (W - total) / 2, pad = 8 * dp;
-        cv.drawRoundRect(x0 - pad, 1 * dp, x0 + total + pad, H - 1 * dp, 7 * dp, 7 * dp, bg);
+        float gap = 7 * dp, pad = 8 * dp, x0 = pad;
+        cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 7 * dp, 7 * dp, bg);
         float y = H / 2 - (txt.descent() + txt.ascent()) / 2, x = x0;
         for (int i = 0; i < lab.length; i++) {
             lbl.setColor(col[i]);

@@ -569,7 +569,7 @@ static void k_ResumeThread(CPU *c) { RET_STD(1, 1); }
 static void k_SuspendThread(CPU *c) { RET_STD(1, 0); }
 static void k_SetThreadPriority(CPU *c) { RET_STD(2, 1); }
 static void k_SetThreadAffinityMask(CPU *c) { RET_STD(2, 1); }
-static void k_TerminateProcess(CPU *c) { fprintf(stderr, "[rt] TerminateProcess(%u)\n", ARG(1)); exit((int)ARG(1)); }
+static void k_TerminateProcess(CPU *c) { fprintf(stderr, "[rt] TerminateProcess(%u)\n", ARG(1)); fflush(NULL); _exit((int)ARG(1)); }
 
 /* arquivos */
 static void k_CreateFileA(CPU *c) {
@@ -891,7 +891,9 @@ static void c__decode_pointer(CPU *c) { RET_C(ARG(0)); }
 static void c__lock(CPU *c) { pthread_mutex_lock(&crt_lock); RET_C(0); }
 static void c__unlock(CPU *c) { pthread_mutex_unlock(&crt_lock); RET_C(0); }
 static void c__amsg_exit(CPU *c) { fprintf(stderr, "[rt] _amsg_exit(%u)\n", ARG(0)); exit(255); }
-static void c_exit(CPU *c) { fprintf(stderr, "[rt] exit(%d)\n", (int)ARG(0)); exit((int)ARG(0)); }
+/* sai sem rodar destrutores do host: no Android, o som do sistema ainda roda
+   e o exit() normal abortava (sinal 6) ao fechar */
+static void c_exit(CPU *c) { fprintf(stderr, "[rt] exit(%d)\n", (int)ARG(0)); fflush(NULL); _exit((int)ARG(0)); }
 static void c__cexit(CPU *c) { RET_C(0); }
 static void c_abort(CPU *c) { fprintf(stderr, "[rt] abort()\n"); exit(3); }
 static void c__errno(CPU *c) { RET_C(g_errno_var); }

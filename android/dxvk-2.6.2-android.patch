@@ -253,10 +253,10 @@ index 2635049..a756a53 100644
  
      struct CursorSpecConstants {
 diff --git a/src/dxvk/shaders/dxvk_present_common.glsl b/src/dxvk/shaders/dxvk_present_common.glsl
-index 3eb81a4..03c0d51 100644
+index 3eb81a4..049e390 100644
 --- a/src/dxvk/shaders/dxvk_present_common.glsl
 +++ b/src/dxvk/shaders/dxvk_present_common.glsl
-@@ -25,9 +25,44 @@ uniform present_info_t {
+@@ -25,9 +25,62 @@ uniform present_info_t {
    ivec2 dst_offset;
    ivec2 cursor_offset;
    ivec2 cursor_extent;
@@ -267,13 +267,33 @@ index 3eb81a4..03c0d51 100644
  
 +/* filtro de cor "vivo": tons mais quentes, mais saturação e um pouco de
 +   contraste, aplicado em espaço sRGB (perceptual) */
++vec3 atv_rgb2hsv(vec3 c) {
++  vec4 K = vec4(0.0f, -1.0f / 3.0f, 2.0f / 3.0f, -1.0f);
++  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
++  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
++  float d = q.x - min(q.w, q.y);
++  return vec3(abs(q.z + (q.w - q.y) / (6.0f * d + 1e-6f)), d / (q.x + 1e-6f), q.x);
++}
++
++vec3 atv_hsv2rgb(vec3 c) {
++  vec3 p = abs(fract(c.xxx + vec3(1.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f);
++  return c.z * mix(vec3(1.0f), clamp(p - 1.0f, 0.0f, 1.0f), c.y);
++}
++
++/* cores "vivas": saturação moderada, folhagem mais verde, terra sem exagero
++   de laranja e um pouco de contraste */
 +vec3 atv_grade_srgb(vec3 c) {
-+  c = clamp(c, 0.0f, 1.0f);
-+  c *= vec3(1.045f, 1.0f, 0.90f);                      // mais quente
-+  float l = dot(c, vec3(0.2126f, 0.7152f, 0.0722f));
-+  c = mix(vec3(l), c, 1.28f);                            // saturação
-+  c = clamp(c, 0.0f, 1.0f);
-+  c = mix(c, c * c * (3.0f - 2.0f * c), 0.22f);          // contraste (curva em S)
++  c = clamp(c, 0.0f, 1.0f) * vec3(1.0f, 1.0f, 0.985f);
++  vec3 hsv = atv_rgb2hsv(c);
++  float deg = hsv.x * 360.0f;
++  float w = clamp(1.0f - abs(deg - 105.0f) / 55.0f, 0.0f, 1.0f);   // folhagem
++  w = w * w * (3.0f - 2.0f * w);
++  deg += (105.0f - deg) * 0.30f * w;
++  float o = clamp(1.0f - abs(deg - 32.0f) / 22.0f, 0.0f, 1.0f);    // terra/laranja
++  hsv.y = clamp(hsv.y * (1.0f + 0.50f * w) * (1.0f - 0.10f * o) * 1.10f, 0.0f, 1.0f);
++  hsv.x = fract(deg / 360.0f);
++  c = clamp(atv_hsv2rgb(hsv), 0.0f, 1.0f);
++  c = mix(c, c * c * (3.0f - 2.0f * c), 0.15f);                    // contraste
 +  return clamp(c, 0.0f, 1.0f);
 +}
 +
@@ -286,22 +306,20 @@ index 3eb81a4..03c0d51 100644
 +  return color;
 +}
 +
-+/* nitidez leve (unsharp mask com 4 vizinhos), em valores da imagem de origem */
++/* nitidez (unsharp mask com 4 vizinhos), em texels da imagem de origem; o
++   resultado fica dentro do intervalo dos vizinhos para não criar halos */
 +vec4 atv_sharpen(vec4 c, vec4 n, vec4 s, vec4 e, vec4 w) {
-+  if (atv_sharp == 0)
-+    return c;
 +  vec3 avg = 0.25f * (n.rgb + s.rgb + e.rgb + w.rgb);
 +  vec3 lo = min(min(min(n.rgb, s.rgb), min(e.rgb, w.rgb)), c.rgb);
 +  vec3 hi = max(max(max(n.rgb, s.rgb), max(e.rgb, w.rgb)), c.rgb);
-+  c.rgb = clamp(c.rgb + 0.45f * (c.rgb - avg), lo, hi);
++  c.rgb = clamp(c.rgb + 1.1f * (c.rgb - avg), lo, hi);
 +  return c;
 +}
-+
 +
  vec4 blend_sc_rgb(vec4 dst, vec4 src) {
    return mix(dst, vec4(src.rgb, 1.0f), src.aaaa);
  }
-@@ -42,6 +77,8 @@ vec4 blend_linear_sdr(vec4 dst, vec4 src) {
+@@ -42,6 +95,8 @@ vec4 blend_linear_sdr(vec4 dst, vec4 src) {
  vec4 composite_image(vec4 color) {
    ivec2 coord = ivec2(gl_FragCoord.xy);
  
@@ -328,25 +346,40 @@ index f934e91..e63d17d 100644
    o_color = sc_rgb_to_output(o_color);
  }
 diff --git a/src/dxvk/shaders/dxvk_present_frag_blit.frag b/src/dxvk/shaders/dxvk_present_frag_blit.frag
-index ac07d05..3a78e86 100644
+index ac07d05..e549f70 100644
 --- a/src/dxvk/shaders/dxvk_present_frag_blit.frag
 +++ b/src/dxvk/shaders/dxvk_present_frag_blit.frag
-@@ -32,6 +32,15 @@ void main() {
-                     input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 1), 0)), f_coord.x),
-                 f_coord.y);
+@@ -26,11 +26,25 @@ void main() {
+   }
  
+   // Manually interpolate in the correct color space
+-  o_color = mix(mix(input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(0, 0), 0)),
+-                    input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 0), 0)), f_coord.x),
+-                mix(input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(0, 1), 0)),
+-                    input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 1), 0)), f_coord.x),
+-                f_coord.y);
 +  if (atv_sharp != 0) {
-+    ivec2 cc = ivec2(coord);
-+    vec4 n = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(0, -1), 0));
-+    vec4 so = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(0, 1), 0));
-+    vec4 e = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(1, 0), 0));
-+    vec4 w = input_to_sc_rgb(texelFetch(s_image, cc + ivec2(-1, 0), 0));
-+    o_color = atv_sharpen(o_color, n, so, e, w);
++    // nitidez em cada um dos 4 texels antes da interpolação: na tela do
++    // celular a imagem é ampliada, e afiar depois de ampliar quase não aparece
++    vec4 t[16];
++    for (int y = 0; y < 4; y++)
++      for (int x = 0; x < 4; x++)
++        t[y * 4 + x] = input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(x - 1, y - 1), 0));
++    vec4 a00 = atv_sharpen(t[5],  t[1], t[9],  t[6],  t[4]);
++    vec4 a10 = atv_sharpen(t[6],  t[2], t[10], t[7],  t[5]);
++    vec4 a01 = atv_sharpen(t[9],  t[5], t[13], t[10], t[8]);
++    vec4 a11 = atv_sharpen(t[10], t[6], t[14], t[11], t[9]);
++    o_color = mix(mix(a00, a10, f_coord.x), mix(a01, a11, f_coord.x), f_coord.y);
++  } else {
++    o_color = mix(mix(input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(0, 0), 0)),
++                      input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 0), 0)), f_coord.x),
++                  mix(input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(0, 1), 0)),
++                      input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 1), 0)), f_coord.x),
++                  f_coord.y);
 +  }
-+
+ 
    o_color = composite_image(o_color);
    o_color = sc_rgb_to_output(o_color);
- }
 diff --git a/src/util/sync/sync_recursive.cpp b/src/util/sync/sync_recursive.cpp
 index 85af613..5253a4d 100644
 --- a/src/util/sync/sync_recursive.cpp

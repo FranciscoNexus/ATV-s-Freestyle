@@ -222,6 +222,38 @@ static uint64_t vcall(IUnknown *h, int idx, const uint64_t *a) {
     return ((G12)vt[idx])(h, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]);
 }
 
+/* Telas de carregamento: o jogo carrega a fase numa thread separada, que
+   também chama o Direct3D (criar e preencher buffers e texturas), enquanto a
+   thread principal desenha a animação de carregamento a 120 quadros por
+   segundo. No DXVK, o Present espera a tela (vsync) segurando a trava do
+   dispositivo, e a thread que carrega fica parada esperando essa trava: o
+   carregamento demora e a GPU parece ocupada. Quando outra thread usou o
+   Direct3D há pouco, a animação fica limitada a 30 quadros por segundo e a
+   espera é feita aqui, antes do Present e sem a trava. */
+static std::atomic<long> g_present_tid{0};
+static std::atomic<Uint64> g_bg_d3d_ms{0};
+static long cur_tid(void) { static thread_local long t; if (!t) t = (long)SDL_ThreadID(); return t; }
+static void note_d3d_thread(void) {
+    long p = g_present_tid.load(std::memory_order_relaxed);
+    if (p && cur_tid() != p) g_bg_d3d_ms.store(SDL_GetTicks64(), std::memory_order_relaxed);
+}
+static int g_loading_cap = -1;
+static void loading_throttle(void) {
+    g_present_tid.store(cur_tid(), std::memory_order_relaxed);
+    if (g_loading_cap < 0) { const char *e = getenv("ATV_LOAD_FPS"); g_loading_cap = e ? atoi(e) : 30; }
+    if (g_loading_cap <= 0) return;
+    static Uint64 last_us;
+    Uint64 now_ms = SDL_GetTicks64();
+    Uint64 now_us = SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
+    bool loading = now_ms - g_bg_d3d_ms.load(std::memory_order_relaxed) < 300;
+    if (loading && last_us) {
+        Uint64 want = 1000000ull / (Uint64)g_loading_cap;
+        if (now_us - last_us < want) SDL_Delay((Uint32)((want - (now_us - last_us)) / 1000));
+        static bool said; if (!said) { said = true; diag("d3d", "carregamento detectado: animação limitada a %d qps", g_loading_cap); }
+    }
+    last_us = SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
+}
+
 static void generic(CPU *c, Obj *o, int idx, const D3DSig &s) {
     uint64_t a[11] = {0};
     IUnknown *outs[4] = {0};
@@ -297,6 +329,7 @@ static void br_dispatch(CPU *c) {
         return;
     }
     if (g_trace_d3d) fprintf(stderr, "[d3d] %s::%s\n", IFACES[o->kind].name, IFACES[k].sig[idx].name);
+    note_d3d_thread();
     Special sp = g_special[k][idx];
     if (sp) sp(c, o);
     else generic(c, o, idx, IFACES[k].sig[idx]);
@@ -598,6 +631,7 @@ static void after_present(IDirect3DDevice9 *dev) {
 }
 static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
+    loading_throttle();
     HRESULT hr = dev->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                               ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr);
     if (FAILED(hr) && diag_once("present")) diag("d3d", "Present falhou: 0x%08x", (unsigned)hr);
@@ -606,6 +640,7 @@ static void s_DevPresent(CPU *c, Obj *o) {
 }
 static void s_SwapPresent(CPU *c, Obj *o) {
     IDirect3DSwapChain9 *sc = (IDirect3DSwapChain9 *)o->host;
+    loading_throttle();
     HRESULT hr = sc->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                              ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr, ARG(5));
     IDirect3DDevice9 *dev = nullptr; sc->GetDevice(&dev);
