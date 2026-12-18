@@ -661,20 +661,37 @@ static void after_present(IDirect3DDevice9 *dev) {
         else if (now >= next) { screenshot(dev); next = now + (Uint64)(atof(every) * 1000); }
     }
 }
+extern "C" void perf_frame_end(double hz);
+extern "C" void perf_frame_begin(void);
+static double refresh_hz(void) {
+    static double hz; static Uint64 at;
+    Uint64 now = SDL_GetTicks64();
+    if (!at || now - at > 5000) {
+        at = now; SDL_DisplayMode m;
+        int di = g_window ? SDL_GetWindowDisplayIndex(g_window) : 0;
+        if (SDL_GetCurrentDisplayMode(di < 0 ? 0 : di, &m) == 0 && m.refresh_rate > 0) hz = m.refresh_rate;
+        if (hz <= 0) hz = 60;
+    }
+    return hz;
+}
 static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
+    perf_frame_end(refresh_hz());
     loading_throttle();
     HRESULT hr = dev->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                               ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr);
+    perf_frame_begin();
     if (FAILED(hr) && diag_once("present")) diag("d3d", "Present falhou: 0x%08x", (unsigned)hr);
     after_present(dev);
     RET_STD(5, hr);
 }
 static void s_SwapPresent(CPU *c, Obj *o) {
     IDirect3DSwapChain9 *sc = (IDirect3DSwapChain9 *)o->host;
+    perf_frame_end(refresh_hz());
     loading_throttle();
     HRESULT hr = sc->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                              ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr, ARG(5));
+    perf_frame_begin();
     IDirect3DDevice9 *dev = nullptr; sc->GetDevice(&dev);
     if (dev) { after_present(dev); dev->Release(); }
     RET_STD(6, hr);
