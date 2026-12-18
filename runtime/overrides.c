@@ -210,8 +210,7 @@ void F_42a790(CPU *c) {
    8 ALL_FINISHED, 0xb TRAINING_WAITING_FOR_COUNTDOWN (textos de log do próprio
    jogo em 0x81832f..0x81872c). Serve para o app trocar o layout dos controles
    de toque. Sem chamadas por 1,5 s (saiu da corrida, tela de carregamento)
-   conta como menu. Só nas versões com o tradutor (fora da lista do gen.py). */
-#ifdef ATV_XL
+   conta como menu. */
 #include <time.h>
 static volatile int g_race_st = -1;
 static volatile double g_race_t;
@@ -230,6 +229,3 @@ int rt_race_state(void) {
     if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
 }
-#else
-int rt_race_state(void) { return 0; }
-#endif

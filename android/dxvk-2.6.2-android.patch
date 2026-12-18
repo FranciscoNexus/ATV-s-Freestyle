@@ -253,7 +253,7 @@ index 2635049..a756a53 100644
  
      struct CursorSpecConstants {
 diff --git a/src/dxvk/shaders/dxvk_present_common.glsl b/src/dxvk/shaders/dxvk_present_common.glsl
-index 3eb81a4..049e390 100644
+index 3eb81a4..1b2d22a 100644
 --- a/src/dxvk/shaders/dxvk_present_common.glsl
 +++ b/src/dxvk/shaders/dxvk_present_common.glsl
 @@ -25,9 +25,62 @@ uniform present_info_t {
@@ -290,10 +290,10 @@ index 3eb81a4..049e390 100644
 +  w = w * w * (3.0f - 2.0f * w);
 +  deg += (105.0f - deg) * 0.30f * w;
 +  float o = clamp(1.0f - abs(deg - 32.0f) / 22.0f, 0.0f, 1.0f);    // terra/laranja
-+  hsv.y = clamp(hsv.y * (1.0f + 0.50f * w) * (1.0f - 0.10f * o) * 1.10f, 0.0f, 1.0f);
++  hsv.y = clamp(hsv.y * (1.0f + 0.50f * w) * (1.0f - 0.10f * o) * 1.30f, 0.0f, 1.0f);
 +  hsv.x = fract(deg / 360.0f);
 +  c = clamp(atv_hsv2rgb(hsv), 0.0f, 1.0f);
-+  c = mix(c, c * c * (3.0f - 2.0f * c), 0.15f);                    // contraste
++  c = mix(c, c * c * (3.0f - 2.0f * c), 0.25f);                    // contraste
 +  return clamp(c, 0.0f, 1.0f);
 +}
 +
@@ -312,7 +312,7 @@ index 3eb81a4..049e390 100644
 +  vec3 avg = 0.25f * (n.rgb + s.rgb + e.rgb + w.rgb);
 +  vec3 lo = min(min(min(n.rgb, s.rgb), min(e.rgb, w.rgb)), c.rgb);
 +  vec3 hi = max(max(max(n.rgb, s.rgb), max(e.rgb, w.rgb)), c.rgb);
-+  c.rgb = clamp(c.rgb + 1.1f * (c.rgb - avg), lo, hi);
++  c.rgb = clamp(c.rgb + 1.6f * (c.rgb - avg), lo, hi);
 +  return c;
 +}
 +

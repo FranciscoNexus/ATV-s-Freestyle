@@ -36,7 +36,9 @@ public class TouchControls extends View {
 
     static final int K_STICK = 0, K_ROUND = 1, K_PEDAL = 2, K_STAR = 3;
     /* aparência dos botões redondos */
-    static final int S_GHOST = 0, S_COLOR = 1, S_PAUSE = 2, S_BACK = 3, S_OK = 4;
+    static final int S_GHOST = 0, S_COLOR = 1, S_PAUSE = 2, S_BACK = 3, S_OK = 4, S_SWAP = 5;
+    /* botão que não vai para o jogo: troca o layout */
+    static final int M_SWAP = 0x40000000;
 
     static final class Btn {
         final String id; final int kind, style, mask, trig; final String label; final int color;
@@ -64,8 +66,10 @@ public class TouchControls extends View {
             new Btn("b2", K_ROUND, S_COLOR, B_B | B_LB, 0, "B", RED, 1022, 318, 27, 0),
             new Btn("y2", K_ROUND, S_COLOR, B_Y | B_LB, 0, "Y", YEL, 1022, 245, 27, 0),
             new Btn("x", K_ROUND, S_COLOR, B_X, 0, "X", BLU, 1182, 285, 26, 0),
-            new Btn("star", K_STAR, 0, B_LB | B_RB, 0, null, 0, 1122, 590, 36, 0),
-            new Btn("pause", K_ROUND, S_PAUSE, B_START, 0, null, 0, 643, 38, 27, 0),
+            /* estrela: como o X fica acima do acelerador, ela fica abaixo dele (mesma distância) */
+            new Btn("star2", K_STAR, 0, B_LB | B_RB, 0, null, 0, 1182, 575, 36, 0),
+            new Btn("pause2", K_ROUND, S_PAUSE, B_START, 0, null, 0, 608, 38, 27, 0),
+            new Btn("swap", K_ROUND, S_SWAP, M_SWAP, 0, null, 0, 678, 38, 27, 0),
         };
     }
     static Btn[] menus() {
@@ -73,6 +77,7 @@ public class TouchControls extends View {
             new Btn("stick", K_STICK, 0, 0, 0, null, 0, 176, 425, 100, 0),
             new Btn("back", K_ROUND, S_BACK, B_B, 0, null, 0, 1077, 256, 45, 0),
             new Btn("ok", K_ROUND, S_OK, B_A, 0, null, 0, 1195, 256, 45, 0),
+            new Btn("swap", K_ROUND, S_SWAP, M_SWAP, 0, null, 0, 678, 38, 27, 0),
         };
     }
 
@@ -87,6 +92,11 @@ public class TouchControls extends View {
     private boolean haptic;
     private int lastW, lastH;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final android.graphics.PorterDuffXfermode CLEAR = new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR);
+    /* toque no 🔄: troca o layout na hora; o automático volta na próxima mudança da corrida */
+    public interface SwapListener { void onSwap(int layout); }
+    private SwapListener swapL;
+    void setSwapListener(SwapListener l) { swapL = l; }
     private final Path path = new Path();
     private final RectF rf = new RectF();
     private final float dp;
@@ -249,14 +259,40 @@ public class TouchControls extends View {
         float R = b.w * s * (b.down ? 0.92f : 1f);
         p.setStyle(Paint.Style.FILL);
         switch (b.style) {
-            case S_GHOST:
-                p.setColor(wa(Color.argb(150, 20, 20, 20), a)); c.drawCircle(b.cx, b.cy, R, p);
-                p.setColor(wa(Color.argb(170, 70, 70, 70), a)); label(c, b, R);
-                break;
+            case S_GHOST: {   /* preto como os coloridos, com a letra vazada (transparente) */
+                int sc = c.saveLayer(b.cx - R - 2, b.cy - R - 2, b.cx + R + 2, b.cy + R + 2, null);
+                p.setColor(wa(Color.argb(235, 0, 0, 0), a)); c.drawCircle(b.cx, b.cy, R, p);
+                p.setXfermode(CLEAR); label(c, b, R); p.setXfermode(null);
+                c.restoreToCount(sc);
+                break; }
             case S_COLOR:
                 p.setColor(wa(Color.argb(235, 0, 0, 0), a)); c.drawCircle(b.cx, b.cy, R, p);
                 p.setColor(wa(b.color, a)); label(c, b, R);
                 break;
+            case S_SWAP: {   /* 🔄: duas setas em círculo */
+                p.setColor(wa(Color.argb(40, 255, 255, 255), a)); c.drawCircle(b.cx, b.cy, R, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2, 3.5f * s)); p.setColor(wa(Color.BLACK, a));
+                c.drawCircle(b.cx, b.cy, R, p);
+                float rr = R * 0.5f;
+                rf.set(b.cx - rr, b.cy - rr, b.cx + rr, b.cy + rr);
+                p.setStrokeWidth(Math.max(2, 3f * s)); p.setStrokeCap(Paint.Cap.ROUND);
+                c.drawArc(rf, 200, 130, false, p);
+                c.drawArc(rf, 20, 130, false, p);
+                p.setStrokeCap(Paint.Cap.BUTT);
+                p.setStyle(Paint.Style.FILL);
+                for (int k = 0; k < 2; k++) {   /* pontas das setas no fim de cada arco */
+                    double ang = Math.toRadians(k == 0 ? 330 : 150);
+                    float ex = b.cx + (float) Math.cos(ang) * rr, ey = b.cy + (float) Math.sin(ang) * rr;
+                    float tx = (float) -Math.sin(ang), ty = (float) Math.cos(ang);   /* tangente (sentido horário) */
+                    float hs = R * 0.24f;
+                    path.reset();
+                    path.moveTo(ex + tx * hs, ey + ty * hs);
+                    path.lineTo(ex - ty * hs * 0.8f, ey + tx * hs * 0.8f);
+                    path.lineTo(ex + ty * hs * 0.8f, ey - tx * hs * 0.8f);
+                    path.close();
+                    c.drawPath(path, p);
+                }
+                break; }
             case S_PAUSE: {
                 p.setColor(wa(Color.argb(40, 255, 255, 255), a)); c.drawCircle(b.cx, b.cy, R, p);
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2, 3.5f * s)); p.setColor(wa(Color.BLACK, a));
@@ -375,6 +411,15 @@ public class TouchControls extends View {
     private boolean held(Btn b) { for (Btn o : owner) if (o == b) return true; return false; }
 
     private void press(Btn b) {
+        if (b.mask == M_SWAP) {
+            if (!b.down) {
+                if (haptic) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                int nl = cur ^ 1;
+                post(() -> { setLayout(nl); if (swapL != null) swapL.onSwap(nl); });
+            }
+            b.down = true;
+            return;
+        }
         if (!b.down && haptic) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
         b.down = true;
     }
@@ -402,7 +447,7 @@ public class TouchControls extends View {
         int mask = 0, lt = 0, rt = 0;
         for (Btn b : layouts[cur]) {
             if (!b.down) continue;
-            mask |= b.mask;
+            if (b.mask != M_SWAP) mask |= b.mask;
             if (b.trig == 1) rt = 255;
             if (b.trig == 2) lt = 255;
         }

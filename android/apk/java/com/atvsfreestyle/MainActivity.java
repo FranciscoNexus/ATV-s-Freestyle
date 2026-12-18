@@ -73,6 +73,7 @@ public class MainActivity extends SDLActivity {
         try {
             touch = new TouchControls(this, prefs);
             touch.setHost(this::onTouchEditDone);
+            touch.setSwapListener(l -> { manualLayout = l; manualAtState = lastRaceState; });
             addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             touch.setVisibility(touchWanted() && !controllerConnected() ? View.VISIBLE : View.GONE);
             ui.postDelayed(layoutPoll, 500);
@@ -226,12 +227,18 @@ public class MainActivity extends SDLActivity {
 
     /* layout automático: corrida desde o começo da corrida até o "Finished";
        menus no resto. Parado enquanto o jogo está congelado. */
+    private int manualLayout = -1, manualAtState, lastRaceState;
     private final Runnable layoutPoll = new Runnable() {
         @Override public void run() {
             try {
                 if (touch != null && !menuOpen && !touch.isEditing()) {
                     int m = prefs.getInt("tc_layout", 0);
-                    if (m == 0) touch.setLayout(TouchControls.nativeRaceState() == 1 ? 0 : 1);
+                    int rs = TouchControls.nativeRaceState();
+                    lastRaceState = rs;
+                    /* troca manual (🔄) vale até a corrida começar ou terminar */
+                    if (manualLayout >= 0 && rs != manualAtState) manualLayout = -1;
+                    if (manualLayout >= 0) touch.setLayout(manualLayout);
+                    else if (m == 0) touch.setLayout(rs == 1 ? 0 : 1);
                     else touch.setLayout(m - 1);
                 }
             } catch (Throwable e) { }
@@ -279,7 +286,7 @@ public class MainActivity extends SDLActivity {
     /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
     private void applyShadow() {
         int k = prefs.getInt("sombra", 0);
-        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.15f : 0.35f); } catch (Throwable e) { }
+        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.5f : 1.2f); } catch (Throwable e) { }
     }
     private String shadowLabel() {
         int k = prefs.getInt("sombra", 0);

@@ -153,7 +153,8 @@ public class LauncherActivity extends Activity {
         b.setFocusable(true);
         return b;
     }
-    private String stepLabel(int s) { return single ? "" : "Passo " + (s + 1) + " de 5"; }
+    /* a permissão não conta como passo (muitas vezes já está dada): 4 passos */
+    private String stepLabel(int s) { return single || s == ST_PERM ? "" : "Passo " + s + " de 4"; }
 
     private void show(int s) {
         step = s;
@@ -228,15 +229,16 @@ public class LauncherActivity extends Activity {
             lp.gravity = Gravity.CENTER_HORIZONTAL;
             box.addView(pb, lp);
         } else box.addView(pb);
+        /* "Recompilado: N%" logo abaixo da barra; as dicas por baixo */
+        TextView status = text("Conferindo os arquivos…", 15, Color.rgb(200, 200, 210), false);
         TextView tip = text(TIPS[0], 16, Color.rgb(230, 230, 180), false);
-        TextView status = text("Conferindo os arquivos…", 13, Color.rgb(150, 150, 160), false);
         Handler h = new Handler(Looper.getMainLooper());
         final int[] i = { 0 };
         Runnable rot = new Runnable() { public void run() {
             if (step != ST_PREP) return;
-            i[0] = (i[0] + 1) % TIPS.length; tip.setText(TIPS[i[0]]); h.postDelayed(this, 4500);
+            i[0] = (i[0] + 1) % TIPS.length; tip.setText(TIPS[i[0]]); h.postDelayed(this, 5000);
         }};
-        h.postDelayed(rot, 4500);
+        h.postDelayed(rot, 5000);
         final int gen = ++prepGen;
         new Thread(() -> {
             long t0 = System.currentTimeMillis();
@@ -244,13 +246,17 @@ public class LauncherActivity extends Activity {
             if (m0 == null && xl) m0 = translate(h, pb, status);
             final String msg = m0;
             /* tempo mínimo para dar para ler as dicas na primeira abertura */
-            long left = (prefs.getBoolean(KEY_SETUP, false) ? 0 : 9000) - (System.currentTimeMillis() - t0);
+            long left = (prefs.getBoolean(KEY_SETUP, false) || xl ? 0 : 9000) - (System.currentTimeMillis() - t0);
             if (left > 0) try { Thread.sleep(left); } catch (InterruptedException e) { }
             h.post(() -> {
                 /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */
                 if (gen != prepGen || step != ST_PREP) return;
                 if (msg != null) { status.setText(msg); button("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
                 prefs.edit().putBoolean(KEY_SETUP, true).apply();
+                if (xl) {   /* recompilação terminada: o jogo abre pelo botão */
+                    button("Abrir jogo", true, v -> { step = -1; startGame(); });
+                    return;
+                }
                 step = -1;
                 startGame();
             });
@@ -271,7 +277,7 @@ public class LauncherActivity extends Activity {
             if (done[0]) return;
             int p = Recomp.nativeProgress();
             pb.setProgress(p);
-            status.setText("Traduzindo o jogo para o processador do celular: " + p / 10 + "%" +
+            status.setText("Recompilado: " + p / 10 + "%" +
                            (known ? "" : "\nAviso: este Pure.exe é diferente da versão testada; pode não funcionar."));
             h.postDelayed(this, 250);
         }};
@@ -281,7 +287,7 @@ public class LauncherActivity extends Activity {
         done[0] = true;
         if (r != 0) return Recomp.error(r);
         prefs.edit().putString("xl_stamp", Recomp.stamp(this, dir)).putString("xl_sha", sha).apply();
-        h.post(() -> { pb.setProgress(1000); status.setText("Pronto."); });
+        h.post(() -> { pb.setProgress(1000); status.setText("Recompilado: 100%"); });
         return null;
     }
     private String checkGame() {
