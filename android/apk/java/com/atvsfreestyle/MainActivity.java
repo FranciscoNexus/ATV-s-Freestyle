@@ -52,6 +52,7 @@ public class MainActivity extends SDLActivity {
             if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
             if (save.isDirectory() && save.canWrite()) android.system.Os.setenv("ATV_SAVE_DIR", save.getAbsolutePath(), true);
             if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
+            if (!prefs.getBoolean("pacing", true)) android.system.Os.setenv("ATV_PACING", "0", true);
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
             int tier = Hardware.tier(this, prefs);
             android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
@@ -159,6 +160,10 @@ public class MainActivity extends SDLActivity {
             prefs.edit().putBoolean("prof", !prefs.getBoolean("prof", false)).apply();
             profItem.setText(profLabel());
         });
+        pacingItem = item(pacingLabel(), v -> {
+            prefs.edit().putBoolean("pacing", !prefs.getBoolean("pacing", true)).apply();
+            pacingItem.setText(pacingLabel());
+        });
         padItem = item(padLabel(), v -> {
             /* automático -> PC -> Xbox -> PlayStation -> automático */
             String[] order = { "auto", "pc", "xbox", "ps" };
@@ -215,7 +220,7 @@ public class MainActivity extends SDLActivity {
         addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView profItem, padItem, gradeItem, shadowItem, touchItem, layoutItem, hapticItem;
+    private TextView profItem, pacingItem, padItem, gradeItem, shadowItem, touchItem, layoutItem, hapticItem;
 
     /* ---------- controles de toque ---------- */
     private boolean touchWanted() { return prefs.getBoolean("tc_on", true); }
@@ -381,6 +386,7 @@ public class MainActivity extends SDLActivity {
     }
     private ScrollView panel;
     /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */
+    private String pacingLabel() { return "Ritmo estável dos quadros: " + (prefs.getBoolean("pacing", true) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String profLabel() { return "Medir uso do processador: " + (prefs.getBoolean("prof", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
 

@@ -470,6 +470,11 @@ int main(int argc, char **argv) {
     setenv("DXVK_WSI_DRIVER", "SDL2", 1);
     setenv("DXVK_LOG_PATH", logdir, 1);
     setenv("DXVK_STATE_CACHE_PATH", ext, 0);
+    /* ritmo dos quadros: a DXVK segura o começo de cada quadro para que eles
+       saiam espaçados por igual (frametime estável); menu: "Ritmo estável" */
+    { const char *pc = getenv("ATV_PACING");
+      if (!(pc && *pc == '0')) setenv("DXVK_CONFIG", "dxvk.latencySleep = True", 0);
+      diag("ritmo", "ritmo estável da DXVK: %s", pc && *pc == '0' ? "desligado" : "ligado"); }
     /* pasta escolhida pelo usuário na LauncherActivity */
     const char *gd = getenv("ATV_GAME_DIR");
     snprintf(gdir, sizeof gdir, "%s", gd && *gd ? gd : "/storage/emulated/0/ATVsFreestyle/Pure");
