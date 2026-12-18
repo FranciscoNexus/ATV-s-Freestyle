@@ -142,3 +142,39 @@ void F_4ca5a0(CPU *c) {
     }
     F_4ca5a0_gen(c);
 }
+
+/* 0x646750: o jogo usa WMI para listar os controles XInput (VID/PID) e marcar
+   o controle do DirectInput como "Xbox" (byte +0x2ed do dispositivo). Com essa
+   marca ele aplica o mapeamento padrão próprio para controle de Xbox 360
+   (tabelas 0x84f708/0x84f7c8); sem ela fica num genérico. Não há WMI aqui, então
+   acrescentamos à lista (0x9804e0) o produto do nosso controle virtual. */
+void F_646750_gen(CPU *c);
+void F_646750(CPU *c) {
+    F_646750_gen(c);
+    if (getenv("ATV_NO_XPAD")) return;
+    uint32_t sz = 8, node = rt_guest_call(c, 0x5a2860, 1, &sz);
+    if (!node) return;
+    WR32(node, 0x41545631u);            /* guidProduct.Data1 do controle (input_null.c) */
+    WR32(node + 4, RD32(0x9804e0));
+    WR32(0x9804e0, node);
+    diag("controle", "controle marcado como Xbox 360 para o jogo (mapeamento padrão do jogo)");
+}
+
+/* 0x6476a0 (thiscall, 3 args: dispositivo {éTeclado, índice}, tabela 0xC0,
+   tabela 0x90): grava o mapeamento de um dispositivo. Saves feitos enquanto o
+   jogo não reconhecia o controle trazem o controle todo "No Bind" (tipo 3 em
+   todas as entradas); nesse caso usamos o padrão do jogo para Xbox 360. */
+static int binds_empty(uint32_t t, uint32_t n) {
+    for (uint32_t i = 0; i < n; i += 12) if (RD32(t + i + 4) != 3) return 0;
+    return 1;
+}
+void F_6476a0_gen(CPU *c);
+void F_6476a0(CPU *c) {
+    uint32_t dev = RD32(c->esp + 4), t1 = RD32(c->esp + 8), t2 = RD32(c->esp + 12);
+    if (!getenv("ATV_NO_XPAD") && dev && RD32(dev) == 0 && t1 != 0x84f708 &&
+        binds_empty(t1, 0xc0) && binds_empty(t2, 0x90)) {
+        WR32(c->esp + 8, 0x84f708); WR32(c->esp + 12, 0x84f7c8);
+        diag("controle", "mapeamento do controle %u vazio: aplicado o padrão do jogo para Xbox 360", RD32(dev + 4));
+    }
+    F_6476a0_gen(c);
+}

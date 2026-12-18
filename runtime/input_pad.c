@@ -276,6 +276,12 @@ void pad_vk_keyboard(uint8_t *vk) {
    Z = gatilhos (LT sobe, RT desce), Rx/Ry analógico direito; POV em centésimos
    de grau; botões A B X Y LB RB Back Start LS RS */
 void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
+    { static int done; const char *e = getenv("ATV_BIND_DUMP");
+      if (e && !done && g_frame >= (unsigned)atoi(e)) { done = 1;
+        fprintf(stderr, "[bind] kb/joy0 tabelas:\n");
+        static const uint32_t A[4][2] = { {0x980150, 0xc0}, {0x980210, 0x90}, {0x97fe50, 0xc0}, {0x9802a0, 0x90} };
+        for (int t = 0; t < 4; t++) { fprintf(stderr, "[bind] %06x:", A[t][0]);
+          for (uint32_t i = 0; i < A[t][1]; i += 4) fprintf(stderr, " %x", RD32(A[t][0] + i)); fprintf(stderr, "\n"); } } }
     uint16_t b = 0; int lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
     if (nsteps < 0) parse_script();
     for (int i = 0; i < nsteps; i++)
