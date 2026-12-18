@@ -90,6 +90,7 @@ int rt_xl_module(int m, const char *gamedir, FuncEntry **out, unsigned *nout) {
     if (mprotect(X->blob, X->size, PROT_READ | PROT_EXEC)) { perror("mprotect"); diag("falha", "tradutor: sem permissão de execução"); return -1; }
     __builtin___clear_cache((char *)X->blob, (char *)X->blob + X->size);
     md->code = X->blob + xl_code_offset();
+    fprintf(stderr, "[xl] %s: código em %p\n", md->file, (void *)md->code);   /* para o perfil (ATV_PROF) */
     FuncEntry *e = malloc(sizeof *e * (X->nfuncs ? X->nfuncs : 1));
     for (int i = 0; i < X->nfuncs; i++) {
         e[i].addr = X->funcs[i].addr; e[i].fn = (GuestFn)(md->code + X->funcs[i].off * 4);

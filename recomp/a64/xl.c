@@ -30,6 +30,7 @@ typedef struct {
     Fix *fx; int nfx, capfx;
     const char *err;
     uint32_t got_adrp;
+    uint32_t fuse_at; int fuse_kind;   /* flags só nos NZCV do A64, para o jcc em fuse_at (1 = sub, 2 = and) */
 } F;
 
 static Ent *ent(F *f, uint32_t a, int make) {
@@ -164,6 +165,7 @@ static void cond(F *f, int cc) {
     }
     if (cc & 1) a64(c, 0x52000000u);   /* eor w0, w0, #1 */
 }
+static int cc_reads_cf(int cc) { return (cc >> 1) == 1 || (cc >> 1) == 3; }
 static int cc_of(const char *m, const char *pfx) {
     static const char *N[] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };
     const char *s = m + strlen(pfx);
@@ -333,9 +335,65 @@ static int flags_dead(F *f, cs_insn *in, int need) {
     return !flags_live(f, (uint32_t)in->address + in->size, need, &sn);
 }
 
+/* add/sub/and/or/xor com flags vivos, sem chamar helper: w1 op w2 -> w0 e
+   cf/zf/sf/of/pfres iguais aos do x86ops.h (operandos já com s bytes) */
+static void inline_flags(F *f, const char *fn, int s) {
+    Code *c = f->c;
+    int k = 32 - 8 * s, logic = !(fn[0] == 'a' && fn[1] == 'd') && !(fn[0] == 's');
+    if (!logic) {
+        int add = fn[0] == 'a';
+        if (s < 4) {
+            a_lslwi(c, 3, 1, k); a_lslwi(c, 4, 2, k);
+            if (add) a_addsw(c, 5, 3, 4); else a_subsw(c, 5, 3, 4);
+            a_lsrwi(c, 0, 5, k);
+        } else if (add) a_addsw(c, 0, 1, 2); else a_subsw(c, 0, 1, 2);
+        a_csetw(c, 3, add ? CC_HS : CC_LO); a_strw_i(c, 3, RC, OFF(cf));
+        a_csetw(c, 3, CC_VS); a_strw_i(c, 3, RC, OFF(of));
+    } else {
+        if (fn[0] == 'a') a_andw(c, 0, 1, 2); else if (fn[0] == 'o') a_orrw(c, 0, 1, 2); else a_eorw(c, 0, 1, 2);
+        if (s < 4) { a_lslwi(c, 3, 0, k); a_andsw(c, XZR, 3, 3); } else a_andsw(c, XZR, 0, 0);
+        a_strw_i(c, XZR, RC, OFF(cf)); a_strw_i(c, XZR, RC, OFF(of));
+    }
+    a_csetw(c, 3, CC_EQ); a_strw_i(c, 3, RC, OFF(zf));
+    a_csetw(c, 3, CC_MI); a_strw_i(c, 3, RC, OFF(sf));
+    a_uxtb(c, 3, 0); a_strw_i(c, 3, RC, OFF(pfres));
+}
+
+/* cmp/test/sub/and/inc/dec seguidos de jcc: o jcc usa os flags do A64 direto,
+   sem gravar nada, se ninguém mais lê os flags depois do salto (nos dois caminhos) */
+static int a64_cc(int kind, int cc) {
+    static const int SUB[16] = { CC_VS, CC_VC, CC_LO, CC_HS, CC_EQ, CC_NE, CC_LS, CC_HI, CC_MI, CC_PL, -1, -1, CC_LT, CC_GE, CC_LE, CC_GT };
+    static const int AND[16] = { -1, -1, -1, -1, CC_EQ, CC_NE, CC_EQ, CC_NE, CC_MI, CC_PL, -1, -1, CC_LT, CC_GE, CC_LE, CC_GT };
+    return kind == 1 ? SUB[cc] : AND[cc];
+}
+static int fuse_ok(F *f, cs_insn *in, int kind, int no_cf) {
+    if (f->x->no_flagopt) return 0;
+    uint32_t na = (uint32_t)in->address + in->size;
+    if (is_start(f, na)) return 0;              /* outro caminho chega no jcc */
+    Ent *e = ent(f, na, 0);
+    if (!e || !e->in) return 0;
+    cs_insn *j = e->in; const char *m = j->mnemonic;
+    if (m[0] != 'j' || !strcmp(m, "jmp") || !strcmp(m, "jecxz") || !strcmp(m, "jcxz")) return 0;
+    int cc = cc_of(m, "j");
+    if (cc < 0 || a64_cc(kind, cc) < 0) return 0;
+    if (no_cf && (cc_reads_cf(cc))) return 0;    /* inc/dec não mexem no CF */
+    cs_x86 *d = &j->detail->x86;
+    if (!d->op_count || d->operands[0].type != X86_OP_IMM) return 0;
+    uint32_t t = (uint32_t)d->operands[0].imm;
+    if (f->x->is_func(f->x, t) && t != f->faddr) return 0;   /* salto de cauda: sem análise */
+    Seen sn; sn.n = 0; sn.budget = 96;
+    if (flags_live(f, na + j->size, 3, &sn)) return 0;
+    sn.n = 0; sn.budget = 96;
+    if (flags_live(f, t, 3, &sn)) return 0;
+    f->fuse_at = na; f->fuse_kind = kind;
+    return 1;
+}
+
 /* ---------- uma instrução; devolve 1 se encerra o bloco ---------- */
 static int insn(F *f, cs_insn *in) {
     Code *c = f->c;
+    uint32_t fz = f->fuse_at; int fk = f->fuse_kind; f->fuse_at = 0; f->fuse_kind = 0;
+    (void)fz; (void)fk;
     cs_x86 *x = &in->detail->x86;
     const cs_x86_op *o = x->operands;
     const char *m = in->mnemonic;
@@ -530,6 +588,16 @@ static int insn(F *f, cs_insn *in) {
             return 0;
         }
         if (dead && !store) return 0;
+        if (!dead && (fn[0] == 's' && fn[1] == 'u' || fn[0] == 'a' && fn[1] == 'n') && (s == 4 || !store) &&
+            fuse_ok(f, in, fn[0] == 's' ? 1 : 2, 0)) {
+            if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+            if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+            rd(f, &o[1], s, 2, 9);
+            if (s < 4) { a_lslwi(c, 1, 1, 32 - 8 * s); a_lslwi(c, 2, 2, 32 - 8 * s); }
+            if (fn[0] == 's') a_subsw(c, store ? 0 : XZR, 1, 2); else a_andsw(c, store ? 0 : XZR, 1, 2);
+            if (store) wr(f, &o[0], s, 0, RA, 1);
+            return 0;
+        }
         if (dead) {
             if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
             if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
@@ -546,7 +614,8 @@ static int insn(F *f, cs_insn *in) {
         if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
         if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
         rd(f, &o[1], s, 2, 9);
-        helper(f, helper_slot(fn, s));
+        if (fn[0] == 'a' && fn[1] == 'd' && fn[2] == 'c' || fn[0] == 's' && fn[1] == 'b') helper(f, helper_slot(fn, s));
+        else inline_flags(f, fn, s);
         if (store) wr(f, &o[0], s, 0, RA, 1);
         return 0;
     }
@@ -556,6 +625,10 @@ static int insn(F *f, cs_insn *in) {
         if (!strcmp(m, "not")) { a_mvnw(c, 0, 1); }
         else if ((!strcmp(m, "inc") || !strcmp(m, "dec")) && flags_dead(f, in, 2)) {
             if (m[0] == 'i') a_addwi(c, 0, 1, 1); else a_subwi(c, 0, 1, 1);
+        }
+        else if ((!strcmp(m, "inc") || !strcmp(m, "dec")) && s == 4 && fuse_ok(f, in, 1, 1)) {
+            a_movw(c, 2, 1);
+            if (m[0] == 'i') a_addsw(c, 0, 1, 2); else a_subsw(c, 0, 1, 2);
         }
         else helper(f, helper_slot(m, s));
         wr(f, &o[0], s, 0, RA, 1);
@@ -580,7 +653,8 @@ static int insn(F *f, cs_insn *in) {
     if (!strcmp(m, "imul") && x->op_count >= 2 && s != 1) {
         const cs_x86_op *a = x->op_count == 2 ? &o[0] : &o[1], *b = x->op_count == 2 ? &o[1] : &o[2];
         rd(f, a, s, 1, 9); rd(f, b, s, 2, 9);
-        helper(f, helper_slot("imul", s));
+        if (flags_dead(f, in, 3)) a_mulw(c, 0, 1, 2);   /* só os bits baixos importam */
+        else helper(f, helper_slot("imul", s));
         wr(f, &o[0], s, 0, 9, 0);
         return 0;
     }
@@ -627,6 +701,12 @@ static int insn(F *f, cs_insn *in) {
         int cc = cc_of(m, "j");
         if (cc < 0) { f->err = "jcc"; return 1; }
         uint32_t t = (uint32_t)o[0].imm;
+        if (fk && fz == (uint32_t)in->address) {
+            int ac = a64_cc(fk, cc);
+            if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(c, enc_bcond(0, ac)); }
+            else { size_t at = c->n + 1; a64(c, enc_bcond(0, ac ^ 1)); jump_to(f, t); c->p[at - 1] = enc_bcond((int32_t)(c->n - (at - 1)), ac ^ 1); }
+            return 0;
+        }
         cond(f, cc);
         if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(c, enc_cbnz(0, 0)); }
         else { a64(c, enc_cbz(0, 0) | (4u << 5)); /* pula a cauda */ size_t at = c->n; jump_to(f, t);
@@ -716,7 +796,7 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
                 /* como o gen.py: instrução sem tradução vira aviso de não implementado */
                 x->code.n = c0; f.nfx = fx0; x->n_unimpl++; x->last_unimpl = f.err; x->err_addr = a;
                 if (getenv("XL_LIST_UNIMPL")) fprintf(stderr, "[xl] aviso %08x %s %s: %s\n", a, in->mnemonic, in->op_str, f.err);
-                f.err = NULL;
+                f.err = NULL; f.fuse_at = 0; f.fuse_kind = 0;
                 mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL);
                 ended = 1; break;
             }
