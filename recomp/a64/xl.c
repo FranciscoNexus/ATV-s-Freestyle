@@ -408,6 +408,67 @@ static int fuse_ok(F *f, cs_insn *in, int kind, int no_cf) {
     return 1;
 }
 
+/* x87 mais comum direto em A64 (mesma conta em double do x86ops.h); o
+   endereço das formas com memória já está em w1. Devolve 0 se não cobre. */
+static void st_addr(F *f, int i) {     /* x10 = &st[(top+i)&7] - OFF(st); w9 = top */
+    Code *c = f->c;
+    a_ldrw_i(c, 9, RC, OFF(top));
+    if (i) { a_addwi(c, 11, 9, (uint32_t)i); a_and7w(c, 11, 11); a_add_uxtw3(c, 10, RC, 11); }
+    else a_add_uxtw3(c, 10, RC, 9);
+}
+static void fpush_d0(F *f) {
+    Code *c = f->c;
+    a_ldrw_i(c, 9, RC, OFF(top)); a_subwi(c, 9, 9, 1); a_and7w(c, 9, 9); a_strw_i(c, 9, RC, OFF(top));
+    a_add_uxtw3(c, 10, RC, 9); a_strd_i(c, 0, 10, OFF(st));
+}
+static void fpop(F *f) {   /* depois de st_addr: w9 = top */
+    Code *c = f->c;
+    a_addwi(c, 9, 9, 1); a_and7w(c, 9, 9); a_strw_i(c, 9, RC, OFF(top));
+}
+static int x87_inline(F *f, int op0, int modrm, int slot) {
+    Code *c = f->c;
+    static const uint32_t OPS[8] = { F_ADD, F_MUL, 0, 0, F_SUB, F_SUB, F_DIV, F_DIV };
+    if (slot < 8) {
+        int r = slot, d64 = op0 == 0xDD || op0 == 0xDC;
+        if ((op0 == 0xD9 || op0 == 0xDD) && r == 0) {
+            if (d64) a_ldrd_r(c, 0, RM, 1); else { a_ldrs_r(c, 0, RM, 1); a_fcvt_ds(c, 0, 0); }
+            fpush_d0(f); return 1;
+        }
+        if ((op0 == 0xD9 || op0 == 0xDD) && (r == 2 || r == 3)) {
+            st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+            if (d64) a_strd_r(c, 0, RM, 1); else { a_fcvt_sd(c, 0, 0); a_strs_r(c, 0, RM, 1); }
+            if (r == 3) fpop(f);
+            return 1;
+        }
+        if ((op0 == 0xD8 || op0 == 0xDC) && OPS[r]) {
+            if (d64) a_ldrd_r(c, 1, RM, 1); else { a_ldrs_r(c, 1, RM, 1); a_fcvt_ds(c, 1, 1); }
+            st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+            if (r == 5 || r == 7) a_fop_d(c, OPS[r], 0, 1, 0); else a_fop_d(c, OPS[r], 0, 0, 1);
+            a_strd_i(c, 0, 10, OFF(st));
+            return 1;
+        }
+        return 0;
+    }
+    int rm = modrm & 63;
+    if (op0 == 0xD9 && rm >= 0 && rm < 8) {            /* fld st(i) */
+        st_addr(f, rm); a_ldrd_i(c, 0, 10, OFF(st)); fpush_d0(f); return 1;
+    }
+    if (op0 == 0xDD && rm >= 0x18 && rm < 0x20) {      /* fstp st(i) */
+        int i = rm - 0x18;
+        st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+        if (i) { a_addwi(c, 11, 9, (uint32_t)i); a_and7w(c, 11, 11); a_add_uxtw3(c, 12, RC, 11); a_strd_i(c, 0, 12, OFF(st)); }
+        fpop(f); return 1;
+    }
+    if (op0 == 0xD9 && rm >= 8 && rm < 0x10 && rm != 8) {   /* fxch st(i) */
+        int i = rm - 8;
+        st_addr(f, 0); a_ldrd_i(c, 0, 10, OFF(st));
+        a_addwi(c, 11, 9, (uint32_t)i); a_and7w(c, 11, 11); a_add_uxtw3(c, 12, RC, 11);
+        a_ldrd_i(c, 1, 12, OFF(st)); a_strd_i(c, 0, 12, OFF(st)); a_strd_i(c, 1, 10, OFF(st));
+        return 1;
+    }
+    return 0;
+}
+
 /* ---------- uma instrução; devolve 1 se encerra o bloco ---------- */
 static int insn(F *f, cs_insn *in) {
     Code *c = f->c;
@@ -429,6 +490,7 @@ static int insn(F *f, cs_insn *in) {
         } else slot = 8 + (modrm & 63);
         int g = (op0 - 0xD8) * 72 + slot;
         if (!XL_X87[g]) { f->err = "x87"; return 1; }
+        if (!f->x->no_x87inline && x87_inline(f, op0, modrm, slot)) return 0;
         mov_x0(f);
         if (op0 == 0xDF && modrm == 0xE0) call_sync(f, XL_GOT_X87 + g);   /* fnstsw ax escreve eax */
         else call_slot(f, XL_GOT_X87 + g);

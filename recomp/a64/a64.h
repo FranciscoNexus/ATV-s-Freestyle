@@ -95,3 +95,17 @@ static inline uint32_t enc_cbz(int32_t d, int t) { return 0x34000000u | ((uint32
 static inline uint32_t enc_cbnz(int32_t d, int t) { return 0x35000000u | ((uint32_t)d & 0x7FFFF) << 5 | t; }
 /* adrp + ldr (tabela de ponteiros no início do bloco de código) */
 static inline uint32_t enc_adrp(int d, int64_t pages) { return 0x90000000u | (uint32_t)(pages & 3) << 29 | (uint32_t)((pages >> 2) & 0x7FFFF) << 5 | d; }
+
+/* ponto flutuante (x87 inline) */
+static inline void a_ldrs_r(Code *c, int t, int n, int wm) { a64(c, 0xBC604800u | wm << 16 | n << 5 | t); }   /* ldr s, [xn, wm, uxtw] */
+static inline void a_ldrd_r(Code *c, int t, int n, int wm) { a64(c, 0xFC604800u | wm << 16 | n << 5 | t); }
+static inline void a_strs_r(Code *c, int t, int n, int wm) { a64(c, 0xBC204800u | wm << 16 | n << 5 | t); }
+static inline void a_strd_r(Code *c, int t, int n, int wm) { a64(c, 0xFC204800u | wm << 16 | n << 5 | t); }
+static inline void a_ldrd_i(Code *c, int t, int n, uint32_t off) { a64(c, 0xFD400000u | (off / 8) << 10 | n << 5 | t); }
+static inline void a_strd_i(Code *c, int t, int n, uint32_t off) { a64(c, 0xFD000000u | (off / 8) << 10 | n << 5 | t); }
+static inline void a_fcvt_ds(Code *c, int d, int n) { a64(c, 0x1E22C000u | n << 5 | d); }
+static inline void a_fcvt_sd(Code *c, int d, int n) { a64(c, 0x1E624000u | n << 5 | d); }
+static inline void a_fop_d(Code *c, uint32_t op, int d, int n, int m) { a64(c, op | m << 16 | n << 5 | d); }
+enum { F_ADD = 0x1E602800u, F_SUB = 0x1E603800u, F_MUL = 0x1E600800u, F_DIV = 0x1E601800u };
+static inline void a_add_uxtw3(Code *c, int d, int n, int wm) { a64(c, 0x8B204C00u | wm << 16 | n << 5 | d); } /* add xd, xn, wm, uxtw #3 */
+static inline void a_and7w(Code *c, int d, int n) { a64(c, 0x12000800u | n << 5 | d); }                        /* and wd, wn, #7 */
