@@ -58,6 +58,24 @@ static void parse_script(void) {
 
 static SDL_GameController *pad;
 
+/* controle de toque (app Android, TouchControls.java): botões no formato
+   XInput (B_*), analógico esquerdo no sentido do SDL (y para baixo positivo)
+   e gatilhos 0..255. B_START no toque é o botão de pausa (tecla Esc). */
+static volatile int t_btn, t_lx, t_ly, t_lt, t_rt;
+#ifdef __ANDROID__
+#include <jni.h>
+JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeTouch(JNIEnv *e, jclass c,
+        jint btn, jint lx, jint ly, jint lt, jint rt) {
+    (void)e; (void)c; t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt;
+}
+/* 1 = corrida em andamento (layout de corrida), 0 = menus ou corrida encerrada */
+int rt_race_state(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIEnv *e, jclass c) {
+    (void)e; (void)c; return rt_race_state();
+}
+#endif
+static int absmax(int a, int b) { return (b < 0 ? -b : b) > (a < 0 ? -a : a) ? b : a; }
+
 static int16_t clamp16(int v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
 
 /* XINPUT_STATE: DWORD pacote; WORD botões; BYTE LT, RT; SHORT LX, LY, RX, RY */
@@ -112,6 +130,11 @@ static void fill_state(uint32_t p) {
         if (k[SDL_SCANCODE_Q]) btn |= B_LB;
         if (k[SDL_SCANCODE_E]) btn |= B_RB;
     }
+    { int tb = t_btn & ~B_START;
+      btn |= (uint16_t)tb;
+      lx = absmax(lx, t_lx); ly = absmax(ly, -t_ly);
+      if (t_lt > lt) lt = (uint8_t)t_lt;
+      if (t_rt > rt) rt = (uint8_t)t_rt; }
     WR32(p, ++packet);
     WR16(p + 4, btn); WR8(p + 6, lt); WR8(p + 7, rt);
     WR16(p + 8, (uint16_t)clamp16(lx)); WR16(p + 10, (uint16_t)clamp16(ly));
@@ -237,6 +260,7 @@ static void pad_real_keys(uint8_t *keys) {
 void pad_keyboard(uint8_t *keys) {
     memset(keys, 0, 256);
     pad_real_keys(keys);
+    if (t_btn & B_START) keys[0x01] = 0x80;  /* pausa do controle de toque */
     if (SDL_WasInit(SDL_INIT_VIDEO)) {
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         for (size_t i = 0; i < sizeof KEYMAP / sizeof KEYMAP[0]; i++)
@@ -327,6 +351,10 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
             a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7; if (a > rt) rt = a;
         }
     }
+    b |= (uint16_t)(t_btn & ~B_START);
+    lx = absmax(lx, t_lx); ly = absmax(ly, t_ly);
+    if (t_lt > lt) lt = t_lt;
+    if (t_rt > rt) rt = t_rt;
     axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;
     axes[1] = ly + 32768 > 65535 ? 65535 : ly + 32768;
     axes[3] = rx + 32768 > 65535 ? 65535 : rx + 32768;

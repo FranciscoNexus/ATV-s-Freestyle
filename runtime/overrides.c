@@ -202,3 +202,34 @@ void F_42a790(CPU *c) {
     diag("estado", "perfil novo: padrão do aparelho nível %d (%s) -> qualidade %s, sombras %s, %ux%u", tier,
          gpu ? gpu : "?", tier ? "alta" : "baixa", tier ? "sim" : "não", w ? w : 1024, w ? h : 768);
 }
+
+/* 0x4e17b0 (thiscall, 1 arg): máquina de estados da corrida, chamada a cada
+   quadro enquanto há uma corrida. Estado em this+8: 0 RESET, 1 LEVEL_INTRO,
+   2 PLAYER_INTRO, 3 PLAYER_INTRO_COUNTDOWN, 4 RACING_WAITING_FOR_PLAYERS,
+   5 RACING_COUNTDOWN, 6 RACING, 7 PLAYER_FINISHED ("Finished" na tela),
+   8 ALL_FINISHED, 0xb TRAINING_WAITING_FOR_COUNTDOWN (textos de log do próprio
+   jogo em 0x81832f..0x81872c). Serve para o app trocar o layout dos controles
+   de toque. Sem chamadas por 1,5 s (saiu da corrida, tela de carregamento)
+   conta como menu. Só nas versões com o tradutor (fora da lista do gen.py). */
+#ifdef ATV_XL
+#include <time.h>
+static volatile int g_race_st = -1;
+static volatile double g_race_t;
+static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+void F_4e17b0_gen(CPU *c);
+void F_4e17b0(CPU *c) {
+    uint32_t self = c->ecx;
+    F_4e17b0_gen(c);
+    if (!self) return;
+    int st = (int)RD32(self + 8);
+    if (st != g_race_st) diag("corrida", "estado da corrida: %d", st);
+    g_race_st = st;
+    g_race_t = mono();
+}
+int rt_race_state(void) {
+    if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;
+    return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
+}
+#else
+int rt_race_state(void) { return 0; }
+#endif

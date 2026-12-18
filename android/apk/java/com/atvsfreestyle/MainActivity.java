@@ -31,6 +31,8 @@ public class MainActivity extends SDLActivity {
     static native void nativeSetMenu(boolean open);
 
     private HudOverlay hud;
+    private TouchControls touch;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private LinearLayout menu;
     private TextView hudItem;
     private boolean menuOpen;
@@ -68,6 +70,13 @@ public class MainActivity extends SDLActivity {
             lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
         } catch (Throwable e) { }
+        try {
+            touch = new TouchControls(this, prefs);
+            touch.setHost(this::onTouchEditDone);
+            addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            touch.setVisibility(touchWanted() && !controllerConnected() ? View.VISIBLE : View.GONE);
+            ui.postDelayed(layoutPoll, 500);
+        } catch (Throwable e) { touch = null; }
         try {
             hud = new HudOverlay(this);
             hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
@@ -172,6 +181,26 @@ public class MainActivity extends SDLActivity {
             shadowItem.setText(shadowLabel());
         });
         applyShadow();
+        touchItem = item(touchLabel(), v -> {
+            boolean on = !prefs.getBoolean("tc_on", true);
+            prefs.edit().putBoolean("tc_on", on).apply();
+            touchItem.setText(touchLabel());
+            if (touch != null) { touch.releaseAll(); touch.setVisibility(on ? View.VISIBLE : View.GONE); }
+        });
+        layoutItem = item(layoutLabel(), v -> {
+            /* automático -> corrida -> menus -> automático */
+            int m = (prefs.getInt("tc_layout", 0) + 1) % 3;
+            prefs.edit().putInt("tc_layout", m).apply();
+            if (touch != null && m > 0) touch.setLayout(m - 1);
+            layoutItem.setText(layoutLabel());
+        });
+        item("Editar controles de toque", v -> editTouch());
+        hapticItem = item(hapticLabel(), v -> {
+            boolean on = !prefs.getBoolean("tc_haptic", true);
+            prefs.edit().putBoolean("tc_haptic", on).apply();
+            if (touch != null) touch.setHaptic(on);
+            hapticItem.setText(hapticLabel());
+        });
         item("Sair do jogo", v -> quit());
         /* rolagem por toque quando as opções não cabem na altura da tela */
         panel = new ScrollView(this);
@@ -184,7 +213,68 @@ public class MainActivity extends SDLActivity {
         addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView profItem, padItem, gradeItem, shadowItem;
+    private TextView profItem, padItem, gradeItem, shadowItem, touchItem, layoutItem, hapticItem;
+
+    /* ---------- controles de toque ---------- */
+    private boolean touchWanted() { return prefs.getBoolean("tc_on", true); }
+    private String touchLabel() { return "Controles de toque: " + (touchWanted() ? "ligados (somem ao usar um controle)" : "desligados"); }
+    private String layoutLabel() {
+        int m = prefs.getInt("tc_layout", 0);
+        return "Layout dos botões: " + (m == 0 ? "automático (corrida/menus)" : m == 1 ? "sempre o de corrida" : "sempre o de menus");
+    }
+    private String hapticLabel() { return "Vibrar ao tocar nos botões: " + (prefs.getBoolean("tc_haptic", true) ? "ligado" : "desligado"); }
+
+    /* layout automático: corrida desde o começo da corrida até o "Finished";
+       menus no resto. Parado enquanto o jogo está congelado. */
+    private final Runnable layoutPoll = new Runnable() {
+        @Override public void run() {
+            try {
+                if (touch != null && !menuOpen && !touch.isEditing()) {
+                    int m = prefs.getInt("tc_layout", 0);
+                    if (m == 0) touch.setLayout(TouchControls.nativeRaceState() == 1 ? 0 : 1);
+                    else touch.setLayout(m - 1);
+                }
+            } catch (Throwable e) { }
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    /* edição: fecha o painel mas mantém o jogo congelado até Salvar */
+    private void editTouch() {
+        if (touch == null) return;
+        menuOpen = false;
+        panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> panel.setVisibility(View.GONE)).start();
+        touch.setVisibility(View.VISIBLE);
+        touch.startEdit();
+    }
+    private void onTouchEditDone() {
+        try { nativeSetMenu(false); } catch (Throwable e) { }
+        if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
+        if (touch != null) touch.setVisibility(touchWanted() ? View.VISIBLE : View.GONE);
+    }
+
+    /* controle físico em uso: os botões de toque somem; voltam ao tocar na tela */
+    private static boolean fromPad(android.view.InputEvent e) {
+        android.view.InputDevice d = e.getDevice();
+        if (d == null || d.isVirtual()) return false;
+        int s = e.getSource();
+        return (s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+            || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK
+            || (s & android.view.InputDevice.SOURCE_DPAD) == android.view.InputDevice.SOURCE_DPAD && e instanceof KeyEvent
+               && KeyEvent.isGamepadButton(((KeyEvent) e).getKeyCode());
+    }
+    private void padUsed(android.view.InputEvent e) {
+        if (touch != null && touch.getVisibility() == View.VISIBLE && !touch.isEditing() && fromPad(e)) {
+            touch.releaseAll();
+            touch.setVisibility(View.GONE);
+        }
+    }
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        if (touch != null && touchWanted() && touch.getVisibility() != View.VISIBLE
+            && e.getActionMasked() == MotionEvent.ACTION_DOWN && !menuOpen) touch.setVisibility(View.VISIBLE);
+        return super.dispatchTouchEvent(e);
+    }
     static native void nativeSetShadowBoost(float k);
     /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
     private void applyShadow() {
@@ -222,7 +312,8 @@ public class MainActivity extends SDLActivity {
         String p = prefs.getString("pad_style", "auto");
         if (!p.equals("auto")) return p;
         if (padAtStart == null) padAtStart = controllerConnected();
-        return padAtStart ? "xbox" : "pc";
+        /* com os controles de toque (A, B, X, Y na tela) os desenhos de Xbox combinam */
+        return padAtStart || touchWanted() ? "xbox" : "pc";
     }
     private String padLabel() {
         String p = prefs.getString("pad_style", "auto");
@@ -236,8 +327,9 @@ public class MainActivity extends SDLActivity {
     private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
 
     private void openMenu() {
-        if (menu == null || menuOpen) return;
+        if (menu == null || menuOpen || (touch != null && touch.isEditing())) return;
         menuOpen = true;
+        if (touch != null) touch.releaseAll();
         try { nativeSetMenu(true); } catch (Throwable e) { }
         /* o painel de desempenho some enquanto o menu está aberto (por cima
            dele o menu aparecia cortado) */
@@ -271,6 +363,8 @@ public class MainActivity extends SDLActivity {
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        padUsed(e);
+        if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
         if (k == KeyEvent.KEYCODE_BUTTON_SELECT || k == KeyEvent.KEYCODE_BACK) {
             if (down && e.getRepeatCount() == 0) { if (menuOpen) closeMenu(); else openMenu(); }
             return true;
@@ -300,6 +394,9 @@ public class MainActivity extends SDLActivity {
     private long lastNav;
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (Math.abs(e.getAxisValue(MotionEvent.AXIS_X)) > 0.3f || Math.abs(e.getAxisValue(MotionEvent.AXIS_Y)) > 0.3f
+            || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_X)) > 0.5f || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_Y)) > 0.5f
+            || e.getAxisValue(MotionEvent.AXIS_RTRIGGER) > 0.3f || e.getAxisValue(MotionEvent.AXIS_LTRIGGER) > 0.3f) padUsed(e);
         if (!menuOpen) return super.dispatchGenericMotionEvent(e);
         float y = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
         if (Math.abs(y) < 0.5f) y = e.getAxisValue(MotionEvent.AXIS_Y);
@@ -335,6 +432,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onBackPressed() {
+        if (touch != null && touch.isEditing()) return;
         if (menuOpen) closeMenu(); else openMenu();
     }
 }
