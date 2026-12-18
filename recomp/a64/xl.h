@@ -26,6 +26,7 @@ struct Xl {
     struct { uint32_t addr, off; } *funcs; int nfuncs, capfuncs;
     struct { uint32_t at, kind; } *gfix; int ngfix, capgfix;
     const char *err; uint32_t err_addr;
+    unsigned n_unimpl; const char *last_unimpl;   /* instruções que viraram aviso (como no gen.py) */
 };
 
 int xl_init(Xl *x, const uint8_t *mem);

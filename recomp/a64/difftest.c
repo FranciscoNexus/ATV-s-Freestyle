@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
             X.err = NULL;
         }
     }
-    printf("traduzidas %d de %u funções (%d recusadas)\n", ok, g_npart, bad);
+    printf("traduzidas %d de %u funções (%d recusadas, %u instruções viraram aviso)\n", ok, g_npart, bad, X.n_unimpl);
     for (int k = 0; k < ne; k++) printf("  recusa: %-24s %d\n", errs[k], nerr[k]);
     size_t sz = xl_size(&X);
     blob = mmap(NULL, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

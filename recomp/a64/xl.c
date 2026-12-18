@@ -103,7 +103,12 @@ static void rd(F *f, const cs_x86_op *op, int s, int dst, int adr) {
     if (op->type == X86_OP_IMM) { a_movw(f->c, dst, (uint32_t)op->imm & (s == 4 ? 0xFFFFFFFFu : (1u << (8 * s)) - 1)); return; }
     if (op->type == X86_OP_REG) {
         int r = reg32(op->reg, &p);
-        if (r < 0) { f->err = "reg"; return; }
+        if (r < 0) {
+            uint32_t sv; switch (op->reg) {   /* gen.py SEGREGS */
+            case X86_REG_CS: sv = 0x1B; break; case X86_REG_SS: case X86_REG_DS: case X86_REG_ES: sv = 0x23; break;
+            case X86_REG_FS: sv = 0x3B; break; case X86_REG_GS: sv = 0; break; default: f->err = "reg"; return; }
+            a_movw(f->c, dst, sv); return;
+        }
         ldreg(f, dst, r);
         if (p == 16) a_uxth(f->c, dst, dst);
         else if (p == 8) a_uxtb(f->c, dst, dst);
@@ -483,7 +488,9 @@ static int insn(F *f, cs_insn *in) {
     }
     if (!strcmp(m, "ret")) {
         uint32_t n = x->op_count ? (uint32_t)o[0].imm : 0;
-        ldreg(f, 1, 4); a_addwi(c, 1, 1, 4 + n); streg(f, 1, 4);
+        ldreg(f, 1, 4);
+        if (4 + n < 4096) a_addwi(c, 1, 1, 4 + n); else { a_movw(c, 2, 4 + n); a_addw(c, 1, 1, 2); }
+        streg(f, 1, 4);
         epilogue(f); return 1;
     }
     if (!strcmp(m, "call")) {
@@ -592,8 +599,14 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
             Ent *ie = ent(&f, a, 0);
             if (!ie || !ie->in) { mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL); ended = 1; break; }
             cs_insn *in = ie->in;
+            size_t c0 = x->code.n; int fx0 = f.nfx;
             int end = insn(&f, in);
-            if (f.err) { x->err_addr = a; break; }
+            if (f.err) {
+                /* como o gen.py: instrução sem tradução vira aviso de não implementado */
+                x->code.n = c0; f.nfx = fx0; x->n_unimpl++; x->last_unimpl = f.err; x->err_addr = a; f.err = NULL;
+                mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL);
+                ended = 1; break;
+            }
             a += in->size;
             if (end) { ended = 1; break; }
             if (is_start(&f, a)) break;
