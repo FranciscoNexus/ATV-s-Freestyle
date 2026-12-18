@@ -51,3 +51,17 @@ estática, só que feita uma vez no celular, como uma "instalação").
 4. Integração no APK: tela de "preparando o jogo" com progresso, cache do
    código gerado, troca do `libmain` com código embutido por este.
 5. GitHub Actions gera o APK público (sem nada do jogo) como artefato.
+
+## Situação (18/12/2026)
+
+- Tradução no aparelho funcionando para o exe e as três DLLs (39.409 + 3.319 +
+  1.132 + 444 funções, nenhuma recusada). Cache em `files/xl` do app.
+- Teste diferencial em todas as 135 partes do exe: 39.385 funções iguais ao C
+  gerado pelo gen.py, 17 diferentes, todas sem importância: código-lixo (dados
+  lidos como código) com instruções que só um dos dois aceita, NaN sinalizador
+  em fld/fstp (o A64 faz como o x87 de verdade), laço de 2^31 voltas que o clang
+  resolve em O(1) e pushfd depois de chamada simulada.
+- Desempenho no qemu (aarch64): vídeo de abertura em 96 s contra 138 s da
+  versão com C gerado. Ganhos: cmp/test + jcc fundidos em b.cond, flags inline,
+  registradores x86 em x23..x28 dentro de cada função.
+- APK público: `.github/workflows/apk.yml` (android/ci_build.sh).

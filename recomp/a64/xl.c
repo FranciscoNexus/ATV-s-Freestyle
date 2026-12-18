@@ -577,6 +577,24 @@ static int insn(F *f, cs_insn *in) {
     }
     if (!strcmp(m, "cbw")) { ldreg(f, 1, 0); a_sxtb(c, 1, 1); ldreg(f, 2, 0); a_bfiw(c, 2, 1, 0, 16); streg(f, 2, 0); return 0; }
     if (!strcmp(m, "cwd")) { ldreg(f, 1, 0); a_sxth(c, 1, 1); a_asrwi(c, 1, 1, 31); ldreg(f, 2, 2); a_bfiw(c, 2, 1, 0, 16); streg(f, 2, 2); return 0; }
+    if (!strcmp(m, "pushal")) {   /* PUSHAD do x86ops.h */
+        ldreg(f, 2, 4); a_movrw(c, 3, 2);
+        static const int ord[8] = { 0, 1, 2, 3, -1, 5, 6, 7 };
+        for (int k = 0; k < 8; k++) {
+            if (ord[k] < 0) a_movrw(c, 1, 3); else ldreg(f, 1, ord[k]);
+            a_subwi(c, 2, 2, 4); a_str_g(c, 4, 1, RM, 2);
+        }
+        streg(f, 2, 4); return 0;
+    }
+    if (!strcmp(m, "popal")) {
+        static const int ord[8] = { 7, 6, 5, -1, 3, 2, 1, 0 };
+        ldreg(f, 2, 4);
+        for (int k = 0; k < 8; k++) {
+            if (ord[k] >= 0) { a_ldr_g(c, 4, 1, RM, 2); streg(f, 1, ord[k]); }
+            a_addwi(c, 2, 2, 4);
+        }
+        streg(f, 2, 4); return 0;
+    }
     if ((!strcmp(m, "push") || !strcmp(m, "pop")) && s == 2) {
         if (m[1] == 'u') { rd(f, &o[0], 2, 1, 9); ldreg(f, 2, 4); a_subwi(c, 2, 2, 2); streg(f, 2, 4); a_str_g(c, 2, 1, RM, 2); }
         else { ldreg(f, 2, 4); a_ldr_g(c, 2, 1, RM, 2); a_addwi(c, 2, 2, 2); streg(f, 2, 4); wr(f, &o[0], 2, 1, 9, 0); }
