@@ -9,6 +9,8 @@
 
 void F_300aa45(CPU *c);
 void F_300a970(CPU *c);
+void F_300aa69(CPU *c);
+void F_300c217(CPU *c);
 
 static float ldf(uint32_t a) { float f; memcpy(&f, M + a, 4); return f; }
 static void stf(uint32_t a, float f) { memcpy(M + a, &f, 4); }
@@ -75,6 +77,59 @@ void F_3008fdb(CPU *c) {
     c->esp -= 16;   /* espaço como o da função original (ebp, 2 locais, esi) */
     cg_update(c, c->ecx, 0);
     c->esp += 16;
+    c->esi = esi; c->edi = edi; c->ebx = ebx; c->ebp = ebp;
+    c->eax = 0;
+    c->esp += 4;    /* ret */
+}
+
+/* fmodex 0x3009083: a irmã de updateFinalVolume para o segundo valor do
+   grupo (próprio em +0x50, final em +0x54; provavelmente o pitch final).
+   Mesma estrutura: final = próprio x final do pai, depois grupos filhos
+   (+0x20) e canais (sentinela em +0x24): F_300aa69(canal, &tmp) e
+   F_300c217(canal, tmp).  Travou na criação de ATV da 0.27 com a lista em
+   círculo; aqui com os mesmos limites de cg_update. */
+static void cg_update2(CPU *c, uint32_t g, int depth) {
+    uint32_t parent = RD32(g + 0x1c);
+    float pv = parent ? ldf(parent + 0x54) : 1.0f;
+    stf(g + 0x54, (float)((double)ldf(g + 0x50) * (double)pv));
+
+    uint32_t head = RD32(g + 0x20);
+    if (head) {
+        uint32_t n = RD32(head);
+        int cnt = 0;
+        while (n != head) {
+            if (!n || depth >= CG_MAX_DEPTH || ++cnt > CG_MAX_ITEMS || n == g) { cg_bad("grupos (2)", g, n, depth); break; }
+            cg_update2(c, n, depth + 1);
+            n = RD32(n);
+            head = RD32(g + 0x20);
+        }
+    }
+
+    uint32_t sent = g + 0x24;
+    uint32_t n = RD32(sent);
+    if (n == sent) return;
+    uint32_t ebx = c->ebx, esi = c->esi, edi = c->edi, ebp = c->ebp;
+    c->esp -= 4;
+    uint32_t tmp = c->esp;     /* o [ebp-4] da original: começa com o valor do pai */
+    stf(tmp, pv);
+    int cnt = 0;
+    while (n != sent) {
+        if (!n || ++cnt > CG_MAX_ITEMS) { cg_bad("canais (2)", g, n, depth); break; }
+        uint32_t ch = RD32(n + 8);
+        PUSH(c, tmp); c->ecx = ch; PUSH(c, 0x30090d8u); F_300aa69(c);   /* ret 4 */
+        uint32_t fb = RD32(tmp);
+        PUSH(c, fb); c->ecx = ch; PUSH(c, 0x30090e6u); F_300c217(c);    /* ret 4 */
+        c->ebx = ebx; c->esi = esi; c->edi = edi; c->ebp = ebp;
+        n = RD32(n);
+    }
+    c->esp += 4;
+}
+
+void F_3009083(CPU *c) {
+    uint32_t esi = c->esi, edi = c->edi, ebx = c->ebx, ebp = c->ebp;
+    c->esp -= 20;   /* espaço como o da função original */
+    cg_update2(c, c->ecx, 0);
+    c->esp += 20;
     c->esi = esi; c->edi = edi; c->ebx = ebx; c->ebp = ebp;
     c->eax = 0;
     c->esp += 4;    /* ret */

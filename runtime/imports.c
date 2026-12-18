@@ -1,6 +1,7 @@
 /* Implementações das funções do Windows e do CRT usadas pelo Pure.exe.
    Cada função lê os argumentos da pilha do convidado e devolve em eax. */
 #define _GNU_SOURCE
+#include <stdatomic.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -787,9 +788,49 @@ static void u_GetCapture(CPU *c) { RET_STD(0, 0); }
 static void u_ReleaseCapture(CPU *c) { RET_STD(0, 1); }
 static void u_GetForegroundWindow(CPU *c) { RET_STD(0, HWND_MAIN); }
 static void u_GetDesktopWindow(CPU *c) { RET_STD(0, 0x00010001u); }
-static void u_PeekMessageA(CPU *c) { RET_STD(5, 0); }
+/* fila de mensagens da janela: hoje só leva o texto digitado no teclado do
+   celular (WM_CHAR) até o WndProc do jogo, que o repassa à caixa de texto
+   ativa (nome do ATV). Produtor: thread da interface (JNI); consumidor: o
+   laço PeekMessage/DispatchMessage do jogo. */
+static uint32_t g_mq[256][3];
+static _Atomic int g_mq_h, g_mq_t;
+void rt_post_message(uint32_t msg, uint32_t wp, uint32_t lp) {
+    int t = atomic_load(&g_mq_t);
+    if (((t + 1) & 255) == atomic_load(&g_mq_h)) return;
+    g_mq[t][0] = msg; g_mq[t][1] = wp; g_mq[t][2] = lp;
+    atomic_store(&g_mq_t, (t + 1) & 255);
+}
+int rt_message_pending(void) { return atomic_load(&g_mq_h) != atomic_load(&g_mq_t); }
+int rt_text_active(void);
+static void u_PeekMessageA(CPU *c) {
+    static int last_txt = -1;
+    int txt = rt_text_active();
+    if (txt != last_txt) { if (last_txt >= 0) diag("texto", "caixa de texto do jogo %s", txt ? "aberta" : "fechada"); last_txt = txt; }
+    int h = atomic_load(&g_mq_h);
+    if (h == atomic_load(&g_mq_t) || !g_wndproc) { RET_STD(5, 0); return; }
+    uint32_t m = ARG(0);
+    WR32(m, HWND_MAIN); WR32(m + 4, g_mq[h][0]); WR32(m + 8, g_mq[h][1]); WR32(m + 12, g_mq[h][2]);
+    WR32(m + 16, 0); WR32(m + 20, 0); WR32(m + 24, 0);
+    if (ARG(4) & 1) atomic_store(&g_mq_h, (h + 1) & 255);
+    RET_STD(5, 1);
+}
 static void u_TranslateMessage(CPU *c) { RET_STD(1, 0); }
-static void u_DispatchMessageA(CPU *c) { RET_STD(1, 0); }
+static void u_DispatchMessageA(CPU *c) {
+    uint32_t m = ARG(0), r = 0;
+    if (g_wndproc && RD32(m + 4) >= 0x100 && RD32(m + 4) <= 0x108) {
+        uint32_t a[4] = { RD32(m), RD32(m + 4), RD32(m + 8), RD32(m + 12) };
+        r = rt_guest_call(c, g_wndproc, 4, a);
+        if (a[1] == 0x102) diag("texto", "WM_CHAR %u entregue (caixa %s)", a[2], rt_text_active() ? "aberta" : "fechada");
+    }
+    RET_STD(1, r);
+}
+/* 1 = o jogo está com uma caixa de texto aberta esperando digitação
+   (objeto da janela em 0x8f70b4, campo +0x1324: o WndProc só repassa
+   WM_CHAR quando ele está ligado) */
+int rt_text_active(void) {
+    uint32_t o = RD32(0x8f70b4u);
+    return o && RD8(o + 0x1324u) ? 1 : 0;
+}
 static void u_DefWindowProcA(CPU *c) { RET_STD(4, 0); }
 static void u_PostQuitMessage(CPU *c) { RET_STD(1, 0); }
 void pad_vk_keyboard(uint8_t *keys) __attribute__((weak)); /* input_pad.c */

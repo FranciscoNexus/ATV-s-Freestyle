@@ -138,7 +138,7 @@ uint32_t xl_cache_id(const char *exe, uint32_t base, const char *an) {
 
 /* funções trocadas pelo runtime (OVERRIDES do gen.py):
    chamadas para elas sempre passam pelo rt_call */
-const uint32_t XL_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x3008fdb, 0x4e17b0, 0 };
+const uint32_t XL_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x3008fdb, 0x3009083, 0x4e17b0, 0 };
 int xl_is_ovr(uint32_t a) { for (int i = 0; XL_OVR[i]; i++) if (XL_OVR[i] == a) return 1; return 0; }
 
 /* tudo de uma vez: lê o exe e a análise, descobre, traduz e grava o cache */

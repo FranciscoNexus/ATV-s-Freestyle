@@ -13,7 +13,7 @@ import argparse
 # Invoke de filmes Flash (Scaleform, 2 variantes): troca nomes conforme o
 # estilo de botões (InitPC -> InitXenon ...)
 # 0x4e17b0: máquina de estados da corrida (layout dos controles de toque)
-OVERRIDES = {0x3008fdb, 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x4e17b0}
+OVERRIDES = {0x3008fdb, 0x3009083, 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x4e17b0}
 import collections
 import json
 import os

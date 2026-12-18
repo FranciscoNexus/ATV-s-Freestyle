@@ -64,30 +64,20 @@ static SDL_GameController *pad;
    e gatilhos 0..255. B_START no toque é o botão de pausa (tecla Esc). */
 static volatile int t_btn, t_lx, t_ly, t_lt, t_rt, t_rx, t_ry;
 
-/* texto digitado no teclado do celular: vira teclas do teclado do PC (o jogo
-   lê o teclado pelo DirectInput e converte com MapVirtualKey), uma tecla a
-   cada ~70 ms: apaga o que havia, digita e termina com Enter */
+/* Enter que confirma o texto digitado no teclado do celular (o texto em si
+   vai como WM_CHAR, ver nativeType) */
 typedef struct { uint8_t dik, shift; } TKey;
-static TKey t_q[300]; static volatile int t_qn, t_qi; static double t_qt0;
+static TKey t_q[300]; static volatile int t_qn, t_qi, t_enter_wait; static double t_qt0;
+int rt_message_pending(void) __attribute__((weak));
+static int rt_message_pending_w(void) { return rt_message_pending ? rt_message_pending() : 0; }
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
-static int char_dik(int ch, TKey *k) {
-    static const char *row1 = "1234567890-=", *row1s = "!@#$%^&*()_+";
-    static const uint8_t d1[] = { 2,3,4,5,6,7,8,9,10,11,12,13 };
-    static const char *letters = "qwertyuiopasdfghjklzxcvbnm";
-    static const uint8_t dl[] = { 0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18,0x19,0x1E,0x1F,0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x2C,0x2D,0x2E,0x2F,0x30,0x31,0x32 };
-    k->shift = 0;
-    if (ch >= 'A' && ch <= 'Z') { k->shift = 1; ch += 32; }
-    const char *p = strchr(letters, ch); if (ch && p) { k->dik = dl[p - letters]; return 1; }
-    p = strchr(row1, ch); if (ch && p) { k->dik = d1[p - row1]; return 1; }
-    p = strchr(row1s, ch); if (ch && p) { k->dik = d1[p - row1s]; k->shift = 1; return 1; }
-    if (ch == ' ') { k->dik = 0x39; return 1; }
-    if (ch == '.') { k->dik = 0x34; return 1; }
-    if (ch == ',') { k->dik = 0x33; return 1; }
-    return 0;
-}
 /* estado das teclas do texto neste instante (cada tecla: 40 ms apertada, 30 ms solta) */
 static void type_keys(uint8_t *keys) {
-    if (t_qi >= t_qn) return;
+    if (t_enter_wait) {
+        if (rt_message_pending_w()) return;
+        t_enter_wait = 0; t_qt0 = now_s() + 0.15; t_qi = 0; t_qn = 1;
+    }
+    if (t_qi >= t_qn || now_s() < t_qt0) return;
     double el = now_s() - t_qt0; int i = (int)(el / 0.070);
     if (i >= t_qn) { t_qi = t_qn; return; }
     if (el - i * 0.070 < 0.040) { keys[t_q[i].dik] = 0x80; if (t_q[i].shift) keys[0x2A] = 0x80; }
@@ -98,15 +88,27 @@ JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeTouch(JNIEnv *
         jint btn, jint lx, jint ly, jint lt, jint rt, jint rx, jint ry) {
     (void)e; (void)c; t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt; t_rx = rx; t_ry = ry;
 }
+void rt_post_message(uint32_t msg, uint32_t wp, uint32_t lp);  /* imports.c */
+int rt_text_active(void);
+/* o texto vai como WM_CHAR pela fila de mensagens da janela (o WndProc do
+   jogo entrega à caixa de texto ativa); quando a fila esvazia, um Enter pelo
+   teclado do DirectInput confirma a tela */
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeType(JNIEnv *e, jclass c, jstring js) {
     (void)c;
     const char *s = (*e)->GetStringUTFChars(e, js, NULL);
-    int n = 0;
-    for (int i = 0; i < 16 && n < 290; i++) { t_q[n].dik = 0x0E; t_q[n++].shift = 0; }   /* Backspace: limpa */
-    for (const char *p = s; p && *p && n < 298; p++) { TKey k; if (char_dik((unsigned char)*p, &k)) t_q[n++] = k; }
-    t_q[n].dik = 0x1C; t_q[n++].shift = 0;                                               /* Enter */
+    const unsigned char *p = (const unsigned char *)s;
+    while (p && *p) {
+        uint32_t cp = *p++;
+        if (cp >= 0xC0 && cp < 0xE0 && (*p & 0xC0) == 0x80) cp = ((cp & 0x1F) << 6) | (*p++ & 0x3F);
+        else if (cp >= 0x80) { while ((*p & 0xC0) == 0x80) p++; continue; }   /* fora do Latin-1 */
+        if (cp < 0x20 || cp > 0xFF) continue;
+        rt_post_message(0x102, cp, 1);
+    }
     (*e)->ReleaseStringUTFChars(e, js, s);
-    t_qt0 = now_s(); t_qi = 0; t_qn = n;
+    t_q[0].dik = 0x1C; t_q[0].shift = 0; t_qi = 0; t_qn = 0; t_enter_wait = 1;
+}
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeTextActive(JNIEnv *e, jclass c) {
+    (void)e; (void)c; return rt_text_active();
 }
 /* 1 = corrida em andamento (layout de corrida), 0 = menus ou corrida encerrada */
 int rt_race_state(void);

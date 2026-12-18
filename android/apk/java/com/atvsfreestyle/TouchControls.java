@@ -30,6 +30,7 @@ public class TouchControls extends View {
     static native void nativeTouch(int buttons, int lx, int ly, int lt, int rt, int rx, int ry);
     static native void nativeType(String text);
     static native int nativeRaceState();
+    static native int nativeTextActive();
 
     /* botões no formato XInput (como em input_pad.c) */
     static final int B_START = 0x10, B_LB = 0x100, B_RB = 0x200,
@@ -57,7 +58,7 @@ public class TouchControls extends View {
     /* trig: 1 = acelerador (RT), 2 = freio (LT) */
     static Btn[] race() {
         return new Btn[] {
-            new Btn("stick", K_STICK, 0, 0, 0, null, 0, 175, 433, 105, 0),
+            new Btn("stick", K_STICK, 0, 0, 0, null, 0, 303, 433, 105, 0),
             new Btn("gas", K_PEDAL, 0, 0, 1, null, 0, 1191, 430, 97, 184),
             new Btn("brake", K_PEDAL, 0, 0, 2, null, 0, 1060, 475, 125, 90),
             new Btn("a", K_ROUND, S_GHOST, B_A, 0, "A", 0, 1093, 385, 27, 0),
@@ -75,12 +76,12 @@ public class TouchControls extends View {
     }
     static Btn[] menus() {
         return new Btn[] {
-            new Btn("stick", K_STICK, 0, 0, 0, null, 0, 176, 425, 100, 0),
+            new Btn("stick", K_STICK, 0, 0, 0, null, 0, 304, 425, 100, 0),
             new Btn("back", K_ROUND, S_BACK, B_B, 0, null, 0, 1077, 256, 45, 0),
             new Btn("ok", K_ROUND, S_OK, B_A, 0, null, 0, 1195, 256, 45, 0),
             new Btn("swap", K_ROUND, S_SWAP, M_SWAP, 0, null, 0, 678, 38, 27, 0),
             /* teclado do celular (nome do ATV) */
-            new Btn("kb", K_ROUND, S_KB, M_KB, 0, null, 0, 1136, 350, 30, 0),
+            new Btn("kb", K_ROUND, S_KB, M_KB, 0, null, 0, 1136, 168, 30, 0),
         };
     }
 
@@ -103,7 +104,7 @@ public class TouchControls extends View {
     public interface KbListener { void onKeyboard(); }
     private KbListener kbL;
     void setKbListener(KbListener l) { kbL = l; }
-    /* tamanho dos botões: barra de 10% a 60%; 20% = tamanho das imagens, padrão 30% */
+    /* tamanho dos botões: barra de 10% a 60%; 20% = tamanho das imagens, padrão 25% */
     private float sizePct;
     private float k() { return sizePct / 20f; }
     /* câmera: dedo arrastado na metade direita, fora dos botões = analógico direito */
@@ -126,7 +127,15 @@ public class TouchControls extends View {
         this.prefs = prefs;
         dp = c.getResources().getDisplayMetrics().density;
         alpha = prefs.getFloat("tc_alpha", 0.75f);
-        sizePct = prefs.getFloat("tc_size", 30f);
+        sizePct = prefs.getFloat("tc_size", 25f);
+        /* 0.28: o padrão passou de 30% para 25%; quem estava no padrão antigo vai para o novo */
+        if (prefs.getInt("tc_ver", 0) < 28) {
+            if (Math.abs(sizePct - 30f) < 0.01f) sizePct = 25f;
+            SharedPreferences.Editor ed = prefs.edit().putInt("tc_ver", 28).putFloat("tc_size", sizePct);
+            for (int l = 0; l < layouts.length; l++) for (Btn b : layouts[l])
+                if (b.mask == M_KB) { ed.remove(key(l, b, "x")); ed.remove(key(l, b, "y")); }   /* teclado foi para cima de voltar/avançar */
+            ed.apply();
+        }
         haptic = prefs.getBoolean("tc_haptic", true);
         p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         p.setTextAlign(Paint.Align.CENTER);
@@ -201,6 +210,7 @@ public class TouchControls extends View {
         float s = scale();
         int a = Math.round(255 * alpha);
         for (Btn b : layouts[cur]) {
+            if (!shown(b)) continue;
             switch (b.kind) {
                 case K_STICK: drawStick(c, b, s, a); break;
                 case K_PEDAL: drawPedal(c, b, s, a); break;
@@ -397,12 +407,23 @@ public class TouchControls extends View {
         return dx * dx + dy * dy <= r * r;
     }
 
+    /* o botão de teclado só existe quando o jogo tem uma caixa de texto aberta */
+    private boolean textActive;
+    void setTextActive(boolean on) {
+        if (on == textActive) return;
+        textActive = on;
+        if (!on) for (Btn[] L : layouts) for (Btn b : L) if (b.mask == M_KB) b.down = false;
+        invalidate();
+    }
+    private boolean shown(Btn b) { return b.mask != M_KB || textActive || editing; }
+
     private Btn find(float x, float y, boolean withStick) {
         float s = scale();
         Btn[] L = layouts[cur];
         for (int i = L.length - 1; i >= 0; i--) {
             Btn b = L[i];
             if (b.kind == K_STICK && !withStick) continue;
+            if (!shown(b)) continue;
             if (hit(b, x, y, s)) return b;
         }
         return null;
@@ -569,7 +590,7 @@ public class TouchControls extends View {
         SharedPreferences.Editor ed = prefs.edit();
         for (Btn b : layouts[cur]) { ed.remove(key(cur, b, "x")); ed.remove(key(cur, b, "y")); }
         ed.commit();
-        sizePct = 30f;
+        sizePct = 25f;
         place();
         invalidate();
     }

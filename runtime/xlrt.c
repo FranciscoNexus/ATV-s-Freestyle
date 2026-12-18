@@ -33,7 +33,7 @@ GuestFn rt_xl_fn(uint32_t a) {
     return NULL;
 }
 /* funções trocadas pelo runtime (mesma lista do OVERRIDES do gen.py) */
-#define OVR_LIST(X) X(6950c0) X(698960) X(494520) X(4ca5a0) X(646750) X(6476a0) X(42a790) X(3008fdb) X(4e17b0)
+#define OVR_LIST(X) X(6950c0) X(698960) X(494520) X(4ca5a0) X(646750) X(6476a0) X(42a790) X(3008fdb) X(3009083) X(4e17b0)
 #define DECL(a) void F_##a(CPU *c);
 OVR_LIST(DECL)
 #define ENT(a) { 0x##a##u, F_##a },
@@ -46,7 +46,7 @@ OVR_LIST(GEN)
 #define BYNAME(a) void F_##a(CPU *c) { static GuestFn f; if (!f) f = rt_xl_fn(0x##a##u); f(c); }
 /* só quando a DLL vem do tradutor (sem o C gerado dela) */
 #ifdef ATV_XL_DLLS
-BYNAME(300a970) BYNAME(300aa45)
+BYNAME(300a970) BYNAME(300aa45) BYNAME(300aa69) BYNAME(300c217)
 #endif
 
 /* instrução que o tradutor não soube traduzir (o código gerado passa só o endereço) */

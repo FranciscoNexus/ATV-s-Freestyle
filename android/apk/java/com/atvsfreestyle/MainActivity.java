@@ -290,6 +290,7 @@ public class MainActivity extends SDLActivity {
                     if (manualLayout >= 0) touch.setLayout(manualLayout);
                     else if (m == 0) touch.setLayout(rs == 1 ? 0 : 1);
                     else touch.setLayout(m - 1);
+                    touch.setTextActive(TouchControls.nativeTextActive() != 0);
                 }
             } catch (Throwable e) { }
             ui.postDelayed(this, 250);
