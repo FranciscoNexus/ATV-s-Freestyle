@@ -1,0 +1,479 @@
+/* Fase 3: tradutor x86-32 -> A64, feito para rodar no próprio aparelho.
+   Primeira versão: mesma semântica do recomp/gen.py, com o estado da CPU no
+   struct CPU (x19) e a memória do jogo em x20. Instruções com flags vivas
+   chamam as mesmas funções de runtime/x86ops.h (helpers.c), então o
+   resultado é idêntico ao do código em C. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
+#include <capstone/capstone.h>
+#include "a64.h"
+#include "xl.h"
+#include "../../runtime/cpu.h"
+
+/* registradores do host */
+enum { RC = 19, RM = 20, RA = 21, RG = 22 };   /* CPU*, M, endereço preservado, tabela */
+
+#define OFF(f) ((uint32_t)offsetof(CPU, f))
+static const uint32_t REGOFF[8] = { 0, 4, 8, 12, 16, 20, 24, 28 }; /* eax ecx edx ebx esp ebp esi edi */
+
+typedef struct { uint32_t at; int kind; uint32_t target; } Fix;
+enum { FX_BLOCK, FX_GOT };
+
+typedef struct { uint32_t addr; uint8_t start, used; uint32_t lab; cs_insn *in; } Ent;
+typedef struct {
+    Xl *x;
+    Code *c;
+    uint32_t faddr;
+    Ent *map; uint32_t mask, n;   /* instruções por endereço (hash aberto) */
+    Fix *fx; int nfx, capfx;
+    const char *err;
+    uint32_t got_adrp;
+} F;
+
+static Ent *ent(F *f, uint32_t a, int make) {
+    uint32_t h = (a * 2654435761u) & f->mask;
+    while (f->map[h].used) { if (f->map[h].addr == a) return &f->map[h]; h = (h + 1) & f->mask; }
+    if (!make) return NULL;
+    if (f->n * 2 >= f->mask) return NULL;
+    f->map[h].used = 1; f->map[h].addr = a; f->n++;
+    return &f->map[h];
+}
+static int is_start(F *f, uint32_t a) { Ent *e = ent(f, a, 0); return e && e->start; }
+
+static void fix(F *f, int kind, uint32_t target) {
+    if (f->nfx == f->capfx) { f->capfx = f->capfx ? f->capfx * 2 : 64; f->fx = realloc(f->fx, f->capfx * sizeof(Fix)); }
+    f->fx[f->nfx++] = (Fix){ (uint32_t)f->c->n, kind, target };
+}
+
+/* x86 reg (capstone) -> índice 0..7 e tipo */
+static int reg32(x86_reg r, int *part) {
+    *part = 0;
+    switch (r) {
+    case X86_REG_EAX: return 0; case X86_REG_ECX: return 1; case X86_REG_EDX: return 2; case X86_REG_EBX: return 3;
+    case X86_REG_ESP: return 4; case X86_REG_EBP: return 5; case X86_REG_ESI: return 6; case X86_REG_EDI: return 7;
+    case X86_REG_AX: *part = 16; return 0; case X86_REG_CX: *part = 16; return 1; case X86_REG_DX: *part = 16; return 2;
+    case X86_REG_BX: *part = 16; return 3; case X86_REG_SP: *part = 16; return 4; case X86_REG_BP: *part = 16; return 5;
+    case X86_REG_SI: *part = 16; return 6; case X86_REG_DI: *part = 16; return 7;
+    case X86_REG_AL: *part = 8; return 0; case X86_REG_CL: *part = 8; return 1; case X86_REG_DL: *part = 8; return 2;
+    case X86_REG_BL: *part = 8; return 3;
+    case X86_REG_AH: *part = 9; return 0; case X86_REG_CH: *part = 9; return 1; case X86_REG_DH: *part = 9; return 2;
+    case X86_REG_BH: *part = 9; return 3;
+    default: return -1;
+    }
+}
+
+/* ---------- tabela de ponteiros (GOT) ---------- */
+static void got_load(F *f, int rd, int slot) { a_ldrx_i(f->c, rd, RG, (uint32_t)slot * 8); }
+static void call_slot(F *f, int slot) { got_load(f, 16, slot); a_blr(f->c, 16); }
+
+/* ---------- operandos ---------- */
+static void ldreg(F *f, int w, int r) { a_ldrw_i(f->c, w, RC, REGOFF[r]); }
+static void streg(F *f, int w, int r) { a_strw_i(f->c, w, RC, REGOFF[r]); }
+
+/* endereço efetivo em w(dst) */
+static int ea(F *f, const cs_x86_op *op, int dst) {
+    const x86_op_mem *m = &op->mem;
+    int p, have = 0;
+    if (m->segment == X86_REG_GS) { f->err = "gs"; return 0; }
+    if (m->base != X86_REG_INVALID) {
+        int r = reg32(m->base, &p); if (r < 0 || p) { f->err = "base"; return 0; }
+        ldreg(f, dst, r); have = 1;
+    }
+    if (m->index != X86_REG_INVALID) {
+        int r = reg32(m->index, &p); if (r < 0 || p) { f->err = "index"; return 0; }
+        int sh = m->scale == 1 ? 0 : m->scale == 2 ? 1 : m->scale == 4 ? 2 : 3;
+        ldreg(f, 10, r);
+        if (have) a_addw_lsl(f->c, dst, dst, 10, sh); else a_addw_lsl(f->c, dst, XZR, 10, sh);
+        have = 1;
+    }
+    uint32_t d = (uint32_t)m->disp;
+    if (!have) a_movw(f->c, dst, d);
+    else if (d && d < 4096) a_addwi(f->c, dst, dst, d);
+    else if (d && (0u - d) < 4096) a_subwi(f->c, dst, dst, 0u - d);
+    else if (d) { a_movw(f->c, 11, d); a_addw(f->c, dst, dst, 11); }
+    if (m->segment == X86_REG_FS) { a_ldrw_i(f->c, 11, RC, OFF(fs_base)); a_addw(f->c, dst, dst, 11); }
+    return 1;
+}
+
+/* lê operando (tamanho s) em w(dst); para memória usa w(adr) como endereço */
+static void rd(F *f, const cs_x86_op *op, int s, int dst, int adr) {
+    int p;
+    if (op->type == X86_OP_IMM) { a_movw(f->c, dst, (uint32_t)op->imm & (s == 4 ? 0xFFFFFFFFu : (1u << (8 * s)) - 1)); return; }
+    if (op->type == X86_OP_REG) {
+        int r = reg32(op->reg, &p);
+        if (r < 0) { f->err = "reg"; return; }
+        ldreg(f, dst, r);
+        if (p == 16) a_uxth(f->c, dst, dst);
+        else if (p == 8) a_uxtb(f->c, dst, dst);
+        else if (p == 9) a_ubfmw(f->c, dst, dst, 8, 15);
+        return;
+    }
+    if (op->type == X86_OP_MEM) {
+        if (s != 1 && s != 2 && s != 4) { f->err = "mem size"; return; }
+        if (!ea(f, op, adr)) return;
+        a_ldr_g(f->c, s, dst, RM, adr);
+        return;
+    }
+    f->err = "op";
+}
+/* escreve w(val) no operando; memória: endereço já em w(adr) se have_adr */
+static void wr(F *f, const cs_x86_op *op, int s, int val, int adr, int have_adr) {
+    int p;
+    if (op->type == X86_OP_REG) {
+        int r = reg32(op->reg, &p);
+        if (r < 0) { f->err = "reg"; return; }
+        if (!p) { streg(f, val, r); return; }
+        ldreg(f, 12, r);
+        if (p == 16) a_bfiw(f->c, 12, val, 0, 16);
+        else if (p == 8) a_bfiw(f->c, 12, val, 0, 8);
+        else a_bfiw(f->c, 12, val, 8, 8);
+        streg(f, 12, r);
+        return;
+    }
+    if (op->type == X86_OP_MEM) {
+        if (s != 1 && s != 2 && s != 4) { f->err = "mem size"; return; }
+        if (!have_adr && !ea(f, op, adr)) return;
+        a_str_g(f->c, s, val, RM, adr);
+        return;
+    }
+    f->err = "wr";
+}
+
+/* ---------- condições (resultado 0/1 em w0) ---------- */
+static void mov_x0(F *f) { a_movrx(f->c, 0, RC); }
+static void flag(F *f, int w, uint32_t off) { a_ldrw_i(f->c, w, RC, off); }
+/* cc no formato do x86 (0 = o, 1 = no, 2 = b, 3 = ae, ... 15 = g) */
+static void cond(F *f, int cc) {
+    Code *c = f->c;
+    switch (cc >> 1) {
+    case 0: flag(f, 0, OFF(of)); break;
+    case 1: flag(f, 0, OFF(cf)); break;
+    case 2: flag(f, 0, OFF(zf)); break;
+    case 3: flag(f, 0, OFF(cf)); flag(f, 1, OFF(zf)); a_orrw(c, 0, 0, 1); break;
+    case 4: flag(f, 0, OFF(sf)); break;
+    case 5: mov_x0(f); call_slot(f, XL_GOT_PF); break;
+    case 6: flag(f, 0, OFF(sf)); flag(f, 1, OFF(of)); a_eorw(c, 0, 0, 1); break;
+    case 7: flag(f, 0, OFF(sf)); flag(f, 1, OFF(of)); a_eorw(c, 0, 0, 1); flag(f, 1, OFF(zf)); a_orrw(c, 0, 0, 1); break;
+    }
+    if (cc & 1) a64(c, 0x52000000u);   /* eor w0, w0, #1 */
+}
+static int cc_of(const char *m, const char *pfx) {
+    static const char *N[] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };
+    const char *s = m + strlen(pfx);
+    if (!strcmp(s, "c") || !strcmp(s, "nae")) return 2;
+    if (!strcmp(s, "nc") || !strcmp(s, "nb")) return 3;
+    if (!strcmp(s, "z")) return 4;
+    if (!strcmp(s, "nz")) return 5;
+    if (!strcmp(s, "na")) return 6;
+    if (!strcmp(s, "nbe")) return 7;
+    if (!strcmp(s, "pe")) return 10;
+    if (!strcmp(s, "po")) return 11;
+    if (!strcmp(s, "nge")) return 12;
+    if (!strcmp(s, "nl")) return 13;
+    if (!strcmp(s, "ng")) return 14;
+    if (!strcmp(s, "nle")) return 15;
+    for (int i = 0; i < 16; i++) if (!strcmp(s, N[i])) return i;
+    return -1;
+}
+
+/* ---------- tabelas de salto (gen.py: jt, guess_table, follow_jmp) ---------- */
+static int in_code(Xl *x, uint32_t a) { return a >= x->code_lo && a < x->code_hi; }
+static uint32_t follow(Xl *x, uint32_t t) {
+    for (int i = 0; i < 4; i++) {
+        if (!in_code(x, t)) break;
+        if (x->mem[t] == 0xE9 && !x->is_func(x, t)) { int32_t r; memcpy(&r, x->mem + t + 1, 4); t = t + 5 + (uint32_t)r; }
+        else break;
+    }
+    return t;
+}
+static uint32_t g_tbuf[1024];
+static int table(Xl *x, cs_insn *in, const uint32_t **tb) {
+    int n = x->jt ? x->jt(x, (uint32_t)in->address, tb) : 0;
+    if (n) return n;
+    cs_x86 *d = &in->detail->x86;
+    if (!d->op_count || d->operands[0].type != X86_OP_MEM) return 0;
+    const x86_op_mem *m = &d->operands[0].mem;
+    if (m->base != X86_REG_INVALID || m->index == X86_REG_INVALID || m->scale != 4) return 0;
+    uint32_t tab = (uint32_t)m->disp;
+    for (n = 0; n < 1024; n++) {
+        uint32_t a = tab + 4 * (uint32_t)n;
+        if (a < x->img_lo || a + 4 > x->img_hi) break;
+        uint32_t v; memcpy(&v, x->mem + a, 4);
+        int64_t dist = (int64_t)follow(x, v) - (int64_t)in->address;
+        if (!in_code(x, v) || dist > 0x20000 || dist < -0x20000) break;
+        g_tbuf[n] = v;
+    }
+    *tb = g_tbuf;
+    return n;
+}
+
+/* ---------- saltos ---------- */
+static void jump_to(F *f, uint32_t t) {
+    if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(f->c, enc_b(0)); return; }
+    /* fora da função: chamada de cauda */
+    mov_x0(f); a_movw(f->c, 1, t); call_slot(f, XL_GOT_CALL);
+    a64(f->c, enc_b(0)); fix(f, FX_BLOCK, 0xFFFFFFFFu); f->fx[f->nfx - 1].at = (uint32_t)f->c->n - 1;
+}
+static void epilogue(F *f) {
+    Code *c = f->c;
+    a_ldp(c, 21, 22, SP, 32);
+    a_ldp(c, 19, 20, SP, 16);
+    a_ldp_post(c, 29, 30, SP, 48);
+    a_ret(c);
+}
+static void prologue(F *f) {
+    Code *c = f->c;
+    a_stp_pre(c, 29, 30, SP, -48);
+    a_stp(c, 19, 20, SP, 16);
+    a_stp(c, 21, 22, SP, 32);
+    a_movrx(c, RC, 0);
+    f->got_adrp = (uint32_t)c->n;
+    fix(f, FX_GOT, 0); a64(c, enc_adrp(RG, 0));
+    fix(f, FX_GOT, 1); a_addxi(c, RG, RG, 0);
+    got_load(f, RM, XL_GOT_M);
+}
+
+/* chama helper h(c, w1, w2) -> w0 */
+static void helper(F *f, int slot) { mov_x0(f); call_slot(f, slot); }
+
+static int helper_slot(const char *fn, int s) {
+    static const char *N[] = { "add", "sub", "adc", "sbb", "and", "or", "xor", "inc", "dec", "neg",
+                               "shl", "shr", "sar", "rol", "ror", "imul" };
+    for (int i = 0; i < 16; i++) if (!strcmp(fn, N[i]))
+        return XL_GOT_HELPERS + i * 3 + (s == 1 ? 0 : s == 2 ? 1 : 2);
+    return -1;
+}
+
+/* ---------- uma instrução; devolve 1 se encerra o bloco ---------- */
+static int insn(F *f, cs_insn *in) {
+    Code *c = f->c;
+    cs_x86 *x = &in->detail->x86;
+    const cs_x86_op *o = x->operands;
+    const char *m = in->mnemonic;
+    uint32_t nxt = (uint32_t)in->address + in->size;
+    int s = x->op_count ? o[0].size : 4;
+
+    if (!strcmp(m, "nop") || !strcmp(m, "pause") || !strcmp(m, "wait") || !strcmp(m, "fwait")) return 0;
+    if (!strcmp(m, "mov") || !strcmp(m, "movzx")) {
+        rd(f, &o[1], o[1].size, 1, 9); wr(f, &o[0], s, 1, 9, 0); return 0;
+    }
+    if (!strcmp(m, "movsx")) {
+        rd(f, &o[1], o[1].size, 1, 9);
+        if (o[1].size == 1) a_sxtb(c, 1, 1); else a_sxth(c, 1, 1);
+        wr(f, &o[0], s, 1, 9, 0); return 0;
+    }
+    if (!strcmp(m, "lea")) {
+        cs_x86_op t = o[1]; t.mem.segment = X86_REG_INVALID;
+        if (!ea(f, &t, 1)) return 1;
+        wr(f, &o[0], s, 1, 9, 0); return 0;
+    }
+    if (!strcmp(m, "push")) {
+        if (s != 4) { f->err = "push16"; return 1; }
+        rd(f, &o[0], 4, 1, 9);
+        ldreg(f, 2, 4); a_subwi(c, 2, 2, 4); streg(f, 2, 4);
+        a_str_g(c, 4, 1, RM, 2); return 0;
+    }
+    if (!strcmp(m, "pop")) {
+        if (s != 4) { f->err = "pop16"; return 1; }
+        ldreg(f, 2, 4); a_ldr_g(c, 4, 1, RM, 2); a_addwi(c, 2, 2, 4); streg(f, 2, 4);
+        wr(f, &o[0], 4, 1, 9, 0); return 0;
+    }
+    if (!strcmp(m, "leave")) {
+        ldreg(f, 2, 5); a_ldr_g(c, 4, 1, RM, 2); a_addwi(c, 2, 2, 4); streg(f, 2, 4); streg(f, 1, 5); return 0;
+    }
+    if (!strcmp(m, "cdq")) { ldreg(f, 1, 0); a_asrwi(c, 1, 1, 31); streg(f, 1, 2); return 0; }
+    if (!strcmp(m, "cwde")) { ldreg(f, 1, 0); a_sxth(c, 1, 1); streg(f, 1, 0); return 0; }
+    if (!strcmp(m, "xchg") && o[0].type == X86_OP_REG && o[1].type == X86_OP_REG) {
+        rd(f, &o[0], s, 1, 9); rd(f, &o[1], s, 2, 9); wr(f, &o[0], s, 2, 9, 0); wr(f, &o[1], s, 1, 9, 0); return 0;
+    }
+    /* aritmética: sempre com flags pelos helpers (mesma semântica do C) */
+    if (!strcmp(m, "add") || !strcmp(m, "sub") || !strcmp(m, "adc") || !strcmp(m, "sbb") || !strcmp(m, "and") ||
+        !strcmp(m, "or") || !strcmp(m, "xor") || !strcmp(m, "cmp") || !strcmp(m, "test")) {
+        const char *fn = !strcmp(m, "cmp") ? "sub" : !strcmp(m, "test") ? "and" : m;
+        int store = strcmp(m, "cmp") && strcmp(m, "test");
+        if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+        rd(f, &o[1], s, 2, 9);
+        helper(f, helper_slot(fn, s));
+        if (store) wr(f, &o[0], s, 0, RA, 1);
+        return 0;
+    }
+    if (!strcmp(m, "inc") || !strcmp(m, "dec") || !strcmp(m, "neg") || !strcmp(m, "not")) {
+        if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+        if (!strcmp(m, "not")) { a_mvnw(c, 0, 1); }
+        else helper(f, helper_slot(m, s));
+        wr(f, &o[0], s, 0, RA, 1);
+        return 0;
+    }
+    if (!strcmp(m, "shl") || !strcmp(m, "sal") || !strcmp(m, "shr") || !strcmp(m, "sar") || !strcmp(m, "rol") || !strcmp(m, "ror")) {
+        const char *fn = !strcmp(m, "sal") ? "shl" : m;
+        if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+        if (x->op_count > 1) rd(f, &o[1], 1, 2, 9); else a_movw(c, 2, 1);
+        helper(f, helper_slot(fn, s));
+        wr(f, &o[0], s, 0, RA, 1);
+        return 0;
+    }
+    if (!strcmp(m, "imul") && x->op_count >= 2 && s != 1) {
+        const cs_x86_op *a = x->op_count == 2 ? &o[0] : &o[1], *b = x->op_count == 2 ? &o[1] : &o[2];
+        rd(f, a, s, 1, 9); rd(f, b, s, 2, 9);
+        helper(f, helper_slot("imul", s));
+        wr(f, &o[0], s, 0, 9, 0);
+        return 0;
+    }
+    if (!strncmp(m, "set", 3)) {
+        int cc = cc_of(m, "set"); if (cc < 0) { f->err = "setcc"; return 1; }
+        cond(f, cc); wr(f, &o[0], 1, 0, 9, 0); return 0;
+    }
+    if (!strncmp(m, "cmov", 4)) {
+        int cc = cc_of(m, "cmov"); if (cc < 0) { f->err = "cmovcc"; return 1; }
+        cond(f, cc);
+        rd(f, &o[1], s, 1, 9); rd(f, &o[0], s, 2, 10);
+        a_cmpwi(c, 0, 0); a_cselw(c, 1, 1, 2, CC_NE);
+        wr(f, &o[0], s, 1, 9, 0); return 0;
+    }
+    if (!strcmp(m, "ret")) {
+        uint32_t n = x->op_count ? (uint32_t)o[0].imm : 0;
+        ldreg(f, 1, 4); a_addwi(c, 1, 1, 4 + n); streg(f, 1, 4);
+        epilogue(f); return 1;
+    }
+    if (!strcmp(m, "call")) {
+        if (o[0].type == X86_OP_IMM) a_movw(c, 3, (uint32_t)o[0].imm); else rd(f, &o[0], 4, 3, 9);
+        a_movw(c, 1, nxt); ldreg(f, 2, 4); a_subwi(c, 2, 2, 4); streg(f, 2, 4); a_str_g(c, 4, 1, RM, 2);
+        a_movrw(c, 1, 3);
+        mov_x0(f); call_slot(f, XL_GOT_CALL);
+        return 0;
+    }
+    if (!strcmp(m, "jmp")) {
+        if (o[0].type == X86_OP_IMM) { jump_to(f, (uint32_t)o[0].imm); return 1; }
+        rd(f, &o[0], 4, 1, 9);
+        const uint32_t *tb = NULL; int nt = table(f->x, in, &tb);
+        for (int i = 0; i < nt; i++) {
+            uint32_t t = follow(f->x, tb[i]);
+            int dup = 0; for (int j = 0; j < i; j++) if (tb[j] == tb[i]) dup = 1;
+            if (dup || !is_start(f, t)) continue;
+            a_movw(c, 2, tb[i]); a_cmpw(c, 1, 2); fix(f, FX_BLOCK, t); a64(c, enc_bcond(0, CC_EQ));
+        }
+        mov_x0(f); call_slot(f, XL_GOT_CALL); epilogue(f); return 1;
+    }
+    if (m[0] == 'j') {
+        int cc = cc_of(m, "j");
+        if (cc < 0) { f->err = "jcc"; return 1; }
+        uint32_t t = (uint32_t)o[0].imm;
+        cond(f, cc);
+        if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(c, enc_cbnz(0, 0)); }
+        else { a64(c, enc_cbz(0, 0) | (4u << 5)); /* pula a cauda */ size_t at = c->n; jump_to(f, t);
+               c->p[at - 1] = enc_cbz((int32_t)(c->n - (at - 1)), 0); }
+        return 0;
+    }
+    f->err = "instrução";
+    return 1;
+}
+
+/* ---------- função ---------- */
+static cs_insn *decode_at(F *f, uint32_t a) {
+    Ent *e = ent(f, a, 1);
+    if (!e) return NULL;
+    if (e->in) return e->in;
+    if (!in_code(f->x, a)) return NULL;
+    const uint8_t *p = f->x->mem + a; size_t n = 15; uint64_t addr = a;
+    cs_insn *in = cs_malloc(f->x->cs);
+    if (!cs_disasm_iter(f->x->cs, &p, &n, &addr, in)) { cs_free(in, 1); return NULL; }
+    e->in = in;
+    return in;
+}
+static int is_jcc(const char *m) { return m[0] == 'j' && strcmp(m, "jmp"); }
+static int cmp_u32(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+
+/* mesma descoberta do gen.py (FuncGen.discover) */
+int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
+    (void)maxlen;
+    F f; memset(&f, 0, sizeof f);
+    f.x = x; f.c = &x->code; f.faddr = fa;
+    f.mask = (1u << 17) - 1; f.map = calloc(f.mask + 1, sizeof(Ent));
+    uint32_t *work = malloc(65536 * sizeof(uint32_t)); int nw = 0;
+    uint32_t *order = NULL; int norder = 0;
+    size_t base = x->code.n;
+    ent(&f, fa, 1)->start = 1; work[nw++] = fa;
+    while (nw && !f.err) {
+        uint32_t a = work[--nw];
+        for (;;) {
+            Ent *e = ent(&f, a, 1);
+            if (!e) { f.err = "função grande demais"; break; }
+            if (e->in) break;
+            cs_insn *in = decode_at(&f, a);
+            if (!in) break;
+            if (f.n > 60000) { f.err = "função grande demais"; break; }
+            const char *m = in->mnemonic;
+            uint32_t nxt = a + in->size;
+            cs_x86 *d = &in->detail->x86;
+            if (is_jcc(m) || !strcmp(m, "jmp") || !strcmp(m, "call")) {
+                if (d->op_count && d->operands[0].type == X86_OP_IMM) {
+                    uint32_t t = (uint32_t)d->operands[0].imm;
+                    if (!strcmp(m, "call") || (x->is_func(x, t) && t != fa)) { /* externa */ }
+                    else { Ent *te = ent(&f, t, 1); if (te && !te->start) { te->start = 1; if (nw < 65536) work[nw++] = t; } }
+                } else if (!strcmp(m, "jmp")) {
+                    const uint32_t *tb; int nt = table(x, in, &tb);
+                    for (int i = 0; i < nt; i++) {
+                        uint32_t t = follow(x, tb[i]);
+                        if (x->is_func(x, t)) continue;
+                        Ent *te = ent(&f, t, 1); if (te && !te->start) { te->start = 1; if (nw < 65536) work[nw++] = t; }
+                    }
+                }
+            }
+            if (!strcmp(m, "jmp") || !strcmp(m, "ret") || !strcmp(m, "int3") || !strcmp(m, "hlt") ||
+                !strcmp(m, "repz ret") || !strcmp(m, "rep ret") || !strcmp(m, "bnd ret")) break;
+            if (is_jcc(m)) { Ent *ne = ent(&f, nxt, 1); if (ne) ne->start = 1; }
+            a = nxt;
+        }
+    }
+    if (f.err) goto out;
+    order = malloc((f.n + 1) * sizeof(uint32_t));
+    for (uint32_t h = 0; h <= f.mask; h++) if (f.map[h].used && f.map[h].start) order[norder++] = f.map[h].addr;
+    qsort(order, norder, sizeof(uint32_t), cmp_u32);
+    if (!norder) { f.err = "vazia"; goto out; }
+    prologue(&f);
+    if (order[0] != fa) jump_to(&f, fa);
+    for (int i = 0; i < norder && !f.err; i++) {
+        uint32_t a = order[i];
+        Ent *e = ent(&f, a, 0);
+        e->lab = (uint32_t)x->code.n + 1;
+        int ended = 0;
+        for (;;) {
+            Ent *ie = ent(&f, a, 0);
+            if (!ie || !ie->in) { mov_x0(&f); a_movw(f.c, 1, a); call_slot(&f, XL_GOT_UNIMPL); ended = 1; break; }
+            cs_insn *in = ie->in;
+            int end = insn(&f, in);
+            if (f.err) { x->err_addr = a; break; }
+            a += in->size;
+            if (end) { ended = 1; break; }
+            if (is_start(&f, a)) break;
+        }
+        if (!f.err && !ended && !(i + 1 < norder && order[i + 1] == a)) jump_to(&f, a);
+    }
+    if (f.err) { x->code.n = base; goto out; }
+    {   size_t ep = x->code.n;
+        epilogue(&f);
+        for (int i = 0; i < f.nfx; i++) {
+            Fix *z = &f.fx[i];
+            if (z->kind == FX_GOT) { xl_add_got_fix(x, z->at, z->target); continue; }
+            uint32_t L;
+            if (z->target == 0xFFFFFFFFu) L = (uint32_t)ep + 1;
+            else { Ent *te = ent(&f, z->target, 0); L = te ? te->lab : 0; }
+            if (!L) { f.err = "rótulo"; x->code.n = base; goto out; }
+            int32_t d = (int32_t)(L - 1) - (int32_t)z->at;
+            uint32_t ins = x->code.p[z->at];
+            if ((ins & 0xFC000000u) == 0x14000000u) x->code.p[z->at] = enc_b(d);
+            else x->code.p[z->at] = (ins & 0xFF00001Fu) | ((uint32_t)d & 0x7FFFF) << 5;
+        }
+    }
+    xl_add_func(x, fa, (uint32_t)base);
+out:
+    if (f.err) x->err = f.err;
+    for (uint32_t h = 0; h <= f.mask; h++) if (f.map[h].in) cs_free(f.map[h].in, 1);
+    free(f.map); free(work); free(order); free(f.fx);
+    return f.err ? -1 : 0;
+}

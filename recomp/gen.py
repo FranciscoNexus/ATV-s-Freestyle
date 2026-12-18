@@ -815,6 +815,10 @@ class Gen:
         self.fset = ptr_seeds | exports | {entry}
         self.fset |= self.collect_call_targets(self.roots)
         self.roots |= self.fset
+        # Fase 3: listas só de endereços, para conferir o tradutor do aparelho
+        if os.environ.get("ATV_DUMP_FSET"):
+            with open(os.environ["ATV_DUMP_FSET"], "w") as f:
+                f.write("\n".join("%x" % v for v in sorted(self.fset)) + "\n")
 
     def in_code(self, v):
         return any(lo <= v < hi for lo, hi in self.code_ranges)
