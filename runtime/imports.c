@@ -350,7 +350,7 @@ static void k_LocalFree(CPU *c) { rt_free(ARG(0)); RET_STD(1, 0); }
 /* seções críticas: o índice do mutex do host fica guardado no próprio CRITICAL_SECTION */
 #define MAX_CS 65536
 static pthread_mutex_t cs_mu[MAX_CS];
-static uint32_t ncs = 1, cs_free[MAX_CS], ncs_free;
+static uint32_t ncs = 1, cs_free[MAX_CS], ncs_free, cs_free_h;   /* fila: a vaga mais antiga volta primeiro */
 static pthread_mutex_t cs_alloc = PTHREAD_MUTEX_INITIALIZER;
 /* reserva: se as vagas acabarem, todos os CS restantes dividem este mutex
    (mais lento, mas a exclusão continua valendo) */
@@ -362,7 +362,9 @@ static pthread_mutex_t *cs_get(uint32_t a) {
         pthread_mutex_lock(&cs_alloc);
         id = RD32(a + 20);
         if (id == 0 || id >= MAX_CS || RD32(a) != 0xC5C5C5C5u) {
-            if (ncs_free) id = cs_free[--ncs_free];
+            /* reusa só depois de 256 outras liberações: uma thread que acabou de ler
+               a vaga antiga não cai na trava de outro objeto */
+            if (ncs_free > 256) { id = cs_free[cs_free_h]; cs_free_h = (cs_free_h + 1) % MAX_CS; ncs_free--; }
             else if (ncs < MAX_CS) {
                 id = ncs++;
                 pthread_mutexattr_t at; pthread_mutexattr_init(&at);
@@ -388,7 +390,12 @@ static void k_DeleteCriticalSection(CPU *c) {
     if (RD32(a) == 0xC5C5C5C5u && id > 0 && id < MAX_CS) {
         pthread_mutex_lock(&cs_alloc);
         if (RD32(a) == 0xC5C5C5C5u && RD32(a + 20) == id && ncs_free < MAX_CS) {
-            cs_free[ncs_free++] = id; WR32(a, 0); WR32(a + 20, 0);
+            /* trava ainda presa por outra thread: não devolve a vaga (fica perdida) */
+            if (pthread_mutex_trylock(&cs_mu[id]) == 0) {
+                pthread_mutex_unlock(&cs_mu[id]);
+                cs_free[(cs_free_h + ncs_free) % MAX_CS] = id; ncs_free++;
+            }
+            WR32(a, 0); WR32(a + 20, 0);
         }
         pthread_mutex_unlock(&cs_alloc);
     }

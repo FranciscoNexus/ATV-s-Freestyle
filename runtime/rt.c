@@ -246,6 +246,23 @@ void rt_call(CPU *c, uint32_t t) {
         return;
     }
     if (!f) {
+        /* Pontos do mixer do FMOD que podem achar um efeito de som já apagado
+           por outra thread (objeto zerado). Em vez de fechar o jogo, a chamada
+           volta com erro e o FMOD pula esse efeito neste bloco de áudio
+           (no máximo um trecho de som mudo). ret, bytes de argumentos, eax. */
+        static const uint32_t SAFE[][3] = {
+            { 0x030482d5u, 24, 0x24u },   /* DSP: leitura das entradas (vtbl[1]) */
+        };
+        uint32_t ra = RD32(c->esp);
+        for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) {
+            static _Atomic unsigned nsafe;
+            unsigned k = nsafe++;
+            if (k < 5 || (k & (k - 1)) == 0)
+                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x); pulado, vez %u", t, ra, c->ecx, k + 1);
+            c->esp += 4 + SAFE[i][1];
+            c->eax = SAFE[i][2];
+            return;
+        }
         fprintf(stderr, "[rt] sem função no endereço 0x%08x (esp=0x%08x, ret=0x%08x)\n",
                 t, c->esp, RD32(c->esp));
         fprintf(stderr, "[rt] eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x\n", c->eax, c->ecx, c->edx, c->ebx, c->esi, c->edi);
