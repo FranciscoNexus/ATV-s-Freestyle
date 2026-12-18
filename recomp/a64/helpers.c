@@ -56,4 +56,5 @@ void xl_fill_got(uint64_t *got, void *mem, void *call, void *unimpl) {
     got[XL_GOT_PF] = (uint64_t)(void *)h_pf;
     for (int i = 0; i < 48; i++) got[XL_GOT_HELPERS + i] = (uint64_t)H[i];
     for (int i = 0; i < 8 * 72; i++) got[XL_GOT_X87 + i] = (uint64_t)XL_X87[i];
+    for (int i = 0; i < XM_N; i++) got[XL_GOT_MISC + i] = (uint64_t)XL_MISC[i];
 }

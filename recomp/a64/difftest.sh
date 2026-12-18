@@ -35,6 +35,6 @@ for a in L: print(f'void F_{a:x}(CPU *c);')
 print('const FuncEntry g_part[] = {' + ','.join(f'{{0x{a:x}u,F_{a:x}}}' for a in L) + '};')
 print(f'const unsigned g_npart = {len(L)};')" > partfuncs.c
 echo 'void dbg_one(void) {}' > one.c
-$CC -O2 -w -I"$R/runtime" -I"$CSINC" -c stubs.c partfuncs.c one.c "$A/xl.c" "$A/xl_link.c" "$A/helpers.c" "$A/difftest.c"
-$CC -static -O2 part.o stubs.o partfuncs.o one.o xl.o xl_link.o helpers.o difftest.o "$CS" -lm -o difftest
+$CC -O2 -w -I"$R/runtime" -I"$CSINC" -c stubs.c partfuncs.c one.c "$A/xl.c" "$A/xl_link.c" "$A/helpers.c" "$A/x87_helpers.c" "$A/misc_helpers.c" "$A/difftest.c"
+$CC -static -O2 part.o stubs.o partfuncs.o one.o xl.o xl_link.o helpers.o x87_helpers.o misc_helpers.o difftest.o "$CS" -lm -o difftest
 qemu-aarch64 ./difftest image.bin fset.txt jt.txt "$TR"

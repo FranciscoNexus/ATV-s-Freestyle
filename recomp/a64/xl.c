@@ -179,7 +179,10 @@ static int cc_of(const char *m, const char *pfx) {
 }
 
 /* ---------- tabelas de salto (gen.py: jt, guess_table, follow_jmp) ---------- */
-static int in_code(Xl *x, uint32_t a) { return a >= x->code_lo && a < x->code_hi; }
+static int in_code(Xl *x, uint32_t a) {
+    for (int i = 0; i < x->ncode; i++) if (a >= x->code_lo[i] && a < x->code_hi[i]) return 1;
+    return 0;
+}
 static uint32_t follow(Xl *x, uint32_t t) {
     for (int i = 0; i < 4; i++) {
         if (!in_code(x, t)) break;
@@ -235,6 +238,7 @@ static void prologue(F *f) {
     got_load(f, RM, XL_GOT_M);
 }
 
+static void misc(F *f, int idx) { mov_x0(f); call_slot(f, XL_GOT_MISC + idx); }
 /* chama helper h(c, w1, w2) -> w0 */
 static void helper(F *f, int slot) { mov_x0(f); call_slot(f, slot); }
 
@@ -290,14 +294,12 @@ static int insn(F *f, cs_insn *in) {
         if (!ea(f, &t, 1)) return 1;
         wr(f, &o[0], s, 1, 9, 0); return 0;
     }
-    if (!strcmp(m, "push")) {
-        if (s != 4) { f->err = "push16"; return 1; }
+    if (!strcmp(m, "push") && s == 4) {
         rd(f, &o[0], 4, 1, 9);
         ldreg(f, 2, 4); a_subwi(c, 2, 2, 4); streg(f, 2, 4);
         a_str_g(c, 4, 1, RM, 2); return 0;
     }
-    if (!strcmp(m, "pop")) {
-        if (s != 4) { f->err = "pop16"; return 1; }
+    if (!strcmp(m, "pop") && s == 4) {
         ldreg(f, 2, 4); a_ldr_g(c, 4, 1, RM, 2); a_addwi(c, 2, 2, 4); streg(f, 2, 4);
         wr(f, &o[0], 4, 1, 9, 0); return 0;
     }
@@ -308,6 +310,129 @@ static int insn(F *f, cs_insn *in) {
     if (!strcmp(m, "cwde")) { ldreg(f, 1, 0); a_sxth(c, 1, 1); streg(f, 1, 0); return 0; }
     if (!strcmp(m, "xchg") && o[0].type == X86_OP_REG && o[1].type == X86_OP_REG) {
         rd(f, &o[0], s, 1, 9); rd(f, &o[1], s, 2, 9); wr(f, &o[0], s, 2, 9, 0); wr(f, &o[1], s, 1, 9, 0); return 0;
+    }
+    if (!strncmp(m, "lock ", 5) || ((!strcmp(m, "xadd") || !strcmp(m, "cmpxchg")) && o[0].type == X86_OP_MEM)) {
+        const char *mm = strncmp(m, "lock ", 5) ? m : m + 5;
+        if (o[0].type != X86_OP_MEM) { f->err = "lock reg"; return 1; }
+        int lg = s == 1 ? 0 : s == 2 ? 1 : 2;
+        if (!ea(f, &o[0], RA)) return 1;
+        if (!strcmp(mm, "xadd") || !strcmp(mm, "xchg") || !strcmp(mm, "cmpxchg")) {
+            rd(f, &o[1], s, 2, 9); a_movrw(c, 1, RA); a_movw(c, 3, (uint32_t)s);
+            misc(f, !strcmp(mm, "xadd") ? XM_XADD : !strcmp(mm, "xchg") ? XM_XCHG : XM_CMPXCHG);
+            if (strcmp(mm, "cmpxchg")) wr(f, &o[1], s, 0, 9, 0);
+            return 0;
+        }
+        static const char *const OPS[] = { "add", "sub", "or", "and", "xor", "inc", "dec", NULL };
+        int k; for (k = 0; OPS[k] && strcmp(OPS[k], mm); k++) ;
+        if (!OPS[k]) { f->err = "lock op"; return 1; }
+        if (k < 5) rd(f, &o[1], s, 2, 9); else a_movw(c, 2, 1);
+        a_movrw(c, 1, RA); a_movw(c, 3, (uint32_t)(k * 4 + lg));
+        misc(f, XM_LOCKRMW);
+        return 0;
+    }
+    if (!strcmp(m, "xchg")) {   /* com memória (atômico, como o C) */
+        const cs_x86_op *mo = o[0].type == X86_OP_MEM ? &o[0] : &o[1], *ro = mo == &o[0] ? &o[1] : &o[0];
+        if (!ea(f, mo, RA)) return 1;
+        rd(f, ro, s, 2, 9); a_movrw(c, 1, RA); a_movw(c, 3, (uint32_t)s);
+        misc(f, XM_XCHG); wr(f, ro, s, 0, 9, 0);
+        return 0;
+    }
+    if (x->op_count == 1 && (!strcmp(m, "mul") || !strcmp(m, "div") || !strcmp(m, "idiv") || !strcmp(m, "imul"))) {
+        int b = !strcmp(m, "mul") ? XM_MUL : !strcmp(m, "div") ? XM_DIV : !strcmp(m, "idiv") ? XM_IDIV : XM_IMUL1;
+        rd(f, &o[0], s, 1, 9);
+        misc(f, b + (s == 1 ? 0 : s == 2 ? 1 : 2));
+        return 0;
+    }
+    if (!strcmp(m, "rcl") || !strcmp(m, "rcr")) {
+        if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+        if (x->op_count > 1) rd(f, &o[1], 1, 2, 9); else a_movw(c, 2, 1);
+        misc(f, (!strcmp(m, "rcl") ? XM_RCL : XM_RCR) + (s == 1 ? 0 : s == 2 ? 1 : 2));
+        wr(f, &o[0], s, 0, RA, 1);
+        return 0;
+    }
+    if (!strcmp(m, "shld") || !strcmp(m, "shrd")) {
+        if (s != 4) { f->err = "shxd16"; return 1; }
+        if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+        rd(f, &o[1], 4, 2, 9); rd(f, &o[2], 1, 3, 9);
+        misc(f, !strcmp(m, "shld") ? XM_SHLD : XM_SHRD);
+        wr(f, &o[0], s, 0, RA, 1);
+        return 0;
+    }
+    if (!strcmp(m, "pushfd")) {
+        misc(f, XM_GETFLAGS);
+        ldreg(f, 2, 4); a_subwi(c, 2, 2, 4); streg(f, 2, 4); a_str_g(c, 4, 0, RM, 2); return 0;
+    }
+    if (!strcmp(m, "popfd")) {
+        ldreg(f, 2, 4); a_ldr_g(c, 4, 1, RM, 2); a_addwi(c, 2, 2, 4); streg(f, 2, 4); misc(f, XM_SETFLAGS); return 0;
+    }
+    if (!strcmp(m, "sahf")) { misc(f, XM_SAHF); return 0; }
+    if (!strcmp(m, "lahf")) { misc(f, XM_LAHF); return 0; }
+    if (!strcmp(m, "cpuid")) { misc(f, XM_CPUID); return 0; }
+    if (!strcmp(m, "rdtsc")) { misc(f, XM_RDTSC); return 0; }
+    if (!strcmp(m, "clc") || !strcmp(m, "stc")) { a_movw(c, 1, m[0] == 's'); a_strw_i(c, 1, RC, OFF(cf)); return 0; }
+    if (!strcmp(m, "cld") || !strcmp(m, "std")) { a_movw(c, 1, m[1] == 't'); a_strw_i(c, 1, RC, OFF(df)); return 0; }
+    if (!strcmp(m, "cmc")) { a_ldrw_i(c, 1, RC, OFF(cf)); a64(c, 0x52000021u); a_strw_i(c, 1, RC, OFF(cf)); return 0; }
+    {   /* instruções de string */
+        const char *mm = m; int rep = 0;
+        if (!strncmp(mm, "rep ", 4)) { rep = 1; mm += 4; }
+        else if (!strncmp(mm, "repe ", 5) || !strncmp(mm, "repz ", 5)) { rep = 2; mm += 5; }
+        else if (!strncmp(mm, "repne ", 6) || !strncmp(mm, "repnz ", 6)) { rep = 3; mm += 6; }
+        static const char *const K[] = { "movs", "stos", "lods", "cmps", "scas" };
+        size_t L = strlen(mm);
+        if (x->opcode[0] != 0x0F && L == 5 && strchr("bwd", mm[4])) {
+            int k; for (k = 0; k < 5 && strncmp(mm, K[k], 4); k++) ;
+            if (k < 5 && !(k == 0 && mm[4] == 'd' && x->opcode[0] != 0xA5)) {
+                a_movw(c, 1, (uint32_t)k); a_movw(c, 2, mm[4] == 'b' ? 1 : mm[4] == 'w' ? 2 : 4); a_movw(c, 3, (uint32_t)rep);
+                misc(f, XM_STR);
+                return 0;
+            }
+        }
+    }
+    if (!strcmp(m, "bsf") || !strcmp(m, "bsr")) {
+        rd(f, &o[1], s, 1, 9); rd(f, &o[0], s, 2, 10);
+        misc(f, m[2] == 'f' ? XM_BSF : XM_BSR);
+        wr(f, &o[0], s, 0, 9, 0); return 0;
+    }
+    if (!strcmp(m, "bswap")) { rd(f, &o[0], 4, 1, 9); a64(c, 0x5AC00800u | 1 << 5 | 0); wr(f, &o[0], 4, 0, 9, 0); return 0; }
+    if (!strcmp(m, "bt") || !strcmp(m, "bts") || !strcmp(m, "btr") || !strcmp(m, "btc")) {
+        if (o[0].type == X86_OP_MEM && o[1].type == X86_OP_REG) { f->err = "bt mem,reg"; return 1; }
+        if (o[0].type == X86_OP_MEM && !ea(f, &o[0], RA)) return 1;
+        if (o[0].type == X86_OP_MEM) a_ldr_g(c, s, 1, RM, RA); else rd(f, &o[0], s, 1, 9);
+        rd(f, &o[1], s, 2, 9);
+        a_movw(c, 3, (uint32_t)(8 * s - 1)); a_andw(c, 2, 2, 3);
+        a_lsrvw(c, 3, 1, 2); a64(c, 0x12000063u);            /* and w3, w3, #1 */
+        a_strw_i(c, 3, RC, OFF(cf));
+        if (m[2]) {
+            a_movw(c, 4, 1); a_lslvw(c, 4, 4, 2);
+            if (m[2] == 's') a_orrw(c, 0, 1, 4);
+            else if (m[2] == 'c') a_eorw(c, 0, 1, 4);
+            else { a_mvnw(c, 4, 4); a_andw(c, 0, 1, 4); }
+            wr(f, &o[0], s, 0, RA, 1);
+        }
+        return 0;
+    }
+    if (!strcmp(m, "cbw")) { ldreg(f, 1, 0); a_sxtb(c, 1, 1); ldreg(f, 2, 0); a_bfiw(c, 2, 1, 0, 16); streg(f, 2, 0); return 0; }
+    if (!strcmp(m, "cwd")) { ldreg(f, 1, 0); a_sxth(c, 1, 1); a_asrwi(c, 1, 1, 31); ldreg(f, 2, 2); a_bfiw(c, 2, 1, 0, 16); streg(f, 2, 2); return 0; }
+    if ((!strcmp(m, "push") || !strcmp(m, "pop")) && s == 2) {
+        if (m[1] == 'u') { rd(f, &o[0], 2, 1, 9); ldreg(f, 2, 4); a_subwi(c, 2, 2, 2); streg(f, 2, 4); a_str_g(c, 2, 1, RM, 2); }
+        else { ldreg(f, 2, 4); a_ldr_g(c, 2, 1, RM, 2); a_addwi(c, 2, 2, 2); streg(f, 2, 4); wr(f, &o[0], 2, 1, 9, 0); }
+        return 0;
+    }
+    if (!strcmp(m, "loop") || !strcmp(m, "loope") || !strcmp(m, "loopne") || !strcmp(m, "jecxz") || !strcmp(m, "jcxz")) {
+        uint32_t t = (uint32_t)o[0].imm;
+        ldreg(f, 1, 1);
+        if (m[0] == 'l') { a_subwi(c, 1, 1, 1); streg(f, 1, 1); }
+        if (!strcmp(m, "jcxz")) a_uxth(c, 1, 1);
+        if (m[0] == 'j') { a_cmpwi(c, 1, 0); a_csetw(c, 0, CC_EQ); }
+        else {
+            a_cmpwi(c, 1, 0); a_csetw(c, 0, CC_NE);
+            if (m[4]) { a_ldrw_i(c, 2, RC, OFF(zf)); if (m[4] == 'n') a64(c, 0x52000042u); a_andw(c, 0, 0, 2); }
+        }
+        if (is_start(f, t)) { fix(f, FX_BLOCK, t); a64(c, enc_cbnz(0, 0)); }
+        else { a64(c, enc_cbz(0, 0)); size_t at = c->n; jump_to(f, t); c->p[at - 1] = enc_cbz((int32_t)(c->n - (at - 1)), 0); }
+        return 0;
     }
     /* aritmética: sempre com flags pelos helpers (mesma semântica do C) */
     if (!strcmp(m, "add") || !strcmp(m, "sub") || !strcmp(m, "adc") || !strcmp(m, "sbb") || !strcmp(m, "and") ||
@@ -406,7 +531,7 @@ static cs_insn *decode_at(F *f, uint32_t a) {
     e->in = in;
     return in;
 }
-static int is_jcc(const char *m) { return m[0] == 'j' && strcmp(m, "jmp"); }
+static int is_jcc(const char *m) { return (m[0] == 'j' && strcmp(m, "jmp")) || !strcmp(m, "loop") || !strcmp(m, "loope") || !strcmp(m, "loopne"); }
 static int cmp_u32(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 
 /* mesma descoberta do gen.py (FuncGen.discover) */

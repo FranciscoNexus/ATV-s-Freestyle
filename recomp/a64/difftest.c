@@ -34,6 +34,7 @@ typedef struct { uint32_t regs[8], ncall, calls[64][2], crashed, sum; } Out;
 static Out *out;
 static sigjmp_buf jb;
 static int use_a64;
+static uint8_t *blob;
 
 static void rec(CPU *c, uint32_t t) {
     if (getenv("DT_V")) fprintf(stderr, "[%d] rec %x esp %x\n", use_a64, t, c->esp);
@@ -48,7 +49,7 @@ static GuestFn part_fn(uint32_t t) {
     return lo < g_npart && g_part[lo].addr == t ? g_part[lo].fn : NULL;
 }
 
-static uint8_t *blob; static Xl X;
+static Xl X;
 static GuestFn a64_fn(uint32_t t) {
     int lo = 0, hi = X.nfuncs;
     while (lo < hi) { int m = (lo + hi) / 2; if (X.funcs[m].addr < t) lo = m + 1; else hi = m; }
@@ -63,7 +64,13 @@ void rt_call(CPU *c, uint32_t t) {
 }
 void rt_unimpl(CPU *c, uint32_t a, const char *w) { (void)c; (void)a; (void)w; out->crashed = 2; siglongjmp(jb, 1); }
 uint32_t rt_host_to_guest(void *p) { return (uint32_t)((uint8_t *)p - M); }
-static void seg(int s) { (void)s; out->crashed = 1; siglongjmp(jb, 1); }
+#include <ucontext.h>
+static void seg(int s, siginfo_t *si, void *uc) {
+    (void)s;
+    if (getenv("DT_V")) { ucontext_t *u = uc; fprintf(stderr, "SEGV addr %p pc %llx (blob %p)\n", si->si_addr,
+        (unsigned long long)u->uc_mcontext.pc, (void *)blob); }
+    out->crashed = 1; siglongjmp(jb, 1);
+}
 
 /* tabelas de salto da análise: arquivo "jmp n t1 t2 ..." */
 static struct { uint32_t a; int n; uint32_t *t; } *JT; static int nJT;
@@ -95,7 +102,8 @@ static uint32_t rnd(void) { rnd_state ^= rnd_state << 13; rnd_state ^= rnd_state
 
 static void run(GuestFn f, const CPU *c0) {
     CPU c = *c0;
-    signal(SIGSEGV, seg); signal(SIGBUS, seg); alarm(2);
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = seg; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); alarm(2);
     if (!sigsetjmp(jb, 1)) f(&c);
     memcpy(out->regs, &c, 32);
     out->sum = sum_mem();
@@ -119,7 +127,7 @@ int main(int argc, char **argv) {
     out = mmap(NULL, 2 * sizeof(Out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
     xl_init(&X, M); X.is_func = is_func;
-    X.code_lo = 0x401000; X.code_hi = 0x401000 + 0x3e4e04; X.img_lo = 0x400000; X.img_hi = 0x400000 + (uint32_t)n;
+    X.code_lo[0] = 0x401000; X.code_hi[0] = 0x401000 + 0x3e4e04; X.code_lo[1] = 0x9d3000; X.code_hi[1] = 0x9d3000 + 0x46990; X.ncode = 2; X.img_lo = 0x400000; X.img_hi = 0x400000 + (uint32_t)n;
     X.jt = jt_lookup; load_jt(argv[3]);
     /* traduz as funções da parte */
     int ok = 0, bad = 0;

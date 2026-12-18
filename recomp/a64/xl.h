@@ -5,8 +5,12 @@
 #include "a64.h"
 
 /* tabela de ponteiros no início do bloco gerado */
+enum { XM_MUL = 0, XM_IMUL1 = 3, XM_DIV = 6, XM_IDIV = 9, XM_RCL = 12, XM_RCR = 15, XM_SHLD = 18, XM_SHRD,
+       XM_GETFLAGS, XM_SETFLAGS, XM_SAHF, XM_LAHF, XM_CPUID, XM_RDTSC, XM_STR, XM_XCHG, XM_XADD, XM_CMPXCHG,
+       XM_LOCKRMW, XM_BSF, XM_BSR, XM_N };
+extern void *const XL_MISC[XM_N];
 enum { XL_GOT_M = 0, XL_GOT_CALL = 1, XL_GOT_UNIMPL = 2, XL_GOT_PF = 3, XL_GOT_HELPERS = 4,
-       XL_GOT_X87 = XL_GOT_HELPERS + 16 * 3, XL_GOT_N = XL_GOT_X87 + 8 * 72 };
+       XL_GOT_X87 = XL_GOT_HELPERS + 16 * 3, XL_GOT_MISC = XL_GOT_X87 + 8 * 72, XL_GOT_N = XL_GOT_MISC + XM_N };
 extern void *const XL_X87[8 * 72];   /* x87_helpers.c (gerado do gen.py) */
 
 typedef struct Xl Xl;
@@ -16,7 +20,8 @@ struct Xl {
     Code code;
     int (*is_func)(Xl *, uint32_t);
     int (*jt)(Xl *, uint32_t jmp_addr, const uint32_t **targets);   /* tabela de salto conhecida */
-    uint32_t code_lo, code_hi, img_lo, img_hi;                        /* seção de código e imagem inteira */
+    uint32_t code_lo[4], code_hi[4]; int ncode;                       /* seções executáveis */
+    uint32_t img_lo, img_hi;                                          /* imagem inteira */
     void *user;
     struct { uint32_t addr, off; } *funcs; int nfuncs, capfuncs;
     struct { uint32_t at, kind; } *gfix; int ngfix, capgfix;
