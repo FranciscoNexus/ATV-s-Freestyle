@@ -111,7 +111,6 @@ public class MainActivity extends SDLActivity {
         sel.setCornerRadius(8 * dp);
         sel.setColor(Color.TRANSPARENT);
         t.setBackground(sel);
-        t.setOnFocusChangeListener((v, has) -> ((GradientDrawable) v.getBackground()).setColor(has ? Color.argb(90, 120, 200, 255) : Color.TRANSPARENT));
         t.setOnClickListener(l);
         menu.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return t;
@@ -271,15 +270,13 @@ public class MainActivity extends SDLActivity {
         if (menuOpen) {
             /* com o menu aberto, o controle navega nele: direcional move, A confirma, B fecha */
             if (k == KeyEvent.KEYCODE_BUTTON_B) { if (down) closeMenu(); return true; }
-            if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_BUTTON_START) {
-                if (down) { View f = menu.findFocus(); if (f != null) f.performClick(); }
+            if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_BUTTON_START || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
+                if (down && e.getRepeatCount() == 0) { View f = menu.getChildAt(sel); if (f != null) f.performClick(); }
                 return true;
             }
             if (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (down) {
-                    View f = menu.findFocus();
-                    int i = f != null ? menu.indexOfChild(f) : 0;
-                    i += k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1;
+                    int i = sel + (k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
                     if (i < 1) i = menu.getChildCount() - 1;
                     if (i >= menu.getChildCount()) i = 1;
                     focusItem(i);
@@ -301,9 +298,7 @@ public class MainActivity extends SDLActivity {
         long now = android.os.SystemClock.uptimeMillis();
         if (Math.abs(y) > 0.6f && now - lastNav > 220) {
             lastNav = now;
-            View f = menu.findFocus();
-            int i = f != null ? menu.indexOfChild(f) : 0;
-            i += y > 0 ? 1 : -1;
+            int i = sel + (y > 0 ? 1 : -1);
             if (i < 1) i = menu.getChildCount() - 1;
             if (i >= menu.getChildCount()) i = 1;
             focusItem(i);
@@ -312,9 +307,18 @@ public class MainActivity extends SDLActivity {
     }
 
     /* foca a opção e rola o painel até ela ficar visível */
+    /* item marcado pelo controle; guardado aqui porque, depois de abrir o
+       menu pelo toque, o Android não dá foco a nenhuma linha (modo de toque) */
+    private int sel = 1;
     private void focusItem(int i) {
         View v = menu.getChildAt(i);
         if (v == null) return;
+        sel = i;
+        for (int j = 0; j < menu.getChildCount(); j++) {
+            View c = menu.getChildAt(j);
+            if (c.getBackground() instanceof GradientDrawable)
+                ((GradientDrawable) c.getBackground()).setColor(j == i ? Color.argb(90, 120, 200, 255) : Color.TRANSPARENT);
+        }
         v.requestFocus();
         int top = v.getTop(), bot = v.getBottom(), sy = panel.getScrollY(), h = panel.getHeight();
         if (top < sy) panel.smoothScrollTo(0, top);
