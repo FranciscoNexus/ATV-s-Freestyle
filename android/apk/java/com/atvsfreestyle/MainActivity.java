@@ -534,8 +534,6 @@ public class MainActivity extends SDLActivity {
         } catch (Throwable e) { }
     }
 
-    private int lastMenuDev = -1, lastMenuKey;
-    private long lastMenuTime;
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
@@ -543,17 +541,18 @@ public class MainActivity extends SDLActivity {
         padUsed(e);
         if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
         if (k == KeyEvent.KEYCODE_BUTTON_SELECT || k == KeyEvent.KEYCODE_BACK) {
+            android.view.InputDevice d = e.getDevice();
+            boolean pad = k == KeyEvent.KEYCODE_BUTTON_SELECT;
+            jlog("tecla " + KeyEvent.keyCodeToString(k) + (down ? " desce" : " sobe") + " rep " + e.getRepeatCount()
+                + " scan " + e.getScanCode() + " de " + (d != null ? d.getName() : "?") + " (" + e.getDeviceId() + ")"
+                + " t " + e.getEventTime() + " aperto " + e.getDownTime());
             if (down && e.getRepeatCount() == 0) {
-                android.view.InputDevice d = e.getDevice();
-                /* alguns controles mandam Select e Voltar juntos no mesmo aperto;
-                   o segundo evento do mesmo aperto fechava o menu que acabou de abrir */
-                boolean dup = e.getDeviceId() == lastMenuDev && k != lastMenuKey && Math.abs(e.getEventTime() - lastMenuTime) < 60;
-                jlog("tecla " + KeyEvent.keyCodeToString(k) + " de " + (d != null ? d.getName() : "?") + " (" + e.getDeviceId() + ")"
-                    + (dup ? " repetida no mesmo aperto: ignorada" : menuOpen ? ": fecha menu" : ": abre menu"));
-                if (!dup) {
-                    lastMenuDev = e.getDeviceId(); lastMenuKey = k; lastMenuTime = e.getEventTime();
-                    if (menuOpen) closeMenu(); else openMenu();
-                }
+                /* 0.38: o GameSir G8 mandou um segundo "Select desce" ao soltar o
+                   botão (~0,5 s depois), e o menu abria e fechava. No controle o
+                   Select agora só abre; fecha com B ou "Continuar". O voltar do
+                   Android continua abrindo e fechando. */
+                if (!menuOpen) openMenu();
+                else if (!pad) closeMenu();
             }
             return true;
         }

@@ -240,7 +240,7 @@ public class LauncherActivity extends Activity {
     private static final String[] TIPS = {
         "Toque e segure o ícone do app para trocar a pasta do jogo, do save ou dos logs.",
         "Toque e segure o ícone e use \"Criar atalho\" para pôr na tela inicial um atalho com a imagem e o nome que quiser.",
-        "Durante o jogo, deslize da borda esquerda ou aperte Select/View no controle para abrir o menu lateral.",
+        "Durante o jogo, deslize da borda esquerda ou aperte Select/View no controle para abrir o menu lateral (fecha com B).",
         "No menu lateral você liga o painel de desempenho (FPS, CPU, GPU, temperatura) e escolhe linha ou coluna.",
         "No menu lateral, \"Botões na tela\" troca os ícones do jogo entre PC, Xbox e PlayStation.",
         "No menu lateral, \"Filtro de imagem\" deixa as cores mais vivas e a imagem mais nítida, em tempo real.",
