@@ -39,8 +39,8 @@ static double now_s(void) {
 
 static void on_fatal(int sig, siginfo_t *si, void *uc);
 
-/* ATV_PROF=1: perfil por amostragem (SIGPROF a cada 1 ms de CPU). Grava pares
-   (thread, endereço do host) em prof.bin a cada 20 s; analisar com nm. */
+/* ATV_PROF=1: perfil por amostragem (SIGPROF a cada 1 ms de CPU). Grava trios
+   (thread, endereço do host, endereço de retorno) em prof.bin a cada 20 s; analisar com nm. */
 #include <sys/time.h>
 #include <errno.h>
 #include <sys/syscall.h>
@@ -52,18 +52,19 @@ volatile int rt_prof_tag;
 static char prof_path[1200];
 static void on_prof(int sig, siginfo_t *si, void *ucv) {
     (void)sig; (void)si;
-    ucontext_t *uc = ucv; uint64_t pc;
+    ucontext_t *uc = ucv; uint64_t pc, lr = 0;
 #if defined(__x86_64__)
     pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
 #elif defined(__aarch64__)
     pc = (uint64_t)uc->uc_mcontext.pc;
+    lr = (uint64_t)uc->uc_mcontext.regs[30];   /* quem chamou (para memcpy, trava etc.) */
 #else
     pc = 0;
 #endif
     static __thread uint64_t tid;
     if (!tid) { int e = errno; tid = (uint64_t)syscall(SYS_gettid); errno = e; }
     uint32_t i = __atomic_fetch_add(&prof_n, 1, __ATOMIC_RELAXED);
-    if (i < PROF_MAX / 2) { prof_buf[2 * i] = tid | ((uint64_t)rt_prof_tag << 32); prof_buf[2 * i + 1] = pc; }
+    if (i < PROF_MAX / 3) { prof_buf[3 * i] = tid | ((uint64_t)rt_prof_tag << 32); prof_buf[3 * i + 1] = pc; prof_buf[3 * i + 2] = lr; }
 }
 static void prof_start(const char *dir);
 void rt_xl_ranges(FILE *out) __attribute__((weak));
@@ -71,14 +72,15 @@ static void *prof_writer(void *u) {
     (void)u;
     for (;;) {
         sleep(20);
-        uint32_t n = prof_n; if (n > PROF_MAX / 2) n = PROF_MAX / 2;
+        uint32_t n = prof_n; if (n > PROF_MAX / 3) n = PROF_MAX / 3;
         FILE *f = fopen(prof_path, "wb");
         if (f) {
-            /* cabeçalho: endereço onde o programa (ou libmain.so) foi carregado */
-            Dl_info di; uint64_t hdr[2] = { ~0ull, 0 };
+            /* cabeçalho: marca do formato (~1 = registros de 3 palavras: thread,
+               endereço, quem chamou) e endereço onde a libmain.so foi carregada */
+            Dl_info di; uint64_t hdr[2] = { ~1ull, 0 };
             if (dladdr((void *)prof_start, &di)) hdr[1] = (uint64_t)(uintptr_t)di.dli_fbase;
             fwrite(hdr, 8, 2, f);
-            fwrite(prof_buf, 16, n, f); fclose(f);
+            fwrite(prof_buf, 24, n, f); fclose(f);
         }
         /* mapa de bibliotecas carregadas, para dar nome aos endereços fora do programa */
         char mp[1300]; snprintf(mp, sizeof mp, "%s.maps", prof_path);
