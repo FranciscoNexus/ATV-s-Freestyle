@@ -352,6 +352,19 @@ public class MainActivity extends SDLActivity {
         return "Realce na sombra: " + (k == 0 ? "desligado" : k == 1 ? "leve" : "forte");
     }
     static native void nativeSetPresentMode(int mode);
+
+    /* chamado pelo nativo: a superfície do jogo passa a ter o tamanho da
+       resolução escolhida e o compositor do Android amplia para a tela.
+       0x0 volta ao tamanho da tela. */
+    public void setGameSurfaceSize(final int w, final int h) {
+        runOnUiThread(() -> {
+            try {
+                if (mSurface == null) return;
+                if (w > 0 && h > 0) mSurface.getHolder().setFixedSize(w, h);
+                else mSurface.getHolder().setSizeFromLayout();
+            } catch (Throwable e) { }
+        });
+    }
     /* 0 = original, 1 = vivo (cor), 2 = vivo + nitidez */
     private void applyGrade() {
         int g = prefs.getInt("grade", 0);

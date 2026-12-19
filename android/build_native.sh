@@ -34,7 +34,7 @@ ls "$GENROOT"/gen*/part_*.c "$GENROOT"/gen*/table.c | while read -r f; do
   d=$(basename "$(dirname "$f")"); echo "$f $OBJ/$d-$(basename "${f%.c}").o"
 done > "$OBJ/list.txt"
 # FMOD (fmodex/fmod_event) tem threads que dependem da ordem de memória do x86: ATV_TSO
-# (menos a pilha: stack_access.py troca os acessos por esp/ebp pelas versões simples)
+# (menos a pilha: stack_access.py troca os acessos por esp pelas versões simples; ebp não)
 python3 "$HERE/recomp/stack_access.py" "$GENROOT"/gen_fmod*/part_*.c
 grep -v '/gen_fmod' "$OBJ/list.txt" | xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" || '"$CC $CFLAGS"' -O2 -c "$0" -o "$1"'
 grep '/gen_fmod' "$OBJ/list.txt" | xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" && grep -q TSO "$1.flags" 2>/dev/null || { '"$CC $CFLAGS"' -DATV_TSO -O2 -c "$0" -o "$1" && echo TSO > "$1.flags"; }'

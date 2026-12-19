@@ -194,6 +194,41 @@ static HWND host_window(uint32_t w = 0, uint32_t h = 0) {
     return (HWND)g_window;
 }
 
+#ifdef __ANDROID__
+#include <jni.h>
+/* Tela do Android na resolução do jogo: a superfície passa a ter o tamanho do
+   back buffer (ex. 1600x720) e quem amplia para a tela é o compositor do
+   Android (hardware de vídeo), não a GPU com uma cópia extra a cada quadro.
+   Só quando a proporção bate com a da tela; resolução nativa ou maior volta
+   ao tamanho da tela. ATV_FIXEDSIZE=0 desliga. */
+static void android_fixed_size(uint32_t w, uint32_t h) {
+    static uint32_t lw = ~0u, lh = ~0u;
+    const char *e = getenv("ATV_FIXEDSIZE");
+    if (e && *e == '0') return;
+    unsigned a = 0, b = 0; const char *sc = getenv("ATV_SCREEN");
+    if (!sc || sscanf(sc, "%ux%u", &a, &b) != 2 || !a || !b || !w || !h) return;
+    uint32_t sw = a > b ? a : b, sh = a > b ? b : a;
+    double ra = (double)w / h, rs = (double)sw / sh;
+    if (w >= sw || h >= sh) { w = 0; h = 0; }
+    else if (ra < rs * 0.97 || ra > rs * 1.03) return;
+    if (w == lw && h == lh) return;
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act = (jobject)SDL_AndroidGetActivity();
+    if (!env || !act) return;
+    jclass cls = env->GetObjectClass(act);
+    jmethodID m = env->GetMethodID(cls, "setGameSurfaceSize", "(II)V");
+    if (m) {
+        env->CallVoidMethod(act, m, (jint)w, (jint)h);
+        lw = w; lh = h;
+        fprintf(stderr, "[d3d] superfície do Android em %ux%u\n", w, h);
+        diag("tela", "superfície do Android: %s %ux%u (tela %ux%u)", w ? "na resolução do jogo" : "no tamanho da tela", w ? w : sw, h ? h : sh, sw, sh);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(act);
+}
+#endif
+
 /* D3DPRESENT_PARAMETERS de 32 bits (56 bytes) <-> host */
 static void pp_in(uint32_t g, D3DPRESENT_PARAMETERS *p) {
     memset(p, 0, sizeof *p);
@@ -202,6 +237,9 @@ static void pp_in(uint32_t g, D3DPRESENT_PARAMETERS *p) {
     p->MultiSampleType = (D3DMULTISAMPLE_TYPE)RD32(g + 16); p->MultiSampleQuality = RD32(g + 20);
     p->SwapEffect = (D3DSWAPEFFECT)RD32(g + 24);
     p->hDeviceWindow = host_window(p->BackBufferWidth, p->BackBufferHeight);
+#ifdef __ANDROID__
+    android_fixed_size(p->BackBufferWidth, p->BackBufferHeight);
+#endif
     p->Windowed = RD32(g + 32); p->EnableAutoDepthStencil = RD32(g + 36);
     p->AutoDepthStencilFormat = (D3DFORMAT)RD32(g + 40); p->Flags = RD32(g + 44);
     p->FullScreen_RefreshRateInHz = RD32(g + 48); p->PresentationInterval = RD32(g + 52);
@@ -1344,10 +1382,27 @@ static void x_LoadSurfaceFromMemory(CPU *c) {
         uint32_t ox = is_block(sf, &bb) ? (sx / 4) * bb : sx * bytes_pp(sf), oy = is_block(sf, &bb) ? sy / 4 : sy;
         for (uint32_t y = 0; y < rows; y++) memcpy((uint8_t *)lr.pBits + (size_t)y * lr.Pitch, src + (size_t)(oy + y) * spitch + ox, rb);
     } else if (!is_block(sf, &bb) && !is_block(d.Format, &bb)) {
+        /* linha a linha, com a escolha do formato fora do laço dos pixels */
         uint32_t sb = bytes_pp(sf), db = bytes_pp(d.Format);
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++)
-                write_px(d.Format, (uint8_t *)lr.pBits + (size_t)y * lr.Pitch + x * db, read_px(sf, src + (size_t)(sy + y) * spitch + (sx + x) * sb));
+        std::vector<uint32_t> row(w);
+        for (uint32_t y = 0; y < h; y++) {
+            const uint8_t *sp = src + (size_t)(sy + y) * spitch + (size_t)sx * sb;
+            uint8_t *dp = (uint8_t *)lr.pBits + (size_t)y * lr.Pitch;
+            uint32_t *r = row.data();
+            switch (sf) {
+            case D3DFMT_A8R8G8B8: memcpy(r, sp, (size_t)w * 4); break;
+            case D3DFMT_X8R8G8B8: memcpy(r, sp, (size_t)w * 4); for (uint32_t x = 0; x < w; x++) r[x] |= 0xFF000000u; break;
+            case D3DFMT_A8B8G8R8: memcpy(r, sp, (size_t)w * 4); for (uint32_t x = 0; x < w; x++) { uint32_t v = r[x]; r[x] = (v & 0xFF00FF00u) | (v >> 16 & 0xFF) | (v & 0xFF) << 16; } break;
+            case D3DFMT_L8: for (uint32_t x = 0; x < w; x++) r[x] = 0xFF000000u | sp[x] * 0x010101u; break;
+            case D3DFMT_A8: for (uint32_t x = 0; x < w; x++) r[x] = (uint32_t)sp[x] << 24 | 0xFFFFFF; break;
+            default: for (uint32_t x = 0; x < w; x++) r[x] = read_px(sf, sp + (size_t)x * sb); break;
+            }
+            switch (d.Format) {
+            case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: memcpy(dp, r, (size_t)w * 4); break;
+            case D3DFMT_A8B8G8R8: for (uint32_t x = 0; x < w; x++) { uint32_t v = r[x]; v = (v & 0xFF00FF00u) | (v >> 16 & 0xFF) | (v & 0xFF) << 16; memcpy(dp + 4 * x, &v, 4); } break;
+            default: for (uint32_t x = 0; x < w; x++) write_px(d.Format, dp + (size_t)x * db, r[x]); break;
+            }
+        }
     } else {
         static int warned;
         if (!warned++) fprintf(stderr, "[d3d] D3DXLoadSurfaceFromMemory: conversão %u -> %u não suportada\n", sf, d.Format);

@@ -262,6 +262,7 @@ void rt_call(CPU *c, uint32_t t) {
            (no máximo um trecho de som mudo). ret, bytes de argumentos, eax. */
         static const uint32_t SAFE[][3] = {
             { 0x030482d5u, 24, 0x24u },   /* DSP: leitura das entradas (vtbl[1]) */
+            { 0x032085f1u, 8, 0x24u },    /* eventos: lista de instâncias com item já apagado (saída da Garagem) */
         };
         uint32_t ra = RD32(c->esp);
         for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) {
