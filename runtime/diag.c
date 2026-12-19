@@ -38,6 +38,8 @@ static double now_s(void) {
 }
 
 static void on_fatal(int sig, siginfo_t *si, void *uc);
+/* segundos desde a abertura, no mesmo relógio do diag.log (gravador de quadros e do painel) */
+double diag_now(void) { return dinit ? now_s() : 0.0; }
 
 /* ATV_PROF=1: perfil por amostragem (SIGPROF a cada 1 ms de CPU). Grava trios
    (thread, endereço do host, endereço de retorno) em prof.bin a cada 20 s; analisar com nm. */

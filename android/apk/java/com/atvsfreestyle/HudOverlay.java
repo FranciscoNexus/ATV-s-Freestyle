@@ -26,6 +26,54 @@ public class HudOverlay extends View {
        primeiro) e devolve quantos são */
     static native int nativeFrameStats(float[] out);
     static native int nativeGpuLoad();
+    static native double nativeNow();
+
+    /* ---------- gravador do painel (logs/hud.csv) ----------
+       A cada leitura do painel (2 por segundo) grava uma linha com tudo o que
+       ele mostra, mais a frequência de cada grupo de núcleos e da GPU, no
+       mesmo relógio do diag.log. Funciona com o painel escondido também.
+       Os sensores do sistema só mudam algumas vezes por segundo; o tempo de
+       cada quadro fica no quadros.bin, gravado pelo jogo. */
+    static String logDir;
+    private java.io.Writer rec;
+    private boolean recFailed;
+    private String[] freqPaths;
+    private String clean(String v) { return v == null ? "" : v.replace("°C", "").replace("%", "").replace("W", "").replace("--", "").replace(',', '.'); }
+    private void record() {
+        if (recFailed || logDir == null) return;
+        try {
+            if (rec == null) {
+                rec = new java.io.BufferedWriter(new java.io.FileWriter(new java.io.File(logDir, "hud.csv"), false), 8192);
+                java.util.List<String> fp = new java.util.ArrayList<>();
+                StringBuilder hdr = new StringBuilder("tempo_s;fps;gpu_pct;cpu_pct;ram_pct;watts;cpu_temp;bat_temp;tela_hz");
+                java.io.File[] pol = new java.io.File("/sys/devices/system/cpu/cpufreq").listFiles();
+                if (pol != null) {
+                    java.util.Arrays.sort(pol);
+                    for (java.io.File f : pol) if (f.getName().startsWith("policy")) { fp.add(f.getPath() + "/scaling_cur_freq"); hdr.append(";mhz_").append(f.getName()); }
+                }
+                fp.add("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"); hdr.append(";mhz_gpu");
+                freqPaths = fp.toArray(new String[0]);
+                rec.write(hdr.append('\n').toString());
+            }
+            double t = 0;
+            try { t = nativeNow(); } catch (Throwable e) { }
+            float hz = 0;
+            try { hz = ((android.view.WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRefreshRate(); } catch (Throwable e) { }
+            StringBuilder b = new StringBuilder();
+            b.append(String.format(java.util.Locale.US, "%.2f", t)).append(';').append(clean(fps)).append(';').append(clean(gpu)).append(';')
+             .append(clean(cpu)).append(';').append(clean(ram)).append(';').append(clean(pwr)).append(';').append(clean(ctemp)).append(';')
+             .append(clean(temp)).append(';').append(Math.round(hz));
+            for (String fpth : freqPaths) {
+                String v = readLine(fpth); long mhz = -1;
+                try { long x = Long.parseLong(v.trim()); mhz = x > 10000000 ? x / 1000000 : x > 10000 ? x / 1000 : x; } catch (Exception e) { }
+                b.append(';'); if (mhz >= 0) b.append(mhz);
+            }
+            rec.write(b.append('\n').toString());
+            if (++recLines % 10 == 0) rec.flush();
+            if (recLines > 40000) { rec.close(); recFailed = true; }
+        } catch (Exception e) { recFailed = true; }
+    }
+    private int recLines;
     private boolean gpuNativeOk = true;
 
     private final Handler h = new Handler(Looper.getMainLooper());
@@ -54,7 +102,7 @@ public class HudOverlay extends View {
     }
 
     private final Runnable tick = new Runnable() {
-        @Override public void run() { update(); invalidate(); h.postDelayed(this, 500); }
+        @Override public void run() { update(); record(); invalidate(); h.postDelayed(this, 500); }
     };
 
     private void update() {

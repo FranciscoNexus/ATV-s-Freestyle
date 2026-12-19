@@ -49,7 +49,7 @@ public class MainActivity extends SDLActivity {
         save.mkdirs();
         try {
             android.system.Os.setenv("ATV_GAME_DIR", dir, true);
-            if (logs.isDirectory() && logs.canWrite()) android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true);
+            if (logs.isDirectory() && logs.canWrite()) { android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true); HudOverlay.logDir = logs.getAbsolutePath(); }
             if (save.isDirectory() && save.canWrite()) android.system.Os.setenv("ATV_SAVE_DIR", save.getAbsolutePath(), true);
             if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
             /* 0.29 deixou "Ritmo estável" salvo como ligado; a partir da 0.31 começa desligado */

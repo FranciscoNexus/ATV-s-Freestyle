@@ -299,6 +299,7 @@ void F_4e17b0(CPU *c) {
     g_race_t = mono();
     { extern volatile int rt_prof_tag; rt_prof_tag = st >= 3 && st <= 6; }   /* perfil: amostras da corrida */
 }
+int rt_race_state_raw(void) { return (g_race_st < 0 || mono() - g_race_t > 1.5) ? -1 : g_race_st; }
 int rt_race_state(void) {
     if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;

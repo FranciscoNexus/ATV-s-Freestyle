@@ -686,11 +686,63 @@ extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeGpuLoa
     return r;
 }
 #endif
+
+/* ---------- gravador de quadros (logs/quadros.bin) ----------
+   Um registro de 14 bytes por quadro, no relógio do diag.log:
+   tempo (ms), duração do quadro, espera pela tela, espera em objetos
+   (WaitForSingle/MultipleObjects) e no limite de FPS/sleep (em 10 µs),
+   estado da corrida e marcas (bit 0 = congelado pelo menu).
+   Até ~90 min a 120 FPS (cerca de 10 MB). ATV_NO_FRAMELOG=1 desliga. */
+#pragma pack(push, 1)
+struct FrameRec { uint32_t t_ms; uint16_t ft, present, waits, sleep; uint8_t state, flags; };
+#pragma pack(pop)
+static FILE *g_flog;
+static int g_flog_state = 0;   /* 0 = não aberto, 1 = gravando, -1 = desligado/cheio */
+static uint32_t g_flog_n;
+extern "C" int rt_race_state_raw(void);
+static inline uint16_t u10(uint64_t ns) { uint64_t v = ns / 10000; return (uint16_t)(v > 65535 ? 65535 : v); }
+static void frame_log(double ft_ms) {
+    if (g_flog_state < 0) return;
+    if (g_flog_state == 0) {
+        g_flog_state = -1;
+        const char *dir = getenv("ATV_LOG_DIR");
+        if (getenv("ATV_NO_FRAMELOG") || !dir || !*dir) return;
+        std::string p = std::string(dir) + "/quadros.bin";
+        g_flog = fopen(p.c_str(), "wb");
+        if (!g_flog) return;
+        setvbuf(g_flog, nullptr, _IOFBF, 1 << 16);
+        const char hdr[8] = { 'A', 'T', 'V', 'Q', 1, (char)sizeof(FrameRec), 0, 0 };
+        fwrite(hdr, 1, 8, g_flog);
+        g_flog_state = 1;
+    }
+    static uint64_t prev[RT_WAIT_N];
+    uint64_t cur[RT_WAIT_N];
+    for (int k = 0; k < RT_WAIT_N; k++) cur[k] = __atomic_load_n(&rt_wait_ns[k], __ATOMIC_RELAXED);
+    FrameRec r;
+    r.t_ms = (uint32_t)(diag_now() * 1000.0);
+    double f = ft_ms * 100.0; r.ft = (uint16_t)(f > 65535 ? 65535 : f < 0 ? 0 : f);
+    r.present = u10(cur[RT_W_PRESENT] - prev[RT_W_PRESENT]);
+    r.waits = u10(cur[RT_W_WAIT] - prev[RT_W_WAIT]);
+    r.sleep = u10(cur[RT_W_SLEEP] - prev[RT_W_SLEEP]);
+    int st = rt_race_state_raw(); r.state = (uint8_t)(st < 0 ? 255 : st);
+    r.flags = (uint8_t)(g_frozen ? 1 : 0);
+    memcpy(prev, cur, sizeof cur);
+    fwrite(&r, sizeof r, 1, g_flog);
+    if (++g_flog_n % 600 == 0) fflush(g_flog);
+    if (g_flog_n >= 700000) { fclose(g_flog); g_flog = nullptr; g_flog_state = -1; diag("quadros", "gravador de quadros cheio (%u quadros); parou", g_flog_n); }
+}
+#ifdef __ANDROID__
+extern "C" JNIEXPORT jdouble JNICALL Java_com_atvsfreestyle_HudOverlay_nativeNow(JNIEnv *, jclass) { return diag_now(); }
+#endif
 static void after_present(IDirect3DDevice9 *dev) {
     g_frame++;
     {
         static Uint64 prev; Uint64 now = SDL_GetPerformanceCounter();
-        if (prev) { g_ft[g_ft_pos % FT_N] = (float)((double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency()); g_ft_pos++; }
+        if (prev) {
+            double ft = (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+            g_ft[g_ft_pos % FT_N] = (float)ft; g_ft_pos++;
+            frame_log(ft);
+        }
         prev = now; g_ft_last_ms = SDL_GetTicks64();
     }
     SDL_Event ev;
