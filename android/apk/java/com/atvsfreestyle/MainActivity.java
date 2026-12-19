@@ -191,6 +191,14 @@ public class MainActivity extends SDLActivity {
             shadowItem.setText(shadowLabel());
         });
         applyShadow();
+        fpsItem = item(fpsLabel(), v -> {
+            int cur = prefs.getInt("fps_lim", 120), i = 0;
+            while (i < FPS_OPTS.length && FPS_OPTS[i] != cur) i++;
+            prefs.edit().putInt("fps_lim", FPS_OPTS[(i + 1) % FPS_OPTS.length]).apply();
+            applyFps();
+            fpsItem.setText(fpsLabel());
+        });
+        applyFps();
         touchItem = item(touchLabel(), v -> {
             boolean on = !prefs.getBoolean("tc_on", true);
             prefs.edit().putBoolean("tc_on", on).apply();
@@ -223,6 +231,7 @@ public class MainActivity extends SDLActivity {
         addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
+    private TextView fpsItem;
     private TextView profItem, pacingItem, padItem, gradeItem, shadowItem, touchItem, layoutItem, hapticItem;
 
     /* ---------- controles de toque ---------- */
@@ -353,6 +362,48 @@ public class MainActivity extends SDLActivity {
     }
     static native void nativeSetPresentMode(int mode);
 
+    /* ---------- limite de FPS ----------
+       O jogo espera até a hora certa de cada quadro (frametime fixo) e a tela
+       do celular é pedida na taxa que combina: 24, 30, 60 e 120 numa tela de
+       120 Hz; 45 numa de 90 Hz. Quando a tela fica exatamente na taxa do
+       limite, quem segura o ritmo é a própria tela (vsync), sem espera extra. */
+    private static final int[] FPS_OPTS = { 120, 60, 45, 30, 24, 0 };
+    static native void nativeSetFpsLimit(int fps);
+    static native void nativeSetPanelHz(float hz);
+    private String fpsLabel() {
+        int f = prefs.getInt("fps_lim", 120);
+        return "Limite de FPS: " + (f == 0 ? "sem limite" : f + " FPS" + (f == 24 ? " (cinema)" : ""));
+    }
+    private void applyFps() {
+        final int f = prefs.getInt("fps_lim", 120);
+        try { nativeSetFpsLimit(f); } catch (Throwable e) { }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30 && mSurface != null) {
+                android.view.Surface sf = mSurface.getHolder().getSurface();
+                float rate = f == 0 ? 0f : f == 45 ? 90f : (float) f;
+                if (sf != null && sf.isValid())
+                    sf.setFrameRate(rate, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+        } catch (Throwable e) { }
+        /* a tela leva um tempo para trocar de taxa: confere depois */
+        if (ui != null) {
+            ui.postDelayed(this::reportPanelHz, 700);
+            ui.postDelayed(this::reportPanelHz, 2500);
+        }
+    }
+    @Override
+    protected void onResume() {
+        super.onResume();
+        /* a superfície é recriada ao voltar ao app: pede a taxa da tela de novo */
+        ui.postDelayed(() -> { if (prefs != null) applyFps(); }, 1500);
+    }
+    private void reportPanelHz() {
+        try {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            nativeSetPanelHz(d.getRefreshRate());
+        } catch (Throwable e) { }
+    }
+
     /* chamado pelo nativo: a superfície do jogo passa a ter o tamanho da
        resolução escolhida e o compositor do Android amplia para a tela.
        0x0 volta ao tamanho da tela. */
@@ -362,6 +413,7 @@ public class MainActivity extends SDLActivity {
                 if (mSurface == null) return;
                 if (w > 0 && h > 0) mSurface.getHolder().setFixedSize(w, h);
                 else mSurface.getHolder().setSizeFromLayout();
+                ui.postDelayed(this::applyFps, 600);
             } catch (Throwable e) { }
         });
     }

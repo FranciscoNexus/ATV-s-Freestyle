@@ -1,6 +1,8 @@
 #include <mutex>
 #include <atomic>
 #include <unistd.h>
+#include <ctime>
+#include <cerrno>
 /* Ponte Direct3D 9 -> DXVK (Vulkan).
 
    O código recompilado do jogo enxerga objetos COM na memória do convidado
@@ -746,10 +748,44 @@ static double refresh_hz(void) {
     }
     return hz;
 }
+
+/* ---------- limite de FPS (menu do app) ----------
+   Espera até a hora marcada de cada quadro, com o relógio absoluto (sem
+   acumular erro): o frametime fica fixo. Se a tela do celular já está na
+   mesma taxa do limite, a própria tela (vsync) segura o ritmo e não há
+   espera aqui (duas esperas do mesmo período brigariam). 0 = sem limite. */
+static std::atomic<int> g_fps_limit{0};
+static std::atomic<float> g_panel_hz{0.f};
+#ifdef __ANDROID__
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetFpsLimit(JNIEnv *, jclass, jint f) {
+    int old = g_fps_limit.exchange((int)f);
+    if (old != (int)f) diag("fps", "limite de FPS: %s", f > 0 ? std::to_string((int)f).c_str() : "sem limite");
+}
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetPanelHz(JNIEnv *, jclass, jfloat hz) {
+    float old = g_panel_hz.exchange((float)hz);
+    if (old < hz - 0.5f || old > hz + 0.5f) diag("fps", "tela do celular a %.0f Hz", (double)hz);
+}
+#endif
+static void fps_limiter(void) {
+    static uint64_t next;
+    int L = g_fps_limit.load(std::memory_order_relaxed);
+    if (L <= 0) { next = 0; return; }
+    float ph = g_panel_hz.load(std::memory_order_relaxed);
+    if (ph > 1.f && ph > L - 1.5f && ph < L + 1.5f) { next = 0; return; }
+    uint64_t period = 1000000000ull / (uint64_t)L, now = rt_mono_ns();
+    if (!next || now > next + period) { next = now + period; return; }   /* começo ou atraso grande: recomeça */
+    if (now < next) {
+        struct timespec ts; ts.tv_sec = (time_t)(next / 1000000000ull); ts.tv_nsec = (long)(next % 1000000000ull);
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) { }
+        RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - now);
+    }
+    next += period;
+}
 static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
     perf_frame_end(refresh_hz());
     loading_throttle();
+    fps_limiter();
     rt_wait_main = 1;
     uint64_t pt0 = rt_mono_ns();
     HRESULT hr = dev->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
@@ -764,6 +800,7 @@ static void s_SwapPresent(CPU *c, Obj *o) {
     IDirect3DSwapChain9 *sc = (IDirect3DSwapChain9 *)o->host;
     perf_frame_end(refresh_hz());
     loading_throttle();
+    fps_limiter();
     rt_wait_main = 1;
     uint64_t pt0 = rt_mono_ns();
     HRESULT hr = sc->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
