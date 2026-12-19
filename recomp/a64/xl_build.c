@@ -36,6 +36,9 @@ int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt,
     x->no_regcache = getenv("XL_NO_REGCACHE") != NULL;   /* diagnóstico */
     x->no_flagopt = getenv("XL_NO_FLAGOPT") != NULL;
     x->no_x87inline = getenv("XL_NO_X87INLINE") != NULL;
+    /* FMOD (fmodex em 0x03000000, fmod_event em 0x03200000) tem threads que
+       dependem da ordem de memória do x86 */
+    x->tso = im->base >= 0x03000000u && im->base < 0x03300000u && !getenv("XL_NO_TSO");
     x->user = &c; x->is_func = b_is_func; x->jt = b_jt; x->is_override = b_ovr;
     for (int i = 0; i < im->nsec && x->ncode < 16; i++)
         if (im->sec[i].flags & 0x20000000u) { x->code_lo[x->ncode] = im->sec[i].va; x->code_hi[x->ncode] = im->sec[i].va + im->sec[i].vsize; x->ncode++; }

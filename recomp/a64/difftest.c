@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
     fclose(ff);
     out = mmap(NULL, 2 * sizeof(Out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
-    xl_init(&X, M); X.is_func = is_func;
+    xl_init(&X, M); X.is_func = is_func; X.tso = getenv("XL_TSO") != NULL;
     X.code_lo[0] = 0x401000; X.code_hi[0] = 0x401000 + 0x3e4e04; X.code_lo[1] = 0x9d3000; X.code_hi[1] = 0x9d3000 + 0x46990; X.ncode = 2; X.img_lo = 0x400000; X.img_hi = 0x400000 + (uint32_t)n;
     X.jt = jt_lookup; load_jt(argv[3]);
     /* traduz as funções da parte */

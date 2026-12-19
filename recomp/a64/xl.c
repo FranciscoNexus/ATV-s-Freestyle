@@ -15,6 +15,65 @@
 /* registradores do host */
 enum { RC = 19, RM = 20, RA = 21, RG = 22 };   /* CPU*, M, endereço preservado, tabela */
 
+
+/* ---------- ordem de memória do x86 (TSO) para o FMOD ----------
+   Igual ao ATV_TSO do código em C: no FMOD (threads que dependem da ordem
+   do x86), leitura de inteiro vira "acquire" (ldapr/ldar) e escrita vira
+   "release" (stlr). Endereço desalinhado não pode usar essas instruções:
+   cópia comum com barreira. Acesso à pilha pelo esp (memória da própria
+   thread) fica comum. O ebp NÃO conta como pilha: no FMOD ele é usado como
+   registrador comum (foi a causa do crash da 0.32 no código em C).
+   g_stk = registrador do host que guarda um endereço da pilha nesta
+   instrução (-1 = nenhum). */
+static __thread int g_tso, g_stk = -1, g_rcpc = -1;
+static int have_rcpc(void) {
+#if defined(__aarch64__) && defined(__linux__)
+    extern unsigned long getauxval(unsigned long);
+    if (g_rcpc < 0) g_rcpc = (getauxval(16 /* AT_HWCAP */) >> 15) & 1;   /* HWCAP_LRCPC */
+    return g_rcpc;
+#else
+    return 0;
+#endif
+}
+static void ldr_g_(Code *c, int size, int t, int base, int m) {
+    if (!g_tso || base != RM || m == g_stk) { a_ldr_g(c, size, t, base, m); if (t == g_stk) g_stk = -1; return; }
+    uint32_t acq = have_rcpc() ? (size == 1 ? 0x38BFC000u : size == 2 ? 0x78BFC000u : 0xB8BFC000u)
+                               : (size == 1 ? 0x08DFFC00u : size == 2 ? 0x48DFFC00u : 0x88DFFC00u);
+    if (size == 1) {
+        a64(c, 0x8B204000u | (uint32_t)m << 16 | (uint32_t)base << 5 | 17);   /* add x17, M, w(m), uxtw */
+        a64(c, acq | 17u << 5 | (uint32_t)t);
+    } else {
+        /* and/cbnz em vez de tst/b.ne: não pode mexer nos flags (NZCV), que
+           podem estar guardando o resultado de um sub/and para o jcc seguinte */
+        a64(c, (size == 2 ? 0x12000011u : 0x12000411u) | (uint32_t)m << 5);  /* and w17, w(m), #(size-1) */
+        a64(c, 0x35000000u | 4u << 5 | 17);                                  /* cbnz w17, desalinhado */
+        a64(c, 0x8B204000u | (uint32_t)m << 16 | (uint32_t)base << 5 | 17);
+        a64(c, acq | 17u << 5 | (uint32_t)t);
+        a64(c, enc_b(3));
+        a_ldr_g(c, size, t, base, m);
+        a64(c, 0xD50339BFu);                                                 /* dmb ishld */
+    }
+    if (t == g_stk) g_stk = -1;
+}
+static void str_g_(Code *c, int size, int t, int base, int m) {
+    if (!g_tso || base != RM || m == g_stk) { a_str_g(c, size, t, base, m); return; }
+    uint32_t rel = size == 1 ? 0x089FFC00u : size == 2 ? 0x489FFC00u : 0x889FFC00u;
+    if (size == 1) {
+        a64(c, 0x8B204000u | (uint32_t)m << 16 | (uint32_t)base << 5 | 17);
+        a64(c, rel | 17u << 5 | (uint32_t)t);
+    } else {
+        a64(c, (size == 2 ? 0x12000011u : 0x12000411u) | (uint32_t)m << 5);
+        a64(c, 0x35000000u | 4u << 5 | 17);
+        a64(c, 0x8B204000u | (uint32_t)m << 16 | (uint32_t)base << 5 | 17);
+        a64(c, rel | 17u << 5 | (uint32_t)t);
+        a64(c, enc_b(3));
+        a64(c, 0xD5033BBFu);                                                 /* dmb ish */
+        a_str_g(c, size, t, base, m);
+    }
+}
+#define a_ldr_g ldr_g_
+#define a_str_g str_g_
+
 #define OFF(f) ((uint32_t)offsetof(CPU, f))
 static const uint32_t REGOFF[8] = { 0, 4, 8, 12, 16, 20, 24, 28 }; /* eax ecx edx ebx esp ebp esi edi */
 
@@ -88,7 +147,8 @@ static void sync_in(F *f);
 static void call_sync(F *f, int slot) { sync_out(f); call_slot(f, slot); sync_in(f); }
 
 /* ---------- operandos ---------- */
-static void ldreg(F *f, int w, int r) { if (f->hr[r] >= 0) a_movrw(f->c, w, f->hr[r]); else a_ldrw_i(f->c, w, RC, REGOFF[r]); }
+static void ldreg(F *f, int w, int r) { if (r == 4) g_stk = w; else if (w == g_stk) g_stk = -1;
+    if (f->hr[r] >= 0) a_movrw(f->c, w, f->hr[r]); else a_ldrw_i(f->c, w, RC, REGOFF[r]); }
 static void streg(F *f, int w, int r) { if (f->hr[r] >= 0) a_movrw(f->c, f->hr[r], w); else a_strw_i(f->c, w, RC, REGOFF[r]); }
 /* registradores x86 guardados em x23..x28 dentro da função: o struct CPU só
    vale nas bordas (chamadas, retorno, helpers que leem os registradores) */
@@ -117,6 +177,7 @@ static int ea(F *f, const cs_x86_op *op, int dst) {
     else if (d && (0u - d) < 4096) a_subwi(f->c, dst, dst, 0u - d);
     else if (d) { a_movw(f->c, 11, d); a_addw(f->c, dst, dst, 11); }
     if (m->segment == X86_REG_FS) { a_ldrw_i(f->c, 11, RC, OFF(fs_base)); a_addw(f->c, dst, dst, 11); }
+    g_stk = (m->base == X86_REG_ESP && m->segment != X86_REG_FS) ? dst : -1;
     return 1;
 }
 
@@ -591,6 +652,7 @@ static int x87_inline(F *f, int op0, int modrm, int slot) {
 /* ---------- uma instrução; devolve 1 se encerra o bloco ---------- */
 static int insn(F *f, cs_insn *in) {
     Code *c = f->c;
+    g_stk = -1;
     uint32_t fz = f->fuse_at; int fk = f->fuse_kind; f->fuse_at = 0; f->fuse_kind = 0;
     (void)fz; (void)fk;
     cs_x86 *x = &in->detail->x86;
@@ -1011,6 +1073,7 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
     (void)maxlen;
     F f; memset(&f, 0, sizeof f);
     f.x = x; f.c = &x->code; f.faddr = fa;
+    g_tso = x->tso; g_stk = -1;
     f.mask = (1u << 17) - 1; f.map = calloc(f.mask + 1, sizeof(Ent));
     uint32_t *work = malloc(65536 * sizeof(uint32_t)); int nw = 0;
     uint32_t *order = NULL; int norder = 0;
