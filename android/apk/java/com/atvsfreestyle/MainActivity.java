@@ -284,8 +284,15 @@ public class MainActivity extends SDLActivity {
         et.requestFocus();
         et.postDelayed(() -> {
             android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (im != null) im.showSoftInput(et, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-        }, 100);
+            et.requestFocus();
+            boolean shown = false;
+            if (android.os.Build.VERSION.SDK_INT >= 30) try {
+                android.view.WindowInsetsController wc = et.getWindowInsetsController();
+                if (wc != null) { wc.show(android.view.WindowInsets.Type.ime()); shown = true; }
+            } catch (Throwable e) { }
+            if (im != null) shown |= im.showSoftInput(et, 0);
+            jlog("teclado pedido: " + (shown ? "ok" : "falhou"));
+        }, 150);
     }
     private void closeTextEntry(View et) {
         android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
@@ -295,6 +302,7 @@ public class MainActivity extends SDLActivity {
     }
 
     private int manualLayout = -1, manualAtState, lastRaceState;
+    private boolean lastTextActive;
     private final Runnable layoutPoll = new Runnable() {
         @Override public void run() {
             try {
@@ -307,8 +315,17 @@ public class MainActivity extends SDLActivity {
                     if (manualLayout >= 0) touch.setLayout(manualLayout);
                     else if (m == 0) touch.setLayout(rs == 1 ? 0 : 1);
                     else touch.setLayout(m - 1);
-                    touch.setTextActive(TouchControls.nativeTextActive() != 0);
                 }
+                boolean ta = TouchControls.nativeTextActive() != 0;
+                if (touch != null) touch.setTextActive(ta);
+                /* caixa de texto do jogo abriu (nome do quadriciclo etc.): abre o
+                   teclado sozinho, também com controle conectado */
+                if (ta && !lastTextActive && !menuOpen && (touch == null || !touch.isEditing())) {
+                    jlog("caixa de texto do jogo aberta: abrindo o teclado");
+                    showTextEntry();
+                }
+                if (!ta && lastTextActive && textBox != null) { jlog("caixa de texto do jogo fechada: fechando o teclado"); closeTextEntry(textBox); }
+                lastTextActive = ta;
             } catch (Throwable e) { }
             ui.postDelayed(this, 250);
         }
@@ -466,17 +483,25 @@ public class MainActivity extends SDLActivity {
         /* o painel de desempenho some enquanto o menu está aberto (por cima
            dele o menu aparecia cortado) */
         if (hud != null) hud.setVisibility(View.GONE);
+        panel.animate().cancel();
+        panel.bringToFront();
         panel.setVisibility(View.VISIBLE);
         panel.setTranslationX(-300 * dp);
         panel.scrollTo(0, 0);
-        panel.animate().translationX(0).setDuration(180).start();
+        panel.animate().translationX(0).setDuration(180).withEndAction(() -> {
+            if (menuOpen) { panel.setTranslationX(0); panel.setVisibility(View.VISIBLE); }
+        }).start();
+        jlog("menu aberto");
         if (menu.getChildCount() > 1) focusItem(1);
     }
 
     private void closeMenu() {
         if (menu == null || !menuOpen) return;
         menuOpen = false;
+        jlog("menu fechado");
+        panel.animate().cancel();
         panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> {
+            if (menuOpen) return;   /* reaberto durante a animação */
             panel.setVisibility(View.GONE);
             if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
         }).start();
@@ -486,11 +511,31 @@ public class MainActivity extends SDLActivity {
         if (mSurface != null) mSurface.requestFocus();
     }
 
+    /* sai e tira o app da lista de recentes: o pedido de remover a tarefa vai
+       ao sistema antes de o processo morrer (antes o card branco ficava) */
     private void quit() {
-        finishAndRemoveTask();
-        android.os.Process.killProcess(android.os.Process.myPid());
+        jlog("saindo: removendo da lista de recentes");
+        try { finishAndRemoveTask(); } catch (Throwable e) { }
+        ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 400);
+    }
+    /* chamado pelo jogo (Quit do menu do jogo), de outra thread */
+    public void quitFromNative() { runOnUiThread(this::quit); }
+
+    /* registro do lado Java (logs/java.log): teclas do menu, teclado, saída */
+    private static java.io.Writer jl;
+    static synchronized void jlog(String m) {
+        try {
+            if (jl == null) {
+                if (HudOverlay.logDir == null) return;
+                jl = new java.io.FileWriter(new java.io.File(HudOverlay.logDir, "java.log"), false);
+            }
+            jl.write(String.format(java.util.Locale.ROOT, "%9.2f %s%n", android.os.SystemClock.uptimeMillis() / 1000.0, m));
+            jl.flush();
+        } catch (Throwable e) { }
     }
 
+    private int lastMenuDev = -1, lastMenuKey;
+    private long lastMenuTime;
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
@@ -498,7 +543,18 @@ public class MainActivity extends SDLActivity {
         padUsed(e);
         if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
         if (k == KeyEvent.KEYCODE_BUTTON_SELECT || k == KeyEvent.KEYCODE_BACK) {
-            if (down && e.getRepeatCount() == 0) { if (menuOpen) closeMenu(); else openMenu(); }
+            if (down && e.getRepeatCount() == 0) {
+                android.view.InputDevice d = e.getDevice();
+                /* alguns controles mandam Select e Voltar juntos no mesmo aperto;
+                   o segundo evento do mesmo aperto fechava o menu que acabou de abrir */
+                boolean dup = e.getDeviceId() == lastMenuDev && k != lastMenuKey && Math.abs(e.getEventTime() - lastMenuTime) < 60;
+                jlog("tecla " + KeyEvent.keyCodeToString(k) + " de " + (d != null ? d.getName() : "?") + " (" + e.getDeviceId() + ")"
+                    + (dup ? " repetida no mesmo aperto: ignorada" : menuOpen ? ": fecha menu" : ": abre menu"));
+                if (!dup) {
+                    lastMenuDev = e.getDeviceId(); lastMenuKey = k; lastMenuTime = e.getEventTime();
+                    if (menuOpen) closeMenu(); else openMenu();
+                }
+            }
             return true;
         }
         if (menuOpen) {
@@ -556,7 +612,7 @@ public class MainActivity extends SDLActivity {
             if (c.getBackground() instanceof GradientDrawable)
                 ((GradientDrawable) c.getBackground()).setColor(j == i ? Color.argb(90, 120, 200, 255) : Color.TRANSPARENT);
         }
-        v.requestFocus();
+        if (v.isInTouchMode()) v.requestFocus();
         int top = v.getTop(), bot = v.getBottom(), sy = panel.getScrollY(), h = panel.getHeight();
         if (top < sy) panel.smoothScrollTo(0, top);
         else if (bot > sy + h) panel.smoothScrollTo(0, bot - h);

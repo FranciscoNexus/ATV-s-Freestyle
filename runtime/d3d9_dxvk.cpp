@@ -232,6 +232,24 @@ static void android_fixed_size(uint32_t w, uint32_t h) {
 }
 #endif
 
+#ifdef __ANDROID__
+/* Quit do jogo: pede ao Java que tire o app da lista de recentes e encerre.
+   Devolve 1 se o pedido foi entregue. */
+extern "C" int android_quit_task(void) {
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act = (jobject)SDL_AndroidGetActivity();
+    if (!env || !act) return 0;
+    int ok = 0;
+    jclass cls = env->GetObjectClass(act);
+    jmethodID m = env->GetMethodID(cls, "quitFromNative", "()V");
+    if (m) { env->CallVoidMethod(act, m); ok = 1; }
+    if (env->ExceptionCheck()) { env->ExceptionClear(); ok = 0; }
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(act);
+    return ok;
+}
+#endif
+
 /* D3DPRESENT_PARAMETERS de 32 bits (56 bytes) <-> host */
 static void pp_in(uint32_t g, D3DPRESENT_PARAMETERS *p) {
     memset(p, 0, sizeof *p);

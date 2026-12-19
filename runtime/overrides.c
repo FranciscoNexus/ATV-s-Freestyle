@@ -188,11 +188,15 @@ void F_494520(CPU *c) {
    esse desmonte trava. O save já está gravado nesse ponto, então ao confirmar
    o processo sai direto, como o "Sair do jogo" do menu lateral. */
 #include <unistd.h>
+int android_quit_task(void) __attribute__((weak));
 void F_4ca5a0_gen(CPU *c);
 void F_4ca5a0(CPU *c) {
     if (RD32(c->esp + 4) == 1 && !getenv("ATV_QUIT_NORMAL")) {
         diag("estado", "Quit confirmado no menu do jogo: saindo");
         fflush(NULL);
+        /* Android: o Java tira o app dos recentes e mata o processo; se não
+           acontecer em 2 s, sai daqui mesmo */
+        if (android_quit_task && android_quit_task()) usleep(2000000);
         _exit(0);
     }
     F_4ca5a0_gen(c);
