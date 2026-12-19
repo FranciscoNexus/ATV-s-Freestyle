@@ -380,3 +380,24 @@ void F_3210e40(CPU *c) {
         n++;
     }
 }
+
+/* fmod_event 0x32144d0 (thiscall, ret 4): para um EventI marcando a flag
+   0x2000000 em +0x138 e chamando vtable[2]. A 0.39 XL fechou aqui ao sair do
+   trial: o objeto já tinha passado pelo destrutor (vtable trocada para a da
+   classe base, 0x03225b00, cuja entrada 2 não é código). Objeto com essa
+   vtable (ou vtable fora do fmod_event) volta como "já parado" (eax 0), igual ao caminho da flag. */
+void F_32144d0_gen(CPU *c);
+void F_32144d0(CPU *c) {
+    uint32_t obj = c->ecx;
+    uint32_t vt = obj >= 0x10000 ? RD32(obj) : 0;
+    if ((vt == 0x03225b00u || vt < 0x03200000u || vt >= 0x03240000u) && !getenv("ATV_NO_EVCHECK")) {
+        static unsigned n;
+        if (n < 5 || (n & (n - 1)) == 0)
+            diag("som", "parar evento já apagado (objeto 0x%08x, vtable 0x%08x, chamado de 0x%08x); ignorado, vez %u", obj, vt, RD32(c->esp), n + 1);
+        n++;
+        c->eax = 0;
+        c->esp += 8;   /* ret 4 */
+        return;
+    }
+    F_32144d0_gen(c);
+}

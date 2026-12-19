@@ -483,14 +483,16 @@ public class MainActivity extends SDLActivity {
         /* o painel de desempenho some enquanto o menu está aberto (por cima
            dele o menu aparecia cortado) */
         if (hud != null) hud.setVisibility(View.GONE);
+        /* sem animação: aberto pelo controle (fora do modo de toque), a animação
+           de entrada parava no primeiro quadro no HyperOS e o menu ficava
+           escondido na borda (vídeos da 0.38 e 0.39). Agora aparece direto. */
         panel.animate().cancel();
         panel.bringToFront();
+        panel.setTranslationX(0);
         panel.setVisibility(View.VISIBLE);
-        panel.setTranslationX(-300 * dp);
         panel.scrollTo(0, 0);
-        panel.animate().translationX(0).setDuration(180).withEndAction(() -> {
-            if (menuOpen) { panel.setTranslationX(0); panel.setVisibility(View.VISIBLE); }
-        }).start();
+        panel.requestLayout();
+        panel.invalidate();
         jlog("menu aberto");
         if (menu.getChildCount() > 1) focusItem(1);
     }
@@ -500,11 +502,8 @@ public class MainActivity extends SDLActivity {
         menuOpen = false;
         jlog("menu fechado");
         panel.animate().cancel();
-        panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> {
-            if (menuOpen) return;   /* reaberto durante a animação */
-            panel.setVisibility(View.GONE);
-            if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
-        }).start();
+        panel.setVisibility(View.GONE);
+        if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
         try { nativeSetMenu(false); } catch (Throwable e) { }
         View s = getWindow().getDecorView().findFocus();
         if (s != null) s.clearFocus();

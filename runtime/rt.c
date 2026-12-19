@@ -1,5 +1,6 @@
 /* Runtime: memória do convidado, carregador do exe, despacho de chamadas. */
 #define _GNU_SOURCE
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -304,7 +305,14 @@ void rt_call(CPU *c, uint32_t t) {
             rt_heap_describe(o1, h, sizeof h);
             diag("falha", "  heap: %s; embrulho D3D: %d", h, rt_d3d_guest_state(o1));
         }
-        exit(4);
+        /* fecha sem rodar os destrutores (com as outras threads ainda vivas
+           eles travavam em mutex já destruído) e tira o app dos recentes */
+        fflush(NULL);
+        {
+            extern int android_quit_task(void) __attribute__((weak));
+            if (android_quit_task && android_quit_task()) usleep(1500000);
+        }
+        _exit(4);
     }
     f(c);
     if (fmod_locked) pthread_mutex_unlock(&fmod_mu);

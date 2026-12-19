@@ -15,7 +15,8 @@ import argparse
 # 0x4e17b0: máquina de estados da corrida (layout dos controles de toque)
 # 0x3210d00 (fmod_event): handle de Event -> EventI; o runtime recusa objeto que não é EventI (evento já apagado)
 # 0x3209e60, 0x3219c30, 0x3210e40 (fmod_event): getEvent do grupo/sistema e Event::start, só para registrar falhas de som
-OVERRIDES = {0x3210d00, 0x3209e60, 0x3219c30, 0x3210e40, 0x3008fdb, 0x3009083, 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x4e17b0, 0x42af80}
+# 0x32144d0 (fmod_event): parar EventI; recusa objeto já destruído (vtable da base)
+OVERRIDES = {0x32144d0, 0x3210d00, 0x3209e60, 0x3219c30, 0x3210e40, 0x3008fdb, 0x3009083, 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x4e17b0, 0x42af80}
 import collections
 import json
 import os
