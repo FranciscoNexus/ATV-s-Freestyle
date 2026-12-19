@@ -38,3 +38,10 @@ uint32_t imp_register(const char *dll, const char *name);
 void imp_dispatch(CPU *c, uint32_t idx);
 
 extern uint32_t g_image_base, g_entry;
+
+/* esperas da thread que desenha (veja rt.c) */
+enum { RT_W_CS, RT_W_FMODLOCK, RT_W_FMODCALL, RT_W_WAIT, RT_W_SLEEP, RT_W_PRESENT, RT_WAIT_N };
+extern __thread int rt_wait_main;
+extern uint64_t rt_wait_ns[RT_WAIT_N];
+uint64_t rt_mono_ns(void);
+#define RT_WAIT_ADD(k, ns) __atomic_fetch_add(&rt_wait_ns[k], (uint64_t)(ns), __ATOMIC_RELAXED)

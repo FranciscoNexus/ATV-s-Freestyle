@@ -206,6 +206,12 @@ static GuestFn find_func_slow(uint32_t a, unsigned *idx) {
     return NULL;
 }
 
+/* Contas de espera da thread que desenha (a que chama Present): quanto do
+   quadro ela passa parada em travas, no FMOD, em esperas e em Sleep. Vai para
+   o diag.log a cada 5 s ("[espera]"). */
+__thread int rt_wait_main;
+uint64_t rt_wait_ns[RT_WAIT_N];
+uint64_t rt_mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static pthread_mutex_t fmod_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static int g_fmod_nolock = -1;
 static int fmod_lock(void) {
@@ -228,7 +234,7 @@ void rt_call(CPU *c, uint32_t t) {
         rt_callback_return(c, t);
         return;
     }
-    int fmod_locked = 0;
+    int fmod_locked = 0; uint64_t fmod_t0 = 0;
     if (t >= 0x03000000u && t < 0x03300000u && !g_fmod_nolock) {
         /* O jogo chama o FMOD de duas threads (principal e a de áudio) sem
            trava própria. No PC isso quase nunca colide; no celular a lista de
@@ -237,7 +243,11 @@ void rt_call(CPU *c, uint32_t t) {
            demorar (algum retorno de chamada do FMOD esperando outra thread),
            segue sem ela em vez de travar. */
         uint32_t ra = RD32(c->esp);
-        if (ra >= 0x00400000u && ra < 0x00c00000u) fmod_locked = fmod_lock();
+        if (ra >= 0x00400000u && ra < 0x00c00000u) {
+            uint64_t t0 = rt_wait_main ? rt_mono_ns() : 0;
+            fmod_locked = fmod_lock();
+            if (t0) { uint64_t t1 = rt_mono_ns(); RT_WAIT_ADD(RT_W_FMODLOCK, t1 - t0); fmod_t0 = t1; }
+        }
     }
     GuestFn f = find_func(t);
     if (!f && RD8(t) == 0xFF && RD8(t + 1) == 0x25) {
@@ -297,6 +307,7 @@ void rt_call(CPU *c, uint32_t t) {
     }
     f(c);
     if (fmod_locked) pthread_mutex_unlock(&fmod_mu);
+    if (fmod_t0) RT_WAIT_ADD(RT_W_FMODCALL, rt_mono_ns() - fmod_t0);
 }
 
 void rt_unimpl(CPU *c, uint32_t addr, const char *what) {

@@ -309,6 +309,10 @@ static inline double LDF64(uint32_t a) { double d; memcpy(&d, M + a, 8); return 
 static inline void STF32(uint32_t a, double v) { float f = (float)v; memcpy(M + a, &f, 4); }
 static inline void STF64(uint32_t a, double v) { memcpy(M + a, &v, 8); }
 #endif
+static inline double LDFS32(uint32_t a) { float f; memcpy(&f, M + a, 4); return f; }
+static inline double LDFS64(uint32_t a) { double d; memcpy(&d, M + a, 8); return d; }
+static inline void STFS32(uint32_t a, double v) { float f = (float)v; memcpy(M + a, &f, 4); }
+static inline void STFS64(uint32_t a, double v) { memcpy(M + a, &v, 8); }
 static inline double LDF80(uint32_t a) {
     uint64_t mant = RD64(a); uint16_t se = RD16(a + 8);
     int sign = se >> 15, exp = se & 0x7FFF;

@@ -327,7 +327,7 @@ static void k_OutputDebugStringA(CPU *c) {
     if (n < 2000 && l) { n++; diag("debug", "%s", m); }
     RET_STD(1, 0);
 }
-static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); if (ms) usleep(ms * 1000u); else sched_yield(); RET_STD(1, 0); }
+static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); uint64_t t0 = rt_wait_main ? rt_mono_ns() : 0; if (ms) usleep(ms * 1000u); else sched_yield(); if (t0) RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0); RET_STD(1, 0); }
 static void k_InterlockedIncrement(CPU *c) { RET_STD(1, __atomic_add_fetch(APTR(uint32_t, ARG(0)), 1, __ATOMIC_SEQ_CST)); }
 static void k_InterlockedDecrement(CPU *c) { RET_STD(1, __atomic_sub_fetch(APTR(uint32_t, ARG(0)), 1, __ATOMIC_SEQ_CST)); }
 static void k_InterlockedExchange(CPU *c) { RET_STD(2, __atomic_exchange_n(APTR(uint32_t, ARG(0)), ARG(1), __ATOMIC_SEQ_CST)); }
@@ -381,7 +381,27 @@ static pthread_mutex_t *cs_get(uint32_t a) {
     return id < MAX_CS ? &cs_mu[id] : &cs_spare;
 }
 static void k_InitializeCriticalSection(CPU *c) { WR32(ARG(0), 0); WR32(ARG(0) + 20, 0); cs_get(ARG(0)); RET_STD(1, 0); }
-static void k_EnterCriticalSection(CPU *c) { pthread_mutex_lock(cs_get(ARG(0))); RET_STD(1, 0); }
+/* Trava ocupada por outra thread: na thread que desenha, mede a espera e
+   guarda as 4 travas que mais seguraram (endereço -> tempo) para o diag */
+static uint32_t cs_top_a[4]; static uint64_t cs_top_ns[4];
+void rt_cs_top(char *out, size_t n) {
+    size_t k = 0; out[0] = 0;
+    for (int i = 0; i < 4 && k < n; i++) if (cs_top_a[i])
+        k += (size_t)snprintf(out + k, n - k, "%s%08x %.1f ms", k ? ", " : "", cs_top_a[i], cs_top_ns[i] / 1e6);
+    memset(cs_top_a, 0, sizeof cs_top_a); memset(cs_top_ns, 0, sizeof cs_top_ns);
+}
+static void k_EnterCriticalSection(CPU *c) {
+    pthread_mutex_t *m = cs_get(ARG(0));
+    if (rt_wait_main && pthread_mutex_trylock(m) != 0) {
+        uint64_t t0 = rt_mono_ns(); pthread_mutex_lock(m); uint64_t d = rt_mono_ns() - t0;
+        RT_WAIT_ADD(RT_W_CS, d);
+        uint32_t a = ARG(0); int j = -1, lo = 0;
+        for (int i = 0; i < 4; i++) { if (cs_top_a[i] == a) { j = i; break; } if (cs_top_ns[i] < cs_top_ns[lo]) lo = i; }
+        if (j < 0) { j = lo; cs_top_a[j] = a; cs_top_ns[j] = 0; }
+        cs_top_ns[j] += d;
+    } else if (!rt_wait_main) pthread_mutex_lock(m);
+    RET_STD(1, 0);
+}
 static void k_LeaveCriticalSection(CPU *c) { pthread_mutex_unlock(cs_get(ARG(0))); RET_STD(1, 0); }
 /* DeleteCriticalSection devolve a vaga (antes vazava: depois de 8192 seções
    o índice passava do fim da tabela e cada Enter criava um mutex novo) */
@@ -480,9 +500,18 @@ static void k_ReleaseSemaphore(CPU *c) {
 }
 static void k_WaitForSingleObject(CPU *c) {
     Handle *h = h_get(ARG(0));
-    RET_STD(2, h ? h_wait(h, ARG(1), c->thread_id) : 0xFFFFFFFFu);
+    uint64_t t0 = rt_wait_main && ARG(1) ? rt_mono_ns() : 0;
+    uint32_t r = h ? h_wait(h, ARG(1), c->thread_id) : 0xFFFFFFFFu;
+    if (t0) RT_WAIT_ADD(RT_W_WAIT, rt_mono_ns() - t0);
+    RET_STD(2, r);
 }
+static void k_WaitForMultipleObjects_(CPU *c);
 static void k_WaitForMultipleObjects(CPU *c) {
+    uint64_t t0 = rt_wait_main && ARG(3) ? rt_mono_ns() : 0;
+    k_WaitForMultipleObjects_(c);
+    if (t0) RT_WAIT_ADD(RT_W_WAIT, rt_mono_ns() - t0);
+}
+static void k_WaitForMultipleObjects_(CPU *c) {
     uint32_t n = ARG(0), arr = ARG(1), all = ARG(2), ms = ARG(3);
     uint64_t end = now_ns() + (uint64_t)ms * 1000000ull;
     for (;;) {

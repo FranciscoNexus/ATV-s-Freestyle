@@ -50,8 +50,19 @@ static inline void WR32(uint32_t a, uint32_t v) { memcpy(M + a, &v, 4); }
 static inline void WR64(uint32_t a, uint64_t v) { memcpy(M + a, &v, 8); }
 #endif
 
-static inline void PUSH(CPU *c, uint32_t v) { c->esp -= 4; WR32(c->esp, v); }
-static inline uint32_t POP(CPU *c) { uint32_t v = RD32(c->esp); c->esp += 4; return v; }
+/* Pilha (endereço por esp/ebp): memória da própria thread, não precisa da
+   ordem do x86 nem com ATV_TSO. Sem ATV_TSO são iguais a RD/WR. */
+static inline uint8_t  RDS8 (uint32_t a) { return M[a]; }
+static inline uint16_t RDS16(uint32_t a) { uint16_t v; memcpy(&v, M + a, 2); return v; }
+static inline uint32_t RDS32(uint32_t a) { uint32_t v; memcpy(&v, M + a, 4); return v; }
+static inline uint64_t RDS64(uint32_t a) { uint64_t v; memcpy(&v, M + a, 8); return v; }
+static inline void WRS8 (uint32_t a, uint32_t v) { M[a] = (uint8_t)v; }
+static inline void WRS16(uint32_t a, uint32_t v) { uint16_t x = (uint16_t)v; memcpy(M + a, &x, 2); }
+static inline void WRS32(uint32_t a, uint32_t v) { memcpy(M + a, &v, 4); }
+static inline void WRS64(uint32_t a, uint64_t v) { memcpy(M + a, &v, 8); }
+
+static inline void PUSH(CPU *c, uint32_t v) { c->esp -= 4; WRS32(c->esp, v); }
+static inline uint32_t POP(CPU *c) { uint32_t v = RDS32(c->esp); c->esp += 4; return v; }
 
 /* serviços do runtime */
 void rt_call(CPU *c, uint32_t target);

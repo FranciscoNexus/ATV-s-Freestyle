@@ -231,6 +231,7 @@ static uint64_t vcall(IUnknown *h, int idx, const uint64_t *a) {
    carregamento demora e a GPU parece ocupada. Quando outra thread usou o
    Direct3D há pouco, a animação fica limitada a 30 quadros por segundo e a
    espera é feita aqui, antes do Present e sem a trava. */
+extern "C" void rt_cs_top(char *out, size_t n);
 static std::atomic<long> g_present_tid{0};
 static std::atomic<Uint64> g_bg_d3d_ms{0};
 static long cur_tid(void) { static thread_local long t; if (!t) t = (long)SDL_ThreadID(); return t; }
@@ -246,10 +247,20 @@ static void loading_throttle(void) {
     static Uint64 last_us;
     Uint64 now_ms = SDL_GetTicks64();
     Uint64 now_us = SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
-    bool loading = now_ms - g_bg_d3d_ms.load(std::memory_order_relaxed) < 300;
+    /* Só conta como tela de carregamento depois de 1 s seguido de carga em
+       outra thread: na Garagem cada peça carrega em ~0,3 s e o limite de 30
+       qps derrubava o FPS a cada troca de peça. */
+    static Uint64 run_start;
+    bool bg = now_ms - g_bg_d3d_ms.load(std::memory_order_relaxed) < 300;
+    if (!bg) run_start = 0; else if (!run_start) run_start = now_ms;
+    bool loading = bg && now_ms - run_start >= 1000;
     if (loading && last_us) {
         Uint64 want = 1000000ull / (Uint64)g_loading_cap;
-        if (now_us - last_us < want) SDL_Delay((Uint32)((want - (now_us - last_us)) / 1000));
+        if (now_us - last_us < want) {
+            uint64_t t0 = rt_mono_ns();
+            SDL_Delay((Uint32)((want - (now_us - last_us)) / 1000));
+            RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0);
+        }
     }
     static bool was;
     if (loading != was) {
@@ -655,6 +666,16 @@ static void after_present(IDirect3DDevice9 *dev) {
         else if (now - last >= 5000) {
             char snd[200] = "-"; if (ds_diag_state) ds_diag_state(snd, sizeof snd);
             diag("estado", "%.1f fps | seções críticas %u | som: %s", (g_frame - lastf) * 1000.0 / (double)(now - last), rt_cs_count(), snd);
+            {   /* onde a thread que desenha ficou parada nesses 5 s (ms por quadro) */
+                static uint64_t prevw[RT_WAIT_N];
+                double nf = g_frame > lastf ? (double)(g_frame - lastf) : 1.0, w[RT_WAIT_N], tot = 0;
+                for (int k = 0; k < RT_WAIT_N; k++) { uint64_t v = __atomic_load_n(&rt_wait_ns[k], __ATOMIC_RELAXED); w[k] = (v - prevw[k]) / 1e6 / nf; prevw[k] = v; }
+                for (int k = 0; k < RT_WAIT_N; k++) if (k != RT_W_FMODCALL) tot += w[k];
+                double ft = (double)(now - last) / nf;
+                char top[200]; rt_cs_top(top, sizeof top);
+                diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s",
+                     ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-");
+            }
             last = now; lastf = g_frame;
         }
     }
@@ -691,8 +712,11 @@ static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
     perf_frame_end(refresh_hz());
     loading_throttle();
+    rt_wait_main = 1;
+    uint64_t pt0 = rt_mono_ns();
     HRESULT hr = dev->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                               ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr);
+    RT_WAIT_ADD(RT_W_PRESENT, rt_mono_ns() - pt0);
     perf_frame_begin();
     if (FAILED(hr) && diag_once("present")) diag("d3d", "Present falhou: 0x%08x", (unsigned)hr);
     after_present(dev);
@@ -702,8 +726,11 @@ static void s_SwapPresent(CPU *c, Obj *o) {
     IDirect3DSwapChain9 *sc = (IDirect3DSwapChain9 *)o->host;
     perf_frame_end(refresh_hz());
     loading_throttle();
+    rt_wait_main = 1;
+    uint64_t pt0 = rt_mono_ns();
     HRESULT hr = sc->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                              ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr, ARG(5));
+    RT_WAIT_ADD(RT_W_PRESENT, rt_mono_ns() - pt0);
     perf_frame_begin();
     IDirect3DDevice9 *dev = nullptr; sc->GetDevice(&dev);
     if (dev) { after_present(dev); dev->Release(); }
