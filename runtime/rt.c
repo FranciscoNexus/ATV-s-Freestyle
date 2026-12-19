@@ -1,0 +1,575 @@
+/* Runtime: memória do convidado, carregador do exe, despacho de chamadas. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/mman.h>
+#include <pthread.h>
+#include "rt.h"
+#include "diag.h"
+
+uint8_t *M;
+
+/* Tabelas de funções recompiladas, uma por módulo (o exe e as DLLs do
+   próprio jogo). Módulos não gerados ficam com símbolo fraco nulo. */
+extern const FuncTable g_table_pure __attribute__((weak));
+int rt_xl_module(int m, const char *gamedir, FuncEntry **out, unsigned *n);
+extern const FuncTable g_table_fmodex __attribute__((weak));
+extern const FuncTable g_table_fmod_event __attribute__((weak));
+extern const FuncTable g_table_binkw32 __attribute__((weak));
+static FuncEntry *g_funcs;
+static unsigned g_nfuncs;
+
+static int fe_cmp(const void *a, const void *b) {
+    uint32_t x = ((const FuncEntry *)a)->addr, y = ((const FuncEntry *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+static void merge_tables(const char *gamedir) {
+    const FuncTable *t[] = { &g_table_pure, &g_table_fmodex, &g_table_fmod_event, &g_table_binkw32 };
+    unsigned n = 0;
+    FuncEntry *xf[4] = { 0 }; unsigned nx[4] = { 0 };
+#ifdef ATV_XL
+    /* módulo sem o C gerado: tradução A64 feita no aparelho */
+    for (int i = 0; i < 4; i++)
+        if (!t[i] && rt_xl_module(i, gamedir, &xf[i], &nx[i])) { fprintf(stderr, "[rt] tradução do módulo %d falhou\n", i); exit(6); }
+#else
+    (void)gamedir;
+#endif
+    for (size_t i = 0; i < 4; i++) n += t[i] ? t[i]->n : nx[i];
+    g_funcs = malloc(n * sizeof *g_funcs);
+    for (int i = 0; i < 4; i++) if (nx[i]) { memcpy(g_funcs + g_nfuncs, xf[i], nx[i] * sizeof *g_funcs); g_nfuncs += nx[i]; free(xf[i]); }
+    for (size_t i = 0; i < 4; i++) if (t[i]) { memcpy(g_funcs + g_nfuncs, t[i]->funcs, t[i]->n * sizeof *g_funcs); g_nfuncs += t[i]->n; }
+    qsort(g_funcs, g_nfuncs, sizeof *g_funcs, fe_cmp);
+}
+
+/* ---------- memória ---------- */
+
+/* Páginas de 64 KB (a granularidade do VirtualAlloc do Windows) entre
+   HEAP_BASE e HEAP_END, com primeiro-encaixe e devolução de verdade. */
+#define PG_SHIFT 16
+#define PG_N ((HEAP_END - HEAP_BASE) >> PG_SHIFT)
+static uint8_t pg_used[PG_N];
+static uint8_t pg_owner[PG_N]; /* diagnóstico: 1 fatia, 2 bloco grande, 3 VirtualAlloc */
+static uint32_t pg_gen[PG_N];   /* quantas vezes a região foi entregue */
+static uint32_t pg_len[PG_N]; /* em páginas, no índice inicial de cada região */
+static uint32_t pg_hint, pg_inuse, pg_peak;
+static pthread_mutex_t heap_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t pg_alloc_locked(uint32_t size) {
+    uint32_t n = (size + (1u << PG_SHIFT) - 1) >> PG_SHIFT;
+    if (!n) n = 1;
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t i = pass ? 0 : pg_hint, end = pass ? pg_hint : PG_N, run = 0;
+        for (; i < end; i++) {
+            if (pg_used[i]) { run = 0; continue; }
+            if (++run == n) {
+                uint32_t st = i + 1 - n;
+                memset(pg_used + st, 1, n);
+                pg_len[st] = n;
+                pg_hint = st + n;
+                pg_inuse += n; if (pg_inuse > pg_peak) pg_peak = pg_inuse;
+                return HEAP_BASE + (st << PG_SHIFT);
+            }
+        }
+    }
+    fprintf(stderr, "sem memória do convidado (pedido %u KB, em uso %u MB, pico %u MB)\n",
+            size >> 10, pg_inuse >> 4, pg_peak >> 4);
+    exit(3);
+}
+uint32_t rt_valloc(uint32_t size) {
+    pthread_mutex_lock(&heap_mu);
+    uint32_t a = pg_alloc_locked(size);
+    pg_owner[(a - HEAP_BASE) >> PG_SHIFT] = 3; pg_gen[(a - HEAP_BASE) >> PG_SHIFT]++;
+    pthread_mutex_unlock(&heap_mu);
+    memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
+    return a;
+}
+/* Regiões devolvidas ficam um tempo de quarentena antes de voltar ao uso.
+   No Windows o espaço liberado raramente é reaproveitado na hora; aqui era,
+   e um acesso tardio do jogo a um bloco grande já liberado zerava objetos
+   novos colocados nas mesmas páginas (ex.: texturas do Direct3D). */
+#define PQ_N 1024
+#define PQ_MAX_PAGES 2048u /* 128 MB */
+static uint32_t pq_st[PQ_N], pq_head, pq_count, pq_pages;
+static void pg_release_locked(uint32_t st) {
+    uint32_t n = pg_len[st];
+    memset(pg_used + st, 0, n);
+    pg_len[st] = 0;
+    pg_inuse -= n;
+    if (st < pg_hint) pg_hint = st;
+}
+void rt_vfree(uint32_t a) {
+    if (a < HEAP_BASE || a >= HEAP_END || (a & ((1u << PG_SHIFT) - 1))) return;
+    uint32_t st = (a - HEAP_BASE) >> PG_SHIFT;
+    pthread_mutex_lock(&heap_mu);
+    uint32_t n = pg_len[st];
+    if (n && pg_used[st] == 1) {
+        pg_used[st] = 2; /* em quarentena: ainda ocupada, não libera de novo */
+        while (pq_count == PQ_N || (pq_count && pq_pages + n > PQ_MAX_PAGES)) {
+            uint32_t o = pq_st[(pq_head + PQ_N - pq_count) % PQ_N];
+            pq_count--; pq_pages -= pg_len[o];
+            pg_used[o] = 1; pg_release_locked(o);
+        }
+        pq_st[pq_head] = st; pq_head = (pq_head + 1) % PQ_N; pq_count++; pq_pages += n;
+    }
+    pthread_mutex_unlock(&heap_mu);
+}
+
+/* Blocos pequenos (até 32 KB): classes de potência de 2 tiradas de fatias de
+   64 KB. Blocos grandes: páginas próprias, devolvidas no free. Cabeçalho de
+   8 bytes antes do ponteiro: [classe][tamanho]; classe 0xFF = bloco grande.
+   Liberação tolerante, como o heap do Windows na prática: o elo da lista livre
+   fica no cabeçalho (não apaga o vtable de um objeto recém-liberado), blocos
+   pequenos passam por uma quarentena antes de serem reaproveitados e liberar
+   duas vezes é ignorado. */
+#define BIG 0xFFu
+static uint32_t freelist[16], slab_cur, slab_end;
+uint32_t rt_malloc(uint32_t size) {
+    if (size == 0) size = 1;
+    if (size + 8 > (1u << 15)) {
+        pthread_mutex_lock(&heap_mu);
+        uint32_t base = pg_alloc_locked(size + 16);
+        pg_owner[(base - HEAP_BASE) >> PG_SHIFT] = 2; pg_gen[(base - HEAP_BASE) >> PG_SHIFT]++;
+        pthread_mutex_unlock(&heap_mu);
+        WR32(base + 8, BIG); WR32(base + 12, size);
+        return base + 16;
+    }
+    int cls = 4;
+    while ((1u << cls) < size + 8) cls++;
+    pthread_mutex_lock(&heap_mu);
+    uint32_t blk = freelist[cls];
+    if (blk) freelist[cls] = RD32(blk + 4);
+    else {
+        uint32_t sz = 1u << cls;
+        if (slab_cur + sz > slab_end) { slab_cur = pg_alloc_locked(1u << PG_SHIFT); slab_end = slab_cur + (1u << PG_SHIFT); pg_owner[(slab_cur - HEAP_BASE) >> PG_SHIFT] = 1; pg_gen[(slab_cur - HEAP_BASE) >> PG_SHIFT]++; }
+        blk = slab_cur; slab_cur += sz;
+    }
+    pthread_mutex_unlock(&heap_mu);
+    WR32(blk, (uint32_t)cls);
+    WR32(blk + 4, size);
+    return blk + 8;
+}
+#define QUAR 4096
+static uint32_t quar[QUAR], quar_pos;
+void rt_free(uint32_t p) {
+    if (!p) return;
+    uint32_t blk = p - 8, cls = RD32(blk);
+    if (cls == BIG) { WR32(blk, BIG | 0x100); rt_vfree(p - 16); return; }
+    if (cls < 4 || cls > 15) return; /* já liberado (cls | 0x100) ou não é nosso */
+    pthread_mutex_lock(&heap_mu);
+    WR32(blk, cls | 0x100);
+    uint32_t old = quar[quar_pos];
+    quar[quar_pos] = blk;
+    quar_pos = (quar_pos + 1) % QUAR;
+    if (old) {
+        uint32_t oc = RD32(old) & 0xFF;
+        WR32(old + 4, freelist[oc]);
+        freelist[oc] = old;
+    }
+    pthread_mutex_unlock(&heap_mu);
+}
+uint32_t rt_msize(uint32_t p) { return p ? RD32(p - 4) : 0; }
+uint32_t rt_realloc(uint32_t p, uint32_t size) {
+    if (!p) return rt_malloc(size);
+    uint32_t old = rt_msize(p);
+    uint32_t n = rt_malloc(size);
+    memcpy(M + n, M + p, old < size ? old : size);
+    rt_free(p);
+    return n;
+}
+
+/* ---------- despacho ---------- */
+
+/* cache direto das chamadas indiretas (vtables, ponteiros de função): cada
+   vaga guarda endereço<<32 | índice+1 num único uint64, lido/gravado de forma
+   atômica, então threads diferentes nunca veem uma vaga pela metade */
+#define FCACHE_BITS 15
+static uint64_t fcache[1u << FCACHE_BITS];
+static GuestFn find_func_slow(uint32_t a, unsigned *idx);
+static inline GuestFn find_func(uint32_t a) {
+    uint32_t h = ((a >> 2) ^ (a >> 15)) & ((1u << FCACHE_BITS) - 1);
+    uint64_t v = __atomic_load_n(&fcache[h], __ATOMIC_RELAXED);
+    if ((uint32_t)(v >> 32) == a && (uint32_t)v) return g_funcs[(uint32_t)v - 1].fn;
+    unsigned idx;
+    GuestFn f = find_func_slow(a, &idx);
+    if (f) __atomic_store_n(&fcache[h], ((uint64_t)a << 32) | (idx + 1), __ATOMIC_RELAXED);
+    return f;
+}
+static GuestFn find_func_slow(uint32_t a, unsigned *idx) {
+    unsigned lo = 0, hi = g_nfuncs;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (g_funcs[mid].addr < a) lo = mid + 1; else hi = mid;
+    }
+    if (lo < g_nfuncs && g_funcs[lo].addr == a) { *idx = lo; return g_funcs[lo].fn; }
+    return NULL;
+}
+
+/* Contas de espera da thread que desenha (a que chama Present): quanto do
+   quadro ela passa parada em travas, no FMOD, em esperas e em Sleep. Vai para
+   o diag.log a cada 5 s ("[espera]"). */
+__thread int rt_wait_main;
+uint64_t rt_wait_ns[RT_WAIT_N];
+uint64_t rt_mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static pthread_mutex_t fmod_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static int g_fmod_nolock = -1;
+static int fmod_lock(void) {
+    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_nsec += 250000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+    if (pthread_mutex_timedlock(&fmod_mu, &dl) == 0) return 1;
+    static int n; if (n++ < 20) diag("som", "trava do FMOD demorou mais de 250 ms; chamada segue sem ela");
+    return 0;
+}
+
+int g_trace_calls;
+void rt_call(CPU *c, uint32_t t) {
+    if (__builtin_expect(g_fmod_nolock < 0, 0)) g_fmod_nolock = getenv("ATV_FMOD_NOLOCK") != NULL;
+    if (g_trace_calls) fprintf(stderr, "[call] %08x esp=%08x\n", t, c->esp);
+    if (t >= THUNK_BASE && t < THUNK_BASE + 4 * MAX_IMPORTS) {
+        imp_dispatch(c, (t - THUNK_BASE) / 4);
+        return;
+    }
+    if (t >= CALLBACK_BASE && t < CALLBACK_BASE + 0x1000) {
+        rt_callback_return(c, t);
+        return;
+    }
+    int fmod_locked = 0; uint64_t fmod_t0 = 0;
+    if (t >= 0x03000000u && t < 0x03300000u && !g_fmod_nolock) {
+        /* O jogo chama o FMOD de duas threads (principal e a de áudio) sem
+           trava própria. No PC isso quase nunca colide; no celular a lista de
+           grupos de canais do FMOD ficava corrompida e a thread principal
+           girava para sempre. Serializa as chamadas jogo -> FMOD. Se a trava
+           demorar (algum retorno de chamada do FMOD esperando outra thread),
+           segue sem ela em vez de travar. */
+        uint32_t ra = RD32(c->esp);
+        if (ra >= 0x00400000u && ra < 0x00c00000u) {
+            uint64_t t0 = rt_wait_main ? rt_mono_ns() : 0;
+            fmod_locked = fmod_lock();
+            if (t0) { uint64_t t1 = rt_mono_ns(); RT_WAIT_ADD(RT_W_FMODLOCK, t1 - t0); fmod_t0 = t1; }
+        }
+    }
+    GuestFn f = find_func(t);
+    if (!f && RD8(t) == 0xFF && RD8(t + 1) == 0x25) {
+        /* thunk "jmp dword ptr [IAT]" que a análise não listou como função */
+        rt_call(c, RD32(RD32(t + 2)));
+        return;
+    }
+    if (!f) {
+        /* Pontos do mixer do FMOD que podem achar um efeito de som já apagado
+           por outra thread (objeto zerado). Em vez de fechar o jogo, a chamada
+           volta com erro e o FMOD pula esse efeito neste bloco de áudio
+           (no máximo um trecho de som mudo). ret, bytes de argumentos, eax. */
+        static const uint32_t SAFE[][3] = {
+            { 0x030482d5u, 24, 0x24u },   /* DSP: leitura das entradas (vtbl[1]) */
+            { 0x032085f1u, 8, 0x24u },    /* eventos: lista de instâncias com item já apagado (saída da Garagem) */
+        };
+        uint32_t ra = RD32(c->esp);
+        for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) {
+            static _Atomic unsigned nsafe;
+            unsigned k = nsafe++;
+            if (k < 5 || (k & (k - 1)) == 0)
+                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x); pulado, vez %u", t, ra, c->ecx, k + 1);
+            c->esp += 4 + SAFE[i][1];
+            c->eax = SAFE[i][2];
+            return;
+        }
+        fprintf(stderr, "[rt] sem função no endereço 0x%08x (esp=0x%08x, ret=0x%08x)\n",
+                t, c->esp, RD32(c->esp));
+        fprintf(stderr, "[rt] eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x\n", c->eax, c->ecx, c->edx, c->ebx, c->esi, c->edi);
+        fprintf(stderr, "[rt] pilha:");
+        for (int i = 0; i < 24; i++) {
+            uint32_t v = RD32(c->esp + 4 * i);
+            if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
+        }
+        fprintf(stderr, "\n");
+        diag("falha", "sem função no endereço 0x%08x (ret=0x%08x)", t, RD32(c->esp));
+        {   /* chamada virtual: objeto em [esp+4] ou ecx; mostra a vtable */
+            uint32_t o1 = RD32(c->esp + 4), o2 = c->ecx;
+            uint32_t objs[2] = { o1, o2 };
+            for (int k = 0; k < 2; k++) {
+                uint32_t o = objs[k];
+                if (o < 0x10000 || o >= 0xF0000000u) continue;
+                uint32_t vt = RD32(o);
+                diag("falha", "  objeto %s 0x%08x: vtable 0x%08x [%08x %08x %08x %08x] campos %08x %08x %08x",
+                     k ? "ecx" : "[esp+4]", o, vt,
+                     vt >= 0x10000 ? RD32(vt) : 0, vt >= 0x10000 ? RD32(vt + 4) : 0, vt >= 0x10000 ? RD32(vt + 8) : 0, vt >= 0x10000 ? RD32(vt + 12) : 0,
+                     RD32(o + 4), RD32(o + 8), RD32(o + 12));
+            }
+        }
+        {
+            void rt_heap_describe(uint32_t a, char *out, size_t n);
+            int rt_d3d_guest_state(uint32_t g);
+            char h[256]; uint32_t o1 = RD32(c->esp + 4);
+            rt_heap_describe(o1, h, sizeof h);
+            diag("falha", "  heap: %s; embrulho D3D: %d", h, rt_d3d_guest_state(o1));
+        }
+        exit(4);
+    }
+    f(c);
+    if (fmod_locked) pthread_mutex_unlock(&fmod_mu);
+    if (fmod_t0) RT_WAIT_ADD(RT_W_FMODCALL, rt_mono_ns() - fmod_t0);
+}
+
+void rt_unimpl(CPU *c, uint32_t addr, const char *what) {
+    fprintf(stderr, "[rt] instrução não suportada em 0x%08x: %s (eax=%08x esp=%08x)\n",
+            addr, what, c->eax, c->esp);
+    fprintf(stderr, "[rt] pilha:");
+    for (int i = 0; i < 64; i++) {
+        uint32_t v = RD32(c->esp + 4 * i);
+        if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
+    }
+    fprintf(stderr, "\n");
+    diag("falha", "instrução não suportada em 0x%08x: %s", addr, what);
+    exit(5);
+}
+
+/* Chama uma função do convidado a partir do host (callbacks, threads).
+   Empilha um endereço de retorno especial e roda até ele ser alcançado. */
+void rt_callback_return(CPU *c, uint32_t t) { (void)c; (void)t; }
+
+uint32_t rt_guest_call(CPU *c, uint32_t fn, int nargs, const uint32_t *args) {
+    for (int i = nargs - 1; i >= 0; i--) PUSH(c, args[i]);
+    PUSH(c, CALLBACK_BASE);
+    uint32_t sp_after = c->esp + 4;
+    rt_call(c, fn);
+    /* stdcall já removeu os argumentos; cdecl não: restaura de qualquer jeito */
+    if (c->esp != sp_after + 4u * nargs) c->esp = sp_after + 4u * nargs;
+    return c->eax;
+}
+
+/* ---------- carregador do PE ---------- */
+
+static uint32_t rd32f(const uint8_t *b, uint32_t o) { uint32_t v; memcpy(&v, b + o, 4); return v; }
+static uint16_t rd16f(const uint8_t *b, uint32_t o) { uint16_t v; memcpy(&v, b + o, 2); return v; }
+
+uint32_t g_image_base, g_entry;
+
+/* DLLs do jogo recompiladas junto com o exe. Ficam em endereços fixos
+   (os mesmos passados ao recomp/gen.py com --base). */
+typedef struct { const char *name; uint32_t base; const FuncTable *table; uint32_t entry, size; int loaded; } Module;
+static Module mods[] = {
+    { "fmodex.dll",     0x03000000u, &g_table_fmodex,     0, 0, 0 },
+    { "fmod_event.dll", 0x03200000u, &g_table_fmod_event, 0, 0, 0 },
+    { "binkw32.dll",    0x03300000u, &g_table_binkw32,    0, 0, 0 },
+};
+#define NMODS (sizeof mods / sizeof mods[0])
+
+static Module *mod_by_name(const char *dll) {
+    const char *b = strrchr(dll, '\\'); if (b) dll = b + 1;
+    for (size_t i = 0; i < NMODS; i++) {
+        size_t n = strlen(mods[i].name) - 4; /* sem ".dll" */
+        if (mods[i].loaded && !strncasecmp(dll, mods[i].name, n) && (!dll[n] || !strcasecmp(dll + n, ".dll")))
+            return &mods[i];
+    }
+    return NULL;
+}
+uint32_t rt_module_handle(const char *dll) { Module *m = mod_by_name(dll); return m ? m->base : 0; }
+const char *rt_module_name(uint32_t base) {
+    for (size_t i = 0; i < NMODS; i++) if (mods[i].loaded && mods[i].base == base) return mods[i].name;
+    return NULL;
+}
+uint32_t rt_find_export(const char *dll, const char *name) {
+    Module *m = mod_by_name(dll);
+    if (!m) return 0;
+    uint32_t b = m->base, pe = b + RD32(b + 0x3C);
+    uint32_t ed = RD32(pe + 24 + 96);
+    if (!ed) return 0;
+    ed += b;
+    uint32_t nfun = RD32(ed + 20), nnames = RD32(ed + 24);
+    uint32_t funs = b + RD32(ed + 28), names = b + RD32(ed + 32), ords = b + RD32(ed + 36);
+    uint32_t idx = 0xFFFFFFFFu;
+    if (name[0] == '#') idx = (uint32_t)atoi(name + 1) - RD32(ed + 16);
+    else for (uint32_t i = 0; i < nnames; i++)
+        if (!strcmp(STR(b + RD32(names + 4 * i)), name)) { idx = RD16(ords + 2 * i); break; }
+    if (idx >= nfun) return 0;
+    return b + RD32(funs + 4 * idx);
+}
+
+static void load_pe(const char *path, uint32_t base) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); exit(2); }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc((size_t)n);
+    if (fread(b, 1, (size_t)n, f) != (size_t)n) { perror("fread"); exit(2); }
+    fclose(f);
+    uint32_t pe = rd32f(b, 0x3C);
+    uint16_t nsec = rd16f(b, pe + 6);
+    uint16_t optsz = rd16f(b, pe + 20);
+    uint32_t opt = pe + 24;
+    uint32_t pref = rd32f(b, opt + 28);
+    if (!base) base = pref;
+    g_image_base = base;
+    g_entry = g_image_base + rd32f(b, opt + 16);
+    uint32_t hdrsize = rd32f(b, opt + 60);
+    memcpy(M + g_image_base, b, hdrsize);
+    uint32_t sec = opt + optsz;
+    for (int i = 0; i < nsec; i++, sec += 40) {
+        uint32_t vsize = rd32f(b, sec + 8), va = rd32f(b, sec + 12);
+        uint32_t rawsz = rd32f(b, sec + 16), rawptr = rd32f(b, sec + 20);
+        uint32_t cp = rawsz < vsize ? rawsz : vsize;
+        if (!vsize) cp = rawsz;
+        memcpy(M + g_image_base + va, b + rawptr, cp);
+    }
+    /* realocações (DLLs fora do endereço preferido) */
+    uint32_t delta = base - pref, rel = rd32f(b, opt + 96 + 5 * 8), relsz = rd32f(b, opt + 96 + 5 * 8 + 4);
+    if (delta && rel) {
+        for (uint32_t p = base + rel; p < base + rel + relsz;) {
+            uint32_t page = RD32(p), bs = RD32(p + 4);
+            if (bs < 8) break;
+            for (uint32_t k = 8; k < bs; k += 2) {
+                uint16_t e = RD16(p + k);
+                if ((e >> 12) == 3) { uint32_t a = base + page + (e & 0xFFF); WR32(a, RD32(a) + delta); }
+            }
+            p += bs;
+        }
+    }
+    WR32(base + rd32f(b, 0x3C) + 24 + 28, base);
+    /* imports: cada entrada da IAT aponta para um thunk mágico */
+    uint32_t imp_rva = rd32f(b, opt + 96 + 8);
+    for (uint32_t d = g_image_base + imp_rva; RD32(d + 12); d += 20) {
+        const char *dll = (const char *)(M + g_image_base + RD32(d + 12));
+        uint32_t ilt = RD32(d) ? RD32(d) : RD32(d + 16);
+        uint32_t iat = g_image_base + RD32(d + 16);
+        for (uint32_t k = 0;; k++) {
+            uint32_t ent = RD32(g_image_base + ilt + 4 * k);
+            if (!ent) break;
+            char ord[16];
+            const char *name;
+            if (ent & 0x80000000u) { snprintf(ord, sizeof ord, "#%u", ent & 0xFFFF); name = ord; }
+            else name = (const char *)(M + g_image_base + ent + 2);
+            WR32(iat + 4 * k, imp_register(dll, name));
+        }
+    }
+    free(b);
+}
+
+/* ---------- threads e TEB ---------- */
+
+static int next_tid = 1;
+static pthread_mutex_t tid_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void rt_cpu_init(CPU *c, uint32_t stack_size) {
+    memset(c, 0, sizeof *c);
+    pthread_mutex_lock(&tid_mu);
+    c->thread_id = next_tid++;
+    pthread_mutex_unlock(&tid_mu);
+    uint32_t stack = rt_valloc(stack_size);
+    uint32_t teb = rt_valloc(0x1000);
+    WR32(teb + 0x00, 0xFFFFFFFFu);          /* cadeia SEH vazia */
+    WR32(teb + 0x04, stack + stack_size);   /* topo da pilha */
+    WR32(teb + 0x08, stack);                /* limite da pilha */
+    WR32(teb + 0x18, teb);                  /* ponteiro para si mesmo */
+    WR32(teb + 0x24, (uint32_t)c->thread_id * 4);
+    WR32(teb + 0x30, PEB_ADDR);
+    WR32(teb + 0x2C, rt_valloc(0x1000));   /* array TLS */
+    c->fs_base = teb;
+    c->esp = stack + stack_size - 16;
+    c->fcw = 0x27F; /* precisão dupla, como o CRT do MSVC */
+    c->top = 0;
+}
+
+#if defined(__ANDROID__) && !defined(ATV_HEADLESS)
+/* No Android o SDL chama SDL_main. A pasta do jogo fica no armazenamento do
+   app (Android/data/<pacote>/files/Pure), o save em .../files/userdata e o
+   log em .../files/atv.log. */
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_main.h>
+#include <unistd.h>
+#endif
+int main(int argc, char **argv) {
+#if defined(__ANDROID__) && !defined(ATV_HEADLESS)
+    static char gdir[1024], udir[1024], logp[1024];
+    const char *ext = SDL_AndroidGetExternalStoragePath();
+    if (!ext) ext = "/sdcard/Android/data/com.atvsfreestyle/files";
+    /* logs em ATVsFreestyle/logs (visível no gerenciador de arquivos), se a
+       MainActivity conseguiu criar; senão na pasta do app */
+    const char *logdir = getenv("ATV_LOG_DIR");
+    if (!logdir || !*logdir) logdir = ext;
+    /* pasta Save escolhida pelo usuário (ou o padrão dentro da pasta do app) */
+    const char *sd = getenv("ATV_SAVE_DIR");
+    if (sd && *sd) snprintf(udir, sizeof udir, "%s", sd);
+    else snprintf(udir, sizeof udir, "%s/userdata", ext);
+    snprintf(logp, sizeof logp, "%s/atv.log", logdir);
+    freopen(logp, "w", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
+    diag_open(logdir);
+    setenv("ATV_USER_DIR", udir, 1);
+    setenv("DXVK_WSI_DRIVER", "SDL2", 1);
+    setenv("DXVK_LOG_PATH", logdir, 1);
+    setenv("DXVK_STATE_CACHE_PATH", ext, 0);
+    /* ritmo dos quadros (menu "Ritmo estável", desligado por padrão: na 0.29
+       ligado derrubou o FPS): a DXVK segura o começo de cada quadro para que
+       eles saiam espaçados por igual; também liga a dica de desempenho do
+       Android e os núcleos grandes (perf.c) */
+    { const char *pc = getenv("ATV_PACING"); int on = pc && *pc == '1';
+      if (on) setenv("DXVK_CONFIG", "dxvk.latencySleep = True", 0);
+      diag("ritmo", "ritmo estável: %s", on ? "ligado" : "desligado"); }
+    /* pasta escolhida pelo usuário na LauncherActivity */
+    const char *gd = getenv("ATV_GAME_DIR");
+    snprintf(gdir, sizeof gdir, "%s", gd && *gd ? gd : "/storage/emulated/0/ATVsFreestyle/Pure");
+    fprintf(stderr, "pasta do jogo: %s\n", gdir);
+    static char *aargv[3]; aargv[0] = argv[0]; aargv[1] = gdir; aargv[2] = NULL;
+    argv = aargv; argc = 2;
+    if (access(gdir, R_OK) != 0) {
+        char msg[1400];
+        snprintf(msg, sizeof msg, "Não consegui ler a pasta do jogo:\n%s\n\nToque e segure o ícone do app e use \"Trocar pasta do jogo\".", gdir);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle", msg, NULL);
+        return 1;
+    }
+#endif
+    if (argc < 2) {
+        fprintf(stderr, "uso: %s <pasta do Pure>\n", argv[0]);
+        return 1;
+    }
+    diag_open(NULL);
+    M = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (M == MAP_FAILED) { perror("mmap"); return 1; }
+    rt_set_game_dir(argv[1]);
+    g_trace_calls = getenv("ATV_TRACE_CALLS") != NULL;
+    char exe[4096];
+    snprintf(exe, sizeof exe, "%s/Pure.exe", argv[1]);
+    merge_tables(argv[1]);
+    imp_init();
+    /* DLLs do jogo: carregadas na ordem de dependência */
+    for (size_t i = 0; i < NMODS; i++) {
+#ifndef ATV_XL   /* com o tradutor, toda DLL do jogo é traduzida */
+        if (!mods[i].table) continue;
+#endif
+        char p[4096];
+        snprintf(p, sizeof p, "%s/%s", argv[1], mods[i].name);
+        load_pe(p, mods[i].base);
+        mods[i].entry = g_entry;
+        mods[i].loaded = 1;
+        fprintf(stderr, "[rt] %s carregada em 0x%08x\n", mods[i].name, mods[i].base);
+    }
+    load_pe(exe, 0);
+    uint32_t exe_entry = g_entry;
+    memset(M + PEB_ADDR, 0, 0x1000);
+    CPU *c = calloc(1, sizeof(CPU));
+    rt_cpu_init(c, 4u << 20);
+    for (size_t i = 0; i < NMODS; i++) {
+        if (!mods[i].loaded) continue;
+        uint32_t args[3] = { mods[i].base, 1 /* DLL_PROCESS_ATTACH */, 0 };
+        uint32_t r = rt_guest_call(c, mods[i].entry, 3, args);
+        fprintf(stderr, "[rt] DllMain(%s) = %u\n", mods[i].name, r);
+    }
+    g_entry = exe_entry;
+    fprintf(stderr, "[rt] Pure.exe carregado em 0x%08x, entrada 0x%08x, %u funções\n",
+            g_image_base, g_entry, g_nfuncs);
+    PUSH(c, EXIT_ADDR);
+    rt_call(c, g_entry);
+    fprintf(stderr, "[rt] a entrada retornou eax=%u\n", c->eax);
+    return (int)c->eax;
+}
+
+/* diagnóstico: de onde veio a página de um endereço do heap */
+void rt_heap_describe(uint32_t a, char *out, size_t n) {
+    if (a < HEAP_BASE || a >= HEAP_END) { snprintf(out, n, "fora do heap"); return; }
+    uint32_t st = (a - HEAP_BASE) >> PG_SHIFT, s0 = st;
+    while (s0 > 0 && pg_used[s0] && !pg_len[s0]) s0--;
+    snprintf(out, n, "página %u usada=%u início=%u len=%u dono=%u vezes=%u cabeçalho_bloco=%08x",
+             st, pg_used[st], s0, pg_len[s0], pg_owner[s0], pg_gen[s0], a >= 8 ? RD32(a - 8) : 0);
+}

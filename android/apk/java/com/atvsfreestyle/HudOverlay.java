@@ -1,0 +1,325 @@
+package com.atvsfreestyle;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+import android.os.BatteryManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.View;
+import java.io.BufferedReader;
+import java.io.FileReader;
+
+/* Painel fixo no topo da tela (estilo HUD de desempenho): CPU, GPU, RAM,
+   potência em W, temperatura da bateria, FPS e o gráfico do tempo de cada
+   quadro. Os tempos de quadro vêm do runtime nativo (nativeFrameStats).
+   Atualiza a cada 500 ms. Toque rápido troca linha/coluna; arrastar move. */
+public class HudOverlay extends View {
+    /* preenche out com os últimos tempos de quadro em ms (mais antigo
+       primeiro) e devolve quantos são */
+    static native int nativeFrameStats(float[] out);
+    static native int nativeGpuLoad();
+    static native double nativeNow();
+
+    /* ---------- gravador do painel (logs/hud.csv) ----------
+       A cada leitura do painel (2 por segundo) grava uma linha com tudo o que
+       ele mostra, mais a frequência de cada grupo de núcleos e da GPU, no
+       mesmo relógio do diag.log. Funciona com o painel escondido também.
+       Os sensores do sistema só mudam algumas vezes por segundo; o tempo de
+       cada quadro fica no quadros.bin, gravado pelo jogo. */
+    static String logDir;
+    private java.io.Writer rec;
+    private boolean recFailed;
+    private String[] freqPaths;
+    private String clean(String v) { return v == null ? "" : v.replace("°C", "").replace("%", "").replace("W", "").replace("--", "").replace(',', '.'); }
+    private void record() {
+        if (recFailed || logDir == null) return;
+        try {
+            if (rec == null) {
+                rec = new java.io.BufferedWriter(new java.io.FileWriter(new java.io.File(logDir, "hud.csv"), false), 8192);
+                java.util.List<String> fp = new java.util.ArrayList<>();
+                StringBuilder hdr = new StringBuilder("tempo_s;fps;gpu_pct;cpu_pct;ram_pct;watts;cpu_temp;bat_temp;tela_hz");
+                java.io.File[] pol = new java.io.File("/sys/devices/system/cpu/cpufreq").listFiles();
+                if (pol != null) {
+                    java.util.Arrays.sort(pol);
+                    for (java.io.File f : pol) if (f.getName().startsWith("policy")) { fp.add(f.getPath() + "/scaling_cur_freq"); hdr.append(";mhz_").append(f.getName()); }
+                }
+                fp.add("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"); hdr.append(";mhz_gpu");
+                freqPaths = fp.toArray(new String[0]);
+                rec.write(hdr.append('\n').toString());
+            }
+            double t = 0;
+            try { t = nativeNow(); } catch (Throwable e) { }
+            float hz = 0;
+            try { hz = ((android.view.WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay().getRefreshRate(); } catch (Throwable e) { }
+            StringBuilder b = new StringBuilder();
+            b.append(String.format(java.util.Locale.US, "%.2f", t)).append(';').append(clean(fps)).append(';').append(clean(gpu)).append(';')
+             .append(clean(cpu)).append(';').append(clean(ram)).append(';').append(clean(pwr)).append(';').append(clean(ctemp)).append(';')
+             .append(clean(temp)).append(';').append(Math.round(hz));
+            for (String fpth : freqPaths) {
+                String v = readLine(fpth); long mhz = -1;
+                try { long x = Long.parseLong(v.trim()); mhz = x > 10000000 ? x / 1000000 : x > 10000 ? x / 1000 : x; } catch (Exception e) { }
+                b.append(';'); if (mhz >= 0) b.append(mhz);
+            }
+            rec.write(b.append('\n').toString());
+            if (++recLines % 10 == 0) rec.flush();
+            if (recLines > 40000) { rec.close(); recFailed = true; }
+        } catch (Exception e) { recFailed = true; }
+    }
+    private int recLines;
+    private boolean gpuNativeOk = true;
+
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final Paint bg = new Paint(), txt = new Paint(), lbl = new Paint(), line = new Paint(), grid = new Paint();
+    private final float[] ft = new float[120];
+    private int nft;
+    private String cpu = "--", gpu = "--", ram = "--", pwr = "--", temp = "--", fps = "--", ctemp = "--";
+    private java.util.List<String> cpuZones;
+    private long lastCpuTicks = -1, lastWall;
+    private final int ncpu = Runtime.getRuntime().availableProcessors();
+    private boolean nativeOk = true;
+    private final float dp;
+
+    public HudOverlay(Context c) {
+        super(c);
+        dp = c.getResources().getDisplayMetrics().density;
+        bg.setColor(Color.argb(140, 30, 30, 30));
+        txt.setColor(Color.WHITE); txt.setAntiAlias(true); txt.setTextSize(12 * dp);
+        txt.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        lbl.setColor(Color.rgb(120, 200, 255)); lbl.setAntiAlias(true); lbl.setTextSize(12 * dp);
+        lbl.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        line.setColor(Color.rgb(40, 210, 40)); line.setStrokeWidth(1.5f * dp); line.setStyle(Paint.Style.STROKE); line.setAntiAlias(true);
+        grid.setColor(Color.argb(110, 255, 255, 255)); grid.setStrokeWidth(1 * dp);
+        setFocusable(false);
+        h.post(tick);
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() { update(); record(); invalidate(); h.postDelayed(this, 500); }
+    };
+
+    private void update() {
+        Context c = getContext();
+        /* CPU: uso do processo do jogo em relação a todos os núcleos */
+        try (BufferedReader r = new BufferedReader(new FileReader("/proc/self/stat"))) {
+            String s = r.readLine();
+            String[] f = s.substring(s.lastIndexOf(')') + 2).split(" ");
+            long ticks = Long.parseLong(f[11]) + Long.parseLong(f[12]);
+            long now = SystemClock.elapsedRealtime();
+            if (lastCpuTicks >= 0 && now > lastWall) {
+                double sec = (ticks - lastCpuTicks) / 100.0, wall = (now - lastWall) / 1000.0;
+                cpu = Math.round(100.0 * sec / wall / ncpu) + "%";
+            }
+            lastCpuTicks = ticks; lastWall = now;
+        } catch (Exception e) { cpu = "--"; }
+        /* GPU (Adreno/kgsl): várias fontes; usa a primeira que já mostrou
+           algum valor acima de zero (no HyperOS algumas ficam sempre em 0) */
+        int gbest = -1;
+        for (int k = 0; k < GPU_SRC.length; k++) {
+            int v = gpuRead(k);
+            if (v > 0) gpuSeen[k] = true;
+            if (v >= 0 && (gbest < 0 || gpuSeen[k])) { gbest = v; if (gpuSeen[k]) break; }
+        }
+        /* o uso medido pelo DXVK vale mais que o do sistema (bloqueado no HyperOS) */
+        int gn = -1;
+        if (gpuNativeOk) { try { gn = nativeGpuLoad(); } catch (Throwable e) { gpuNativeOk = false; } }
+        if (gn >= 0) gbest = gn;
+        gpu = gbest >= 0 ? gbest + "%" : "--";
+        /* RAM do aparelho */
+        try {
+            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            ram = Math.round(100.0 * (mi.totalMem - mi.availMem) / mi.totalMem) + "%";
+        } catch (Exception e) { ram = "--"; }
+        /* temperatura do CPU: a maior das zonas térmicas do CPU */
+        if (cpuZones == null) {
+            cpuZones = new java.util.ArrayList<>();
+            for (int i = 0; i < 120; i++) {
+                String t = readLine("/sys/class/thermal/thermal_zone" + i + "/type");
+                if (t == null) continue;
+                t = t.toLowerCase();
+                if (t.startsWith("cpu") || t.contains("cpuss") || t.contains("cpu-") || t.startsWith("apc") || t.contains("soc_max"))
+                    cpuZones.add("/sys/class/thermal/thermal_zone" + i + "/temp");
+            }
+        }
+        double best = -1000;
+        for (String z : cpuZones) {
+            String v = readLine(z);
+            if (v == null) continue;
+            try { double d = Double.parseDouble(v.trim()); if (d > 1000) d /= 1000.0; if (d > 0 && d < 150 && d > best) best = d; } catch (Exception e) { }
+        }
+        ctemp = best > -1000 ? String.format("%.1f°C", best) : "--";
+        /* bateria: potência e temperatura */
+        try {
+            Intent bi = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int mv = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) : 0;
+            int t10 = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE) : Integer.MIN_VALUE;
+            if (t10 != Integer.MIN_VALUE) temp = String.format("%.1f°C", t10 / 10.0);
+            BatteryManager bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
+            long cur = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+            double amps = cur > 20000 ? cur / 1e6 : cur / 1e3;   /* µA na maioria; alguns aparelhos dão mA */
+            if (mv > 0 && cur != 0 && cur != Integer.MAX_VALUE) pwr = String.format("%.1fW", amps * mv / 1000.0);
+        } catch (Exception e) { pwr = "--"; }
+        /* FPS e tempos de quadro */
+        if (nativeOk) {
+            try { nft = nativeFrameStats(ft); } catch (Throwable e) { nativeOk = false; nft = 0; }
+        }
+        if (nft > 0) {
+            float sum = 0; int n = 0;
+            for (int i = nft - 1; i >= 0 && sum < 1000f; i--) { sum += ft[i]; n++; }
+            fps = sum > 0 ? String.valueOf(Math.round(n * 1000f / sum)) : "--";
+        }
+    }
+
+    private static final String[] GPU_SRC = {
+        "/sys/class/kgsl/kgsl-3d0/gpubusy",
+        "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+        "/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load",
+        "/sys/kernel/gpu/gpu_busy",
+    };
+    private final boolean[] gpuSeen = new boolean[GPU_SRC.length];
+    private int gpuRead(int k) {
+        String b = readLine(GPU_SRC[k]);
+        if (b == null) return -1;
+        try {
+            if (k == 0) {
+                String[] p = b.trim().split("\\s+");
+                long busy = Long.parseLong(p[0]), tot = Long.parseLong(p[1]);
+                return tot > 0 ? (int) Math.min(100, Math.round(100.0 * busy / tot)) : 0;
+            }
+            String d = b.replaceAll("[^0-9]", "");
+            return d.isEmpty() ? -1 : Math.min(100, Integer.parseInt(d));
+        } catch (Exception e) { return -1; }
+    }
+
+    private static String readLine(String path) {
+        try (BufferedReader r = new BufferedReader(new FileReader(path))) { return r.readLine(); }
+        catch (Exception e) { return null; }
+    }
+
+    /* formato: linha ou coluna. Um toque rápido troca o formato; tocar,
+       segurar e arrastar move o painel, que fica onde for solto. Formato e
+       posição ficam salvos. */
+    private boolean column;
+    public void setColumn(boolean c) { column = c; requestLayout(); invalidate(); }
+    public boolean isColumn() { return column; }
+    private float rowH() { return 20 * dp; }
+    private static final String[] TPL = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120" };
+
+    private float rowWidth() {
+        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
+        float gap = 7 * dp, total = 0;
+        for (int i = 0; i < lab.length; i++) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
+        return total + 70 * dp + 16 * dp;
+    }
+
+    @Override protected void onMeasure(int w, int hs) {
+        if (column) setMeasuredDimension((int) (150 * dp), (int) (8 * rowH() + 14 * dp));
+        else setMeasuredDimension((int) rowWidth(), (int) (22 * dp));
+    }
+
+    /* ---------- toque: arrastar ou trocar o formato ---------- */
+    public interface Listener { void onHudChanged(boolean column, float x, float y); }
+    private Listener listener;
+    public void setListener(Listener l) { listener = l; setClickable(true); }
+    private float downX, downY, startX, startY;
+    private long downT;
+    private boolean dragging;
+
+    /* mantém o painel inteiro dentro da tela */
+    public void clampTo(float x, float y) {
+        View p = (View) getParent();
+        if (p == null) { setX(x); setY(y); return; }
+        float mw = Math.max(0, p.getWidth() - getWidth()), mh = Math.max(0, p.getHeight() - getHeight());
+        setX(Math.max(0, Math.min(x, mw)));
+        setY(Math.max(0, Math.min(y, mh)));
+    }
+
+    @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+        if (listener == null) return false;
+        switch (e.getActionMasked()) {
+        case android.view.MotionEvent.ACTION_DOWN:
+            downX = e.getRawX(); downY = e.getRawY(); startX = getX(); startY = getY();
+            downT = SystemClock.uptimeMillis(); dragging = false;
+            return true;
+        case android.view.MotionEvent.ACTION_MOVE: {
+            float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+            if (!dragging && Math.hypot(dx, dy) > 10 * dp) dragging = true;
+            if (dragging) clampTo(startX + dx, startY + dy);
+            return true;
+        }
+        case android.view.MotionEvent.ACTION_UP:
+            if (!dragging && SystemClock.uptimeMillis() - downT < 350) {
+                setColumn(!column);
+                /* depois do novo tamanho, ajusta para não sair da tela */
+                post(() -> { clampTo(getX(), getY()); listener.onHudChanged(column, getX(), getY()); });
+            } else listener.onHudChanged(column, getX(), getY());
+            return true;
+        case android.view.MotionEvent.ACTION_CANCEL:
+            return true;
+        }
+        return true;
+    }
+
+    private void drawColumn(Canvas cv, String[] lab, String[] val, int[] col) {
+        float W = getWidth(), H = getHeight(), pad = 10 * dp, rh = rowH();
+        cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 9 * dp, 9 * dp, bg);
+        float y0 = 7 * dp;
+        for (int i = 0; i < lab.length; i++) {
+            float y = y0 + rh * i + rh / 2 - (txt.descent() + txt.ascent()) / 2;
+            lbl.setColor(col[i]);
+            cv.drawText(lab[i], pad, y, lbl);
+            cv.drawText(val[i], pad + lbl.measureText(lab[i]), y, txt);
+        }
+        float gt = y0 + rh * lab.length + 3 * dp, gb = H - 6 * dp, gx = pad, gw = W - 2 * pad;
+        if (nft > 1) {
+            Path p = new Path();
+            for (int i = 0; i < nft; i++) {
+                float v = Math.min(ft[i], 50f);
+                float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * v / 50f;
+                if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
+            }
+            cv.drawPath(p, line);
+        }
+    }
+
+    private static final int C_GPU = Color.rgb(90, 220, 90), C_CPU = Color.rgb(240, 160, 30), C_RAM = Color.rgb(70, 170, 240),
+        C_PWR = Color.rgb(190, 120, 240), C_TMP = Color.rgb(235, 70, 70), C_FPS = Color.rgb(240, 230, 70);
+
+    @Override protected void onDraw(Canvas cv) {
+        float H = getHeight(), W = getWidth();
+        float gw = 70 * dp;                        /* largura do gráfico */
+        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
+        String[] val = { gpu, cpu, ram, pwr, ctemp, temp, fps };
+        int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS };
+        if (column) { drawColumn(cv, lab, val, col); return; }
+        float gap = 7 * dp, pad = 8 * dp, x0 = pad;
+        cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 7 * dp, 7 * dp, bg);
+        float y = H / 2 - (txt.descent() + txt.ascent()) / 2, x = x0;
+        for (int i = 0; i < lab.length; i++) {
+            lbl.setColor(col[i]);
+            cv.drawText(lab[i], x, y, lbl); x += lbl.measureText(lab[i]);
+            cv.drawText(val[i], x, y, txt); x += txt.measureText(val[i]) + gap;
+            cv.drawLine(x, 5 * dp, x, H - 5 * dp, grid); x += gap;
+        }
+        /* gráfico do tempo de quadro: escala 0..50 ms */
+        float gx = x, gt = 5 * dp, gb = H - 5 * dp;
+        if (nft > 1) {
+            Path p = new Path();
+            for (int i = 0; i < nft; i++) {
+                float v = Math.min(ft[i], 50f);
+                float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * v / 50f;
+                if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
+            }
+            cv.drawPath(p, line);
+        }
+    }
+}

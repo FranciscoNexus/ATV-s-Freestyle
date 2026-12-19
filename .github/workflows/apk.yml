@@ -1,0 +1,40 @@
+# APK público da versão final: nada do jogo dentro. O código do jogo é
+# traduzido de x86 para ARM64 no próprio aparelho, a partir da cópia do usuário.
+name: APK
+
+on:
+  push:
+    branches: [claude/project-thread-g7unwy]
+    paths: ['android/**', 'runtime/**', 'recomp/a64/**', '.github/workflows/apk.yml']
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build glslang-tools meson pkg-config
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018" > /dev/null
+      - name: Cache das dependências (SDL2, DXVK, Capstone)
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/SDL2
+            work/sdl-build
+            work/dxvk262
+            work/dxvk-build
+            work/capstone
+            work/cs-pic
+          key: deps-${{ hashFiles('android/dxvk-2.6.2-android.patch', 'android/ci_build.sh') }}
+      - name: Compilar
+        run: |
+          export NDK="$ANDROID_HOME/ndk/27.2.12479018" BT="$ANDROID_HOME/build-tools/34.0.0" PLAT="$ANDROID_HOME/platforms/android-34/android.jar"
+          android/ci_build.sh work "ATVs-Freestyle-${GITHUB_SHA::7}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ATVs-Freestyle-apk
+          path: ATVs-Freestyle-*.apk
+          retention-days: 30
