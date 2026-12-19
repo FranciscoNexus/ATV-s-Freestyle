@@ -304,3 +304,28 @@ int rt_race_state(void) {
     if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
 }
+
+/* fmod_event 0x10010d00 (carregada em 0x03200000): converte o handle público de
+   um Event no objeto interno EventI (cdecl: handle, EventI **saída; devolve
+   FMOD_RESULT). Na 0.35, criando dois ATVs bem rápido e confirmando o nome, o
+   jogo chamou Event::start com um handle que a tabela do FMOD ainda aceitava,
+   mas cuja memória já era de outra coisa (o primeiro campo não era a vtable do
+   EventI, 0x03225b0c); a chamada virtual caiu no endereço 0 e o jogo fechou.
+   Aqui, se o objeto não tem a vtable do EventI, devolvemos
+   FMOD_ERR_INVALID_HANDLE (0x24), como o FMOD faz para um handle vencido; o jogo
+   já trata esse erro (só deixa de tocar aquele som). */
+void F_3210d00_gen(CPU *c);
+void F_3210d00(CPU *c) {
+    uint32_t h = RD32(c->esp + 4), outp = RD32(c->esp + 8);
+    F_3210d00_gen(c);
+    if (c->eax != 0 || !outp || getenv("ATV_NO_EVCHECK")) return;
+    uint32_t obj = RD32(outp);
+    uint32_t vt = obj >= 0x10000 ? RD32(obj) : 0;
+    if (vt == 0x03225b0cu) return;
+    static unsigned n;
+    if (n < 5 || (n & (n - 1)) == 0)
+        diag("som", "evento de som já apagado (handle 0x%08x, objeto 0x%08x, vtable 0x%08x); chamada recusada, vez %u", h, obj, vt, n + 1);
+    n++;
+    WR32(outp, 0);
+    c->eax = 0x24;
+}
