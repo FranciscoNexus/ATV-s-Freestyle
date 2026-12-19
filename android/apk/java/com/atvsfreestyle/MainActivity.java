@@ -102,6 +102,10 @@ public class MainActivity extends SDLActivity {
                 hud.clampTo(prefs.getFloat("hud_x", dx), prefs.getFloat("hud_y", 0));
             });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+            skipIcon = new android.widget.ImageView(this);
+            skipIcon.setVisibility(View.GONE);
+            addContentView(skipIcon, new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
+            ui.postDelayed(skipPoll, 1000);
             buildMenu();
         } catch (Exception e) { }
     }
@@ -300,6 +304,77 @@ public class MainActivity extends SDLActivity {
         if (textBox != null) { ((ViewGroup) textBox.getParent()).removeView(textBox); textBox = null; }
         if (mSurface != null) mSurface.requestFocus();
     }
+
+    /* Aviso "Press ESC to skip" dos vídeos antes da corrida: o runtime troca o
+       "ESC" do dicionário inglês por um vão e diz quando o aviso está na tela;
+       aqui desenhamos no vão o botão do controle (A verde ou ✕), recortado da
+       imagem circle_buttons do próprio jogo (Common.textures, 128x64, 32 bits). */
+    private android.widget.ImageView skipIcon;
+    private String skipStyle;
+    private boolean skipShown;
+    static final float SKIP_X = 0.1567f, SKIP_Y = 0.873f, SKIP_D = 0.0135f;
+    private android.graphics.Bitmap loadButton(String style) {
+        String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
+        File f = new File(dir, "Data/UI/Common/Textures/Common.textures");
+        if (!f.isFile()) {   /* nomes de pasta com outra caixa */
+            File cur = new File(dir);
+            for (String part : new String[] {"Data", "UI", "Common", "Textures", "Common.textures"}) {
+                File nx = null; String[] ls = cur.list();
+                if (ls != null) for (String n : ls) if (n.equalsIgnoreCase(part)) { nx = new File(cur, n); break; }
+                if (nx == null) return null;
+                cur = nx;
+            }
+            f = cur;
+        }
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            int n = (int) Math.min(r.length(), 4 << 20);
+            byte[] b = new byte[n]; r.readFully(b);
+            for (int i = 0; i + 128 + 128 * 64 * 4 <= n; i++) {
+                if (b[i] != 'D' || b[i + 1] != 'D' || b[i + 2] != 'S' || b[i + 3] != ' ') continue;
+                java.nio.ByteBuffer h = java.nio.ByteBuffer.wrap(b, i, 128).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                int hh = h.getInt(i + 12), ww = h.getInt(i + 16), pf = h.getInt(i + 80), bits = h.getInt(i + 88);
+                if (ww != 128 || hh != 64 || (pf & 0x40) == 0 || bits != 32) continue;
+                /* linha 0: Y B A X; linha 1: ○ □ △ ✕ (células de 32 px) */
+                int cx = style.equals("ps") ? 3 : 2, cy = style.equals("ps") ? 1 : 0;
+                int[] px = new int[32 * 32];
+                for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
+                    int o = i + 128 + ((cy * 32 + y) * 128 + cx * 32 + x) * 4;
+                    px[y * 32 + x] = (b[o] & 255) | (b[o + 1] & 255) << 8 | (b[o + 2] & 255) << 16 | (b[o + 3] & 255) << 24;
+                }
+                jlog("aviso de pular vídeo: botão " + style + " tirado de " + f.getName());
+                return android.graphics.Bitmap.createBitmap(px, 32, 32, android.graphics.Bitmap.Config.ARGB_8888);
+            }
+        } catch (Throwable e) { jlog("aviso de pular vídeo: falha lendo Common.textures: " + e); }
+        return null;
+    }
+    private final Runnable skipPoll = new Runnable() {
+        @Override public void run() {
+            try {
+                String st = padStyleEffective();
+                boolean want = !st.equals("pc") && !menuOpen && TouchControls.nativeSkipPrompt() != 0;
+                if (want && !st.equals(skipStyle)) {
+                    android.graphics.Bitmap bm = loadButton(st);
+                    skipStyle = st;
+                    if (bm != null) skipIcon.setImageBitmap(bm); else skipIcon.setImageDrawable(null);
+                }
+                if (want && skipIcon.getDrawable() == null) want = false;
+                if (want != skipShown) {
+                    View p = (View) skipIcon.getParent();
+                    if (want && p != null && p.getWidth() > 0) {
+                        int w = p.getWidth(), h = p.getHeight(), d = Math.max(8, Math.round(w * SKIP_D));
+                        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(d, d, Gravity.TOP | Gravity.START);
+                        lp.leftMargin = Math.round(w * SKIP_X - d / 2f);
+                        lp.topMargin = Math.round(h * SKIP_Y - d / 2f);
+                        skipIcon.setLayoutParams(lp);
+                    }
+                    skipIcon.setVisibility(want ? View.VISIBLE : View.GONE);
+                    skipShown = want;
+                    jlog("aviso de pular vídeo: botão " + (want ? "mostrado" : "escondido"));
+                }
+            } catch (Throwable e) { }
+            ui.postDelayed(this, 100);
+        }
+    };
 
     private int manualLayout = -1, manualAtState, lastRaceState;
     private boolean lastTextActive;

@@ -30,6 +30,7 @@ public class TouchControls extends View {
     static native void nativeTouch(int buttons, int lx, int ly, int lt, int rt, int rx, int ry);
     static native void nativeType(String text);
     static native int nativeRaceState();
+    static native int nativeSkipPrompt();
     static native int nativeTextActive();
 
     /* botões no formato XInput (como em input_pad.c) */

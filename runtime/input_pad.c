@@ -129,6 +129,10 @@ int rt_race_state(void);
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIEnv *e, jclass c) {
     (void)e; (void)c; return rt_race_state();
 }
+int rt_skip_prompt(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeSkipPrompt(JNIEnv *e, jclass c) {
+    (void)e; (void)c; return rt_skip_prompt();
+}
 #endif
 static int absmax(int a, int b) { return (b < 0 ? -b : b) > (a < 0 ? -a : a) ? b : a; }
 

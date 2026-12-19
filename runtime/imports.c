@@ -500,26 +500,42 @@ static void k_ReleaseSemaphore(CPU *c) {
 }
 /* Esperas da thread que desenha por quem chamou (endereço de retorno no
    jogo): as 4 que mais seguraram vão para o diag junto com as travas */
-static uint32_t wt_top_a[4]; static uint64_t wt_top_ns[4];
+static uint32_t wt_top_a[6], wt_top_c[6]; static uint64_t wt_top_ns[6];
 void rt_wait_top(char *out, size_t n) {
     size_t k = 0; out[0] = 0;
-    for (int i = 0; i < 4 && k < n; i++) if (wt_top_a[i])
-        k += (size_t)snprintf(out + k, n - k, "%s%08x %.1f ms", k ? ", " : "", wt_top_a[i], wt_top_ns[i] / 1e6);
-    memset(wt_top_a, 0, sizeof wt_top_a); memset(wt_top_ns, 0, sizeof wt_top_ns);
+    for (int i = 0; i < 6 && k < n; i++) if (wt_top_a[i] && wt_top_ns[i] >= 50000) {
+        if (wt_top_c[i]) k += (size_t)snprintf(out + k, n - k, "%s%08x<%08x %.1f ms", k ? ", " : "", wt_top_a[i], wt_top_c[i], wt_top_ns[i] / 1e6);
+        else k += (size_t)snprintf(out + k, n - k, "%s%08x %.1f ms", k ? ", " : "", wt_top_a[i], wt_top_ns[i] / 1e6);
+    }
+    memset(wt_top_a, 0, sizeof wt_top_a); memset(wt_top_c, 0, sizeof wt_top_c); memset(wt_top_ns, 0, sizeof wt_top_ns);
 }
-static void wait_add(uint32_t a, uint64_t d) {
+/* As travas do jogo (0x641b10 leitura/escrita, 0x641bd0 mutex, 0x641c30
+   evento) são funções pequenas; o que interessa é quem as chamou. */
+static uint32_t wait_caller(CPU *c, uint32_t ra) {
+    if (ra == 0x00641b24u || ra == 0x00641b2cu) {
+        uint32_t r1 = RD32(c->esp + 28);
+        /* 0x6418b0 = espera de condição (avisa, solta o mutex, espera, pega de novo) */
+        return r1 == 0x006418cfu ? RD32(c->esp + 40) : r1;
+    }
+    if (ra == 0x00641c3cu || ra == 0x00641bdbu) return RD32(c->esp + 12);
+    if (ra == 0x00641aeeu) return RD32(c->esp + 16);
+    return 0;
+}
+static void wait_add2(uint32_t a, uint32_t cl, uint64_t d) {
     RT_WAIT_ADD(RT_W_WAIT, d);
     int j = -1, lo = 0;
-    for (int i = 0; i < 4; i++) { if (wt_top_a[i] == a) { j = i; break; } if (wt_top_ns[i] < wt_top_ns[lo]) lo = i; }
-    if (j < 0) { j = lo; wt_top_a[j] = a; wt_top_ns[j] = 0; }
+    for (int i = 0; i < 6; i++) { if (wt_top_a[i] == a && wt_top_c[i] == cl) { j = i; break; } if (wt_top_ns[i] < wt_top_ns[lo]) lo = i; }
+    if (j < 0) { j = lo; wt_top_a[j] = a; wt_top_c[j] = cl; wt_top_ns[j] = 0; }
     wt_top_ns[j] += d;
 }
+static void wait_add(uint32_t a, uint64_t d) { wait_add2(a, 0, d); }
 static void k_WaitForSingleObject(CPU *c) {
     Handle *h = h_get(ARG(0));
     uint32_t ra = RD32(c->esp);
     uint64_t t0 = rt_wait_main && ARG(1) ? rt_mono_ns() : 0;
+    uint32_t cl = t0 ? wait_caller(c, ra) : 0;
     uint32_t r = h ? h_wait(h, ARG(1), c->thread_id) : 0xFFFFFFFFu;
-    if (t0) wait_add(ra, rt_mono_ns() - t0);
+    if (t0) wait_add2(ra, cl, rt_mono_ns() - t0);
     RET_STD(2, r);
 }
 static void k_WaitForMultipleObjects_(CPU *c);
@@ -1635,8 +1651,43 @@ static const char *ws2_ordinal(const char *dll, const char *name) {
     return name;
 }
 
+/* Vídeos Bink: o jogo abre e fecha cada vídeo pelo binkw32 recompilado.
+   Contamos os vídeos abertos (o aviso "Press ESC to skip" só aparece com um
+   vídeo na tela) e anotamos o nome no diag.log. */
+static uint32_t bink_open_ex, bink_close_ex, bink_frame_ex;
+static _Atomic int bink_open_n;
+static _Atomic uint64_t bink_last_frame;
+/* 1 enquanto um vídeo está sendo decodificado (último quadro há menos de 0,4 s) */
+int rt_bink_open(void) { uint64_t t = bink_last_frame; return t && rt_mono_ns() - t < 400000000ull; }
+static void bink_frame_hook(CPU *c) { bink_last_frame = rt_mono_ns(); rt_call(c, bink_frame_ex); }
+static void bink_open_hook(CPU *c) {
+    uint32_t p = ARG(0), fl = ARG(1);
+    char nm[96] = "?";
+    if (!(fl & 0x00800000u) && p >= 0x10000u) {   /* BINKFILEHANDLE: p é um handle */
+        const char *s = STR(p), *b = s;
+        for (const char *q = s; *q && q - s < 260; q++) if (*q == '\\' || *q == '/') b = q + 1;
+        snprintf(nm, sizeof nm, "%s", b);
+    }
+    rt_call(c, bink_open_ex);
+    if (c->eax) { int k = ++bink_open_n; diag("vídeo", "abriu %s (%d aberto%s)", nm, k, k > 1 ? "s" : ""); }
+    else diag("vídeo", "não abriu %s", nm);
+}
+static void bink_close_hook(CPU *c) {
+    uint32_t h = ARG(0);
+    rt_call(c, bink_close_ex);
+    if (h && bink_open_n > 0) bink_open_n--;
+    bink_last_frame = 0;
+    diag("vídeo", "fechou (%d aberto%s)", (int)bink_open_n, bink_open_n == 1 ? "" : "s");
+}
+uint32_t imp_register_host(const char *dll, const char *name, ImpFn fn, uint32_t data);
+
 uint32_t imp_register(const char *dll, const char *name) {
     uint32_t ex = rt_find_export(dll, name);  /* DLL do jogo recompilada */
+    if (ex && !getenv("ATV_NO_BINKHOOK") && !strncasecmp(dll, "binkw32", 7)) {
+        if (!strcmp(name, "_BinkOpen@8")) { bink_open_ex = ex; return imp_register_host(dll, name, bink_open_hook, 0); }
+        if (!strcmp(name, "_BinkDoFrame@4")) { bink_frame_ex = ex; return imp_register_host(dll, name, bink_frame_hook, 0); }
+        if (!strcmp(name, "_BinkClose@4")) { bink_close_ex = ex; return imp_register_host(dll, name, bink_close_hook, 0); }
+    }
     if (ex) return ex;
     name = ws2_ordinal(dll, name);
     uint32_t d = data_import(name);

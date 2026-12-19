@@ -277,6 +277,9 @@ static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
         {"Premi Invio o ESC", "Premi START"},
         {"Naci\xc5\x9bnij ENTER lub ESC", "Naci\xc5\x9bnij START"},
         {"Pulsa Enter o ESC", "Pulsa START"},
+        /* aviso dos vídeos antes da corrida: o "ESC" vira um vão onde o APK
+           desenha o botão A (ou ✕) original do jogo, tirado de Common.textures */
+        {"Press ESC to skip", "Press     to skip"},
     };
     if (n < 8 || memcmp(in, "DICT", 4)) return 0;
     bput(out, in, n);
@@ -291,6 +294,9 @@ static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
     return hits > 0;
 }
 
+/* 1 quando o dicionário carregado é o inglês já com o vão no lugar do "ESC" */
+volatile int g_skip_gap;
+
 /* Devolve 1 e o caminho do arquivo ajustado em out quando há ajuste para src. */
 int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n) {
     const char *base = strrchr(src, '/'); base = base ? base + 1 : src;
@@ -300,6 +306,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     size_t bl = strlen(base);
     if (style && bl > 10 && !strcasecmp(base + bl - 10, "_WIN32.dct")) which = 3;
     if (!which) return 0;
+    int en = which == 3 && !strcasecmp(base, "ENGLISH_WIN32.dct");
     /* nome no cache: pasta-mãe + nome, para separar Common/Frontend/InGame */
     char tag[256] = "";
     if (base > src + 1) {
@@ -308,10 +315,10 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v3_%d_%s%s", cache_dir, which, tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v4_%d_%s%s", cache_dir, which, tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
-    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }
+    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); if (en) g_skip_gap = 1; return 1; }
     FILE *f = fopen(src, "rb"); if (!f) return 0;
     uint8_t *in = malloc(ss.st_size);
     size_t got = fread(in, 1, ss.st_size, f); fclose(f);
@@ -327,6 +334,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
         else { if (f) fclose(f); ok = 0; }
     }
     free(o.b);
+    if (ok && en) g_skip_gap = 1;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
     return ok;
 }

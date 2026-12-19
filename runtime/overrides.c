@@ -304,6 +304,11 @@ void F_4e17b0(CPU *c) {
     { extern volatile int rt_prof_tag; rt_prof_tag = st >= 3 && st <= 6; }   /* perfil: amostras da corrida */
 }
 int rt_race_state_raw(void) { return (g_race_st < 0 || mono() - g_race_t > 1.5) ? -1 : g_race_st; }
+/* aviso "Press     to skip" na tela: dicionário inglês com o vão, corrida no
+   estado 1 (apresentação) e um vídeo Bink aberto */
+extern volatile int g_skip_gap;
+int rt_bink_open(void);
+int rt_skip_prompt(void) { return g_skip_gap && rt_race_state_raw() == 1 && rt_bink_open() > 0; }
 int rt_race_state(void) {
     if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;

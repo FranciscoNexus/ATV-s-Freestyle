@@ -785,7 +785,7 @@ static void after_present(IDirect3DDevice9 *dev) {
                 for (int k = 0; k < RT_WAIT_N; k++) if (k != RT_W_FMODCALL) tot += w[k];
                 double ft = (double)(now - last) / nf;
                 char top[200]; rt_cs_top(top, sizeof top);
-                char wtop[200]; rt_wait_top(wtop, sizeof wtop);
+                char wtop[360]; rt_wait_top(wtop, sizeof wtop);
                 diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s | esperas em: %s",
                      ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
             }
