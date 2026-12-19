@@ -17,8 +17,52 @@ guardado dentro do app (por isso ele ocupa só algumas dezenas de MB).
 para dentro do app.
 
 Por isso **não apague a pasta do jogo** depois de instalar ou de recompilar:
-sem ela o jogo não abre. Saves e configurações ficam guardados no app e
-continuam valendo nas atualizações.
+sem ela o jogo não abre. Saves e configurações ficam numa pasta à parte,
+escolhida por você (veja abaixo).
+
+## Saves: numa pasta que você escolhe, e nunca apagados
+
+Na primeira abertura, o passo a passo pede três pastas: a dos **Logs**, a do
+**Save** e a do **jogo** (a que tem o `Pure.exe`). Na pasta que você indicar
+para o save, o app cria uma pasta chamada **`Save`** com o progresso e as
+configurações do jogo. Pode ser qualquer pasta do celular, por exemplo
+`ATVsFreestyle/`, ao lado da pasta do jogo.
+
+Como o save fica fora da área interna do app:
+
+- **Atualizar o APK não mexe no save.** O jogo continua de onde parou.
+- **Desinstalar o app ou usar "Apagar dados" também não apaga o save:** a pasta
+  `Save` continua lá.
+- **Backup é só copiar a pasta `Save`** para outro lugar quando quiser.
+
+### A regra do `Save_Old`
+
+Depois de "Apagar dados" ou de reinstalar o app, o passo a passo aparece de
+novo. Se você escolher a mesma pasta e ela já tiver uma pasta `Save` com
+arquivos, o app **não apaga nem mistura** esse save:
+
+1. A pasta `Save` existente é renomeada para **`Save_Old`**.
+2. Se já existir uma `Save_Old`, ela vira **`Save_Old2`**, depois
+   **`Save_Old3`**, e assim por diante. Nenhuma pasta antiga é sobrescrita.
+3. Uma pasta `Save` nova e vazia é criada, e o jogo começa um save novo.
+4. O app avisa na tela qual nome a pasta antiga recebeu.
+
+**Para voltar a um save antigo:** com o jogo fechado, renomeie a pasta `Save`
+atual para outro nome (por exemplo `Save_Novo`) e tire o `_Old...` do nome da
+pasta que você quer, deixando só **`Save`**. O jogo sempre lê a pasta chamada
+`Save`.
+
+### Trocar a pasta do save depois
+
+Toque e segure o ícone do app e escolha a opção de trocar a pasta do save
+(há opções iguais para a pasta do jogo e a dos logs). Se a pasta nova ainda
+não tiver um `Save` com arquivos, o save atual é **copiado** para ela; o
+original fica onde estava. Se a pasta nova já tiver um `Save` com arquivos,
+o app passa a usar esse save e não copia nada por cima dele.
+
+Se nenhuma pasta for escolhida, o save fica na pasta do app
+(`Android/data/com.atvsfreestyle/files/userdata`). Nesse caso, desinstalar
+ou apagar os dados do app apaga o save junto.
 
 ## O que é (e o que não é)
 
