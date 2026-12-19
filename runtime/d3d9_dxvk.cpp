@@ -202,11 +202,12 @@ static HWND host_window(uint32_t w = 0, uint32_t h = 0) {
    back buffer (ex. 1600x720) e quem amplia para a tela é o compositor do
    Android (hardware de vídeo), não a GPU com uma cópia extra a cada quadro.
    Só quando a proporção bate com a da tela; resolução nativa ou maior volta
-   ao tamanho da tela. ATV_FIXEDSIZE=0 desliga. */
+   ao tamanho da tela. Desligado por padrão desde a 0.35: no Poco F6 (HyperOS 2)
+   o compositor não ampliou e a imagem ficou pequena no canto. ATV_FIXEDSIZE=1 liga. */
 static void android_fixed_size(uint32_t w, uint32_t h) {
     static uint32_t lw = ~0u, lh = ~0u;
     const char *e = getenv("ATV_FIXEDSIZE");
-    if (e && *e == '0') return;
+    if (!e || *e != '1') return;
     unsigned a = 0, b = 0; const char *sc = getenv("ATV_SCREEN");
     if (!sc || sscanf(sc, "%ux%u", &a, &b) != 2 || !a || !b || !w || !h) return;
     uint32_t sw = a > b ? a : b, sh = a > b ? b : a;
