@@ -5,6 +5,21 @@ estática.** O projeto **não contém nem distribui nenhum arquivo do jogo**: o 
 usa a cópia do próprio usuário, e as telas do jogo que precisam de ajuste são
 convertidas no aparelho.
 
+## Importante: não apague a pasta do jogo
+
+O APK recompila **apenas o executável do jogo (`Pure.exe`) e as DLLs**
+(`fmodex.dll`, `fmod_event.dll`, `binkw32.dll`). O código traduzido fica
+guardado dentro do app (por isso ele ocupa só algumas dezenas de MB).
+
+**Todo o resto** (texturas, pistas, modelos, sons, músicas e vídeos da pasta
+`Data`) **é lido da pasta original do jogo** enquanto você joga, e o
+`Pure.exe` também é aberto dessa pasta a cada início. Nada disso é copiado
+para dentro do app.
+
+Por isso **não apague a pasta do jogo** depois de instalar ou de recompilar:
+sem ela o jogo não abre. Saves e configurações ficam guardados no app e
+continuam valendo nas atualizações.
+
 ## O que é (e o que não é)
 
 - **Recompilação estática:** antes de gerar o APK, o recompilador lê o código
