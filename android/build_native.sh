@@ -14,6 +14,7 @@ DXVK_SRC=${DXVK_SRC:-/tmp/dxvk262}; DXVK_BUILD=${DXVK_BUILD:-/tmp/android/dxvk26
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 CC="$TC/aarch64-linux-android29-clang"; CXX="$TC/aarch64-linux-android29-clang++"
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+python3 "$HERE/tools/check_overrides.py"
 OBJ=$OUT/obj; mkdir -p "$OBJ"
 SDLINC="-I$SDL_BUILD/include -I$SDL_BUILD/include-config-release -I$SDL_SRC/include -I$(dirname "$SDL_SRC")/sdlinc"
 mkdir -p "$(dirname "$SDL_SRC")/sdlinc"; ln -sfn "$SDL_SRC/include" "$(dirname "$SDL_SRC")/sdlinc/SDL2"
