@@ -33,7 +33,7 @@ GuestFn rt_xl_fn(uint32_t a) {
     return NULL;
 }
 /* funções trocadas pelo runtime (mesma lista do OVERRIDES do gen.py) */
-#define OVR_LIST(X) X(6950c0) X(698960) X(494520) X(4ca5a0) X(646750) X(6476a0) X(42a790) X(3008fdb) X(3009083) X(4e17b0) X(42af80) X(3210d00)
+#define OVR_LIST(X) X(6950c0) X(698960) X(494520) X(4ca5a0) X(646750) X(6476a0) X(42a790) X(3008fdb) X(3009083) X(4e17b0) X(42af80) X(3210d00) X(3209e60) X(3219c30) X(3210e40)
 #define DECL(a) void F_##a(CPU *c);
 OVR_LIST(DECL)
 #define ENT(a) { 0x##a##u, F_##a },

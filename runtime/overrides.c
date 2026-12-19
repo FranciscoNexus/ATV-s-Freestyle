@@ -333,3 +333,50 @@ void F_3210d00(CPU *c) {
     WR32(outp, 0);
     c->eax = 0x24;
 }
+
+/* Diagnóstico do som (0.39): música que não tocou no loading do trial.
+   EventGroupI::getEvent (0x3209e60) e EventSystemI::getEvent (0x3219c30),
+   stdcall (this, nome, modo, Event **saída): registra cada nome na primeira
+   vez e toda falha. Event::start (0x3210e40, stdcall (handle)): registra
+   falhas. Não muda nada no comportamento. */
+static void ev_name(uint32_t a, char *out, size_t n) {
+    size_t i = 0;
+    if (a >= 0x10000) for (; i + 1 < n; i++) { char ch = (char)RD8(a + i); if (!ch) break; out[i] = (ch >= 32 && ch < 127) ? ch : '?'; }
+    out[i] = 0;
+}
+static void ev_get_log(const char *who, uint32_t name, uint32_t mode, uint32_t res, uint32_t outp) {
+    if (getenv("ATV_NO_SOMLOG")) return;
+    char nm[96]; ev_name(name, nm, sizeof nm);
+    char k[128]; snprintf(k, sizeof k, "ev:%s:%s", who, nm);
+    static unsigned fails;
+    if (res != 0) {
+        if (fails < 40 || (fails & (fails - 1)) == 0)
+            diag("som", "%s getEvent(\"%s\", modo 0x%x) falhou: FMOD_RESULT %u (vez %u)", who, nm, mode, res, fails + 1);
+        fails++;
+    } else if (diag_once(k)) {
+        diag("som", "%s getEvent(\"%s\", modo 0x%x) ok -> 0x%08x", who, nm, mode, outp ? RD32(outp) : 0);
+    }
+}
+void F_3209e60_gen(CPU *c);
+void F_3209e60(CPU *c) {
+    uint32_t name = RD32(c->esp + 8), mode = RD32(c->esp + 12), outp = RD32(c->esp + 16);
+    F_3209e60_gen(c);
+    ev_get_log("grupo", name, mode, c->eax, outp);
+}
+void F_3219c30_gen(CPU *c);
+void F_3219c30(CPU *c) {
+    uint32_t name = RD32(c->esp + 8), mode = RD32(c->esp + 12), outp = RD32(c->esp + 16);
+    F_3219c30_gen(c);
+    ev_get_log("sistema", name, mode, c->eax, outp);
+}
+void F_3210e40_gen(CPU *c);
+void F_3210e40(CPU *c) {
+    uint32_t h = RD32(c->esp + 4), ra = RD32(c->esp);
+    F_3210e40_gen(c);
+    if (c->eax != 0 && !getenv("ATV_NO_SOMLOG")) {
+        static unsigned n;
+        if (n < 40 || (n & (n - 1)) == 0)
+            diag("som", "Event::start(handle 0x%08x) falhou: FMOD_RESULT %u, chamado de 0x%08x (vez %u)", h, c->eax, ra, n + 1);
+        n++;
+    }
+}
