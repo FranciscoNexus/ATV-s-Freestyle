@@ -291,6 +291,7 @@ static uint64_t vcall(IUnknown *h, int idx, const uint64_t *a) {
    Direct3D há pouco, a animação fica limitada a 30 quadros por segundo e a
    espera é feita aqui, antes do Present e sem a trava. */
 extern "C" void rt_cs_top(char *out, size_t n);
+extern "C" void rt_wait_top(char *out, size_t n);
 static std::atomic<long> g_present_tid{0};
 static std::atomic<Uint64> g_bg_d3d_ms{0};
 static long cur_tid(void) { static thread_local long t; if (!t) t = (long)SDL_ThreadID(); return t; }
@@ -784,8 +785,9 @@ static void after_present(IDirect3DDevice9 *dev) {
                 for (int k = 0; k < RT_WAIT_N; k++) if (k != RT_W_FMODCALL) tot += w[k];
                 double ft = (double)(now - last) / nf;
                 char top[200]; rt_cs_top(top, sizeof top);
-                diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s",
-                     ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-");
+                char wtop[200]; rt_wait_top(wtop, sizeof wtop);
+                diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s | esperas em: %s",
+                     ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
             }
             last = now; lastf = g_frame;
         }

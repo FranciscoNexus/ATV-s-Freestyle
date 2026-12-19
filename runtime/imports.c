@@ -498,18 +498,36 @@ static void k_ReleaseSemaphore(CPU *c) {
     }
     RET_STD(3, h != NULL);
 }
+/* Esperas da thread que desenha por quem chamou (endereço de retorno no
+   jogo): as 4 que mais seguraram vão para o diag junto com as travas */
+static uint32_t wt_top_a[4]; static uint64_t wt_top_ns[4];
+void rt_wait_top(char *out, size_t n) {
+    size_t k = 0; out[0] = 0;
+    for (int i = 0; i < 4 && k < n; i++) if (wt_top_a[i])
+        k += (size_t)snprintf(out + k, n - k, "%s%08x %.1f ms", k ? ", " : "", wt_top_a[i], wt_top_ns[i] / 1e6);
+    memset(wt_top_a, 0, sizeof wt_top_a); memset(wt_top_ns, 0, sizeof wt_top_ns);
+}
+static void wait_add(uint32_t a, uint64_t d) {
+    RT_WAIT_ADD(RT_W_WAIT, d);
+    int j = -1, lo = 0;
+    for (int i = 0; i < 4; i++) { if (wt_top_a[i] == a) { j = i; break; } if (wt_top_ns[i] < wt_top_ns[lo]) lo = i; }
+    if (j < 0) { j = lo; wt_top_a[j] = a; wt_top_ns[j] = 0; }
+    wt_top_ns[j] += d;
+}
 static void k_WaitForSingleObject(CPU *c) {
     Handle *h = h_get(ARG(0));
+    uint32_t ra = RD32(c->esp);
     uint64_t t0 = rt_wait_main && ARG(1) ? rt_mono_ns() : 0;
     uint32_t r = h ? h_wait(h, ARG(1), c->thread_id) : 0xFFFFFFFFu;
-    if (t0) RT_WAIT_ADD(RT_W_WAIT, rt_mono_ns() - t0);
+    if (t0) wait_add(ra, rt_mono_ns() - t0);
     RET_STD(2, r);
 }
 static void k_WaitForMultipleObjects_(CPU *c);
 static void k_WaitForMultipleObjects(CPU *c) {
+    uint32_t ra = RD32(c->esp);
     uint64_t t0 = rt_wait_main && ARG(3) ? rt_mono_ns() : 0;
     k_WaitForMultipleObjects_(c);
-    if (t0) RT_WAIT_ADD(RT_W_WAIT, rt_mono_ns() - t0);
+    if (t0) wait_add(ra, rt_mono_ns() - t0);
 }
 static void k_WaitForMultipleObjects_(CPU *c) {
     uint32_t n = ARG(0), arr = ARG(1), all = ARG(2), ms = ARG(3);
