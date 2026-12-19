@@ -108,6 +108,10 @@ static void run(GuestFn f, const CPU *c0) {
     if (!sigsetjmp(jb, 1)) f(&c);
     memcpy(out->regs, &c, 32);
     out->sum = sum_mem();
+    /* estado do x87 também entra na soma (pilha em registradores no XL) */
+    if (!out->crashed) { uint32_t h = out->sum; const uint32_t *w = (const uint32_t *)c.st;
+        for (int i = 0; i < 16; i++) h = (h ^ w[i]) * 16777619u;
+        h = (h ^ (c.top & 7)) * 16777619u; h = (h ^ c.fsw_cc) * 16777619u; out->sum = h; }
 }
 
 int main(int argc, char **argv) {
