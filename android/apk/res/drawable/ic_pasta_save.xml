@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pasta do save: disquete azul (desenho próprio do projeto) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <!-- sombra de baixo -->
+    <path android:fillColor="#2A7FBA"
+        android:pathData="M6,10 Q6,6 10,6 L34,6 L42,14 L42,40 Q42,44 38,44 L10,44 Q6,44 6,40 Z" />
+    <!-- corpo -->
+    <path android:fillColor="#3699DD"
+        android:pathData="M6,10 Q6,6 10,6 L34,6 L42,14 L42,38.5 Q42,42.5 38,42.5 L10,42.5 Q6,42.5 6,38.5 Z" />
+    <!-- trilho da janela de metal -->
+    <path android:fillColor="#2A7FBA"
+        android:pathData="M13,6 L35,6 L35,15 Q35,18 32,18 L16,18 Q13,18 13,15 Z" />
+    <!-- janela de metal -->
+    <path android:fillColor="#ECF0F1"
+        android:pathData="M15,6 L33,6 L33,13.5 Q33,16 30.5,16 L17.5,16 Q15,16 15,13.5 Z" />
+    <path android:fillColor="#95A5A6"
+        android:pathData="M17.5,6 L23.5,6 L23.5,12 Q23.5,13.6 22,13.6 L19,13.6 Q17.5,13.6 17.5,12 Z" />
+    <!-- etiqueta -->
+    <path android:fillColor="#ECF0F1"
+        android:pathData="M12,44 L12,30 Q12,26 16,26 L32,26 Q36,26 36,30 L36,44 Z" />
+    <path android:fillColor="#BDC3C7"
+        android:pathData="M12,42.5 L36,42.5 L36,44 L12,44 Z" />
+    <path android:strokeColor="#BDC3C7" android:strokeWidth="1.6"
+        android:pathData="M17,31.5 L31,31.5 M17,35.5 L31,35.5" />
+</vector>

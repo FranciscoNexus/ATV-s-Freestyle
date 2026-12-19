@@ -29,7 +29,7 @@ public class ShortcutActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         new AlertDialog.Builder(this)
-            .setTitle("Criar atalho")
+            .setTitle("Criar Atalho")
             .setMessage("Escolha a imagem do atalho na tela inicial.")
             .setPositiveButton("Escolher imagem", (d, w) -> {
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);

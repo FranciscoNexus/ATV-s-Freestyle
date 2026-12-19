@@ -47,7 +47,7 @@
         </activity>
         <activity android:name=".ShortcutActivity"
             android:exported="true"
-            android:label="Criar atalho"
+            android:label="Criar Atalho"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
             <intent-filter>
