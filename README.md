@@ -20,6 +20,33 @@ Por isso **não apague a pasta do jogo** depois de instalar ou de recompilar:
 sem ela o jogo não abre. Saves e configurações ficam numa pasta à parte,
 escolhida por você (veja abaixo).
 
+## Qual versão do jogo é necessária
+
+O tradutor foi preparado para **uma versão específica** dos arquivos do jogo.
+Ele sabe onde cada função está dentro do `Pure.exe` e das DLLs; em outra
+versão o código fica em outros endereços, e o jogo não abre ou fecha sozinho.
+
+A versão conhecida é a **PURE para PC, versão 1.0.0.1**: `Pure.exe` com data de
+compilação de 28/08/2008, da Disney Interactive Studios, a versão de
+lançamento. Não é necessário nenhum patch. Os arquivos precisam ser
+exatamente estes (SHA-256):
+
+| Arquivo | Tamanho | SHA-256 |
+|---|---|---|
+| `Pure.exe` | 5.685.248 bytes | `32a186879efa1bbe45704cf274e8fadfeef20f78ccc27b3b36bf587c38a2e45a` |
+| `fmodex.dll` | 774.144 bytes | `37cad9b096de4ab38004260ae0fd1dde2b9a2b536a0810645a4992b1b1001175` |
+| `fmod_event.dll` | 212.992 bytes | `6caf675ef6a753a3c0685884243e7ccbfc8d22fac46b38efc1c01126e516ec0e` |
+| `binkw32.dll` | 171.008 bytes | `088cd328b6fad2514500714c777fa7dc8e30a9f61ea7dc96549a7835459c4ef6` |
+
+Ao escolher a pasta do jogo, o app confere esses quatro arquivos. Se algum
+faltar ou for diferente, ele avisa e deixa escolher outra pasta ou continuar
+mesmo assim.
+
+O app precisa da **pasta já instalada** (a que tem o `Pure.exe` e a pasta
+`Data`). Uma ISO ou o DVD de instalação não servem direto: eles trazem o
+instalador do Windows com os arquivos compactados. Instale o jogo num PC e
+copie a pasta instalada para o celular.
+
 ## Saves: numa pasta que você escolhe, e nunca apagados
 
 Na primeira abertura, o passo a passo pede três pastas: a dos **Logs**, a do
@@ -117,8 +144,7 @@ Variáveis úteis: `ATV_TRACE=1` lista cada função importada chamada;
 `ATV_TRACE_CALLS=1` lista as chamadas indiretas; `ATV_USER_DIR` define a pasta
 de saves e configurações (padrão `./userdata`).
 
-O executável esperado tem SHA-256
-`32a186879efa1bbe45704cf274e8fadfeef20f78ccc27b3b36bf587c38a2e45a`.
+O executável esperado está descrito em "Qual versão do jogo é necessária".
 
 ## Decisões
 

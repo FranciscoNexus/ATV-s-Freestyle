@@ -49,6 +49,37 @@ public class LauncherActivity extends Activity {
     private LinearLayout box;
     private float dp;
 
+    /* Versão conhecida do jogo (SHA-256). O tradutor e a análise foram feitos
+       para estes arquivos; outra versão tem código em outros endereços. */
+    static final String[][] KNOWN = {
+        { "Pure.exe",       "32a186879efa1bbe45704cf274e8fadfeef20f78ccc27b3b36bf587c38a2e45a" },
+        { "fmodex.dll",     "37cad9b096de4ab38004260ae0fd1dde2b9a2b536a0810645a4992b1b1001175" },
+        { "fmod_event.dll", "6caf675ef6a753a3c0685884243e7ccbfc8d22fac46b38efc1c01126e516ec0e" },
+        { "binkw32.dll",    "088cd328b6fad2514500714c777fa7dc8e30a9f61ea7dc96549a7835459c4ef6" },
+    };
+    /* null se todos batem; senão a lista dos que faltam ou são diferentes */
+    static String checkFiles(File dir) {
+        StringBuilder sb = new StringBuilder();
+        String[] names = dir.list();
+        for (String[] k : KNOWN) {
+            File f = null;
+            if (names != null) for (String n : names) if (n.equalsIgnoreCase(k[0])) f = new File(dir, n);
+            if (f == null) { sb.append("• ").append(k[0]).append(": não encontrado\n"); continue; }
+            String h = sha256(f);
+            if (!k[1].equals(h)) sb.append("• ").append(k[0]).append(h == null ? ": não consegui ler\n" : ": versão diferente\n");
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+    static String sha256(File f) {
+        try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16]; int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return null; }
+    }
     static boolean hasExe(File dir) {
         if (dir == null || !dir.isDirectory()) return false;
         String[] names = dir.list();
@@ -371,8 +402,25 @@ public class LauncherActivity extends Activity {
         if (req == REQ_GAME) {
             if (!hasExe(dir) && hasExe(new File(dir, "Pure"))) dir = new File(dir, "Pure");
             if (!hasExe(dir)) { Toast.makeText(this, "Essa pasta não tem o Pure.exe. Escolha outra.", Toast.LENGTH_LONG).show(); return; }
-            prefs.edit().putString(KEY_DIR, dir.getAbsolutePath()).apply();
-            next();
+            final File gdir = dir;
+            String bad = checkFiles(gdir);
+            if (bad == null) {
+                prefs.edit().putString(KEY_DIR, gdir.getAbsolutePath()).apply();
+                next();
+            } else {
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle("Versão do jogo diferente")
+                    .setMessage("Estes arquivos não são a versão que o app conhece:\n\n" + bad
+                        + "\nO app foi preparado para o Pure.exe 1.0.0.1 (agosto de 2008) com as DLLs que vêm com ele. "
+                        + "Com outra versão o jogo provavelmente não abre ou fecha sozinho.\n\n"
+                        + "Veja no GitHub do projeto qual versão é a certa.")
+                    .setPositiveButton("Escolher outra pasta", (d, w) -> pick(REQ_GAME))
+                    .setNegativeButton("Usar mesmo assim", (d, w) -> {
+                        prefs.edit().putString(KEY_DIR, gdir.getAbsolutePath()).apply();
+                        next();
+                    })
+                    .show();
+            }
         } else if (req == REQ_LOGS) {
             File logs = sub(dir, "Logs");
             if (!logs.isDirectory() && !logs.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Logs aí.", Toast.LENGTH_LONG).show(); return; }
