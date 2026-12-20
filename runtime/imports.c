@@ -1052,7 +1052,7 @@ static void c__CxxThrowException(CPU *c) {
 }
 
 static void c_malloc(CPU *c) { RET_C(rt_malloc(ARG(0))); }
-static void c_free(CPU *c) { rt_free(ARG(0)); RET_C(0); }
+static void c_free(CPU *c) { rt_free_note(c, ARG(0)); rt_free(ARG(0)); RET_C(0); }
 static void c_realloc(CPU *c) { RET_C(rt_realloc(ARG(0), ARG(1))); }
 static void c__aligned_malloc(CPU *c) {
     uint32_t al = ARG(1) < 8 ? 8 : ARG(1);
@@ -1456,7 +1456,7 @@ static void k_HeapAlloc(CPU *c) {
     if (ARG(1) & 8) memset(M + p, 0, ARG(2));
     RET_STD(3, p);
 }
-static void k_HeapFree(CPU *c) { rt_free(ARG(2)); RET_STD(3, 1); }
+static void k_HeapFree(CPU *c) { rt_free_note(c, ARG(2)); rt_free(ARG(2)); RET_STD(3, 1); }
 static void k_LocalAlloc(CPU *c) { uint32_t p = rt_malloc(ARG(1)); memset(M + p, 0, ARG(1)); RET_STD(2, p); }
 static void k_GetModuleHandleA(CPU *c) {
     if (!ARG(0)) { RET_STD(1, g_image_base); return; }

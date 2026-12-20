@@ -19,6 +19,8 @@
 uint32_t rt_valloc(uint32_t size);
 uint32_t rt_malloc(uint32_t size);
 void rt_free(uint32_t p);
+void rt_free_note(CPU *c, uint32_t p);
+int rt_free_who(uint32_t addr, char *out, size_t n);
 uint32_t rt_realloc(uint32_t p, uint32_t size);
 uint32_t rt_msize(uint32_t p);
 uint32_t rt_guest_call(CPU *c, uint32_t fn, int nargs, const uint32_t *args);

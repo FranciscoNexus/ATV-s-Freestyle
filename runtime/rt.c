@@ -242,6 +242,49 @@ static void rt_stack_brief(uint32_t esp, char *out, size_t n) {
     }
 }
 
+/* Rastreador de "quem apagou": cada free feito de dentro do FMOD guarda numa
+   tabela (por endereço) a thread, o quadro e os retornos na pilha. Quando um
+   objeto do FMOD apagado é usado (SAFE, grupo de canais morto, falha), o diag
+   mostra quem apagou, para a correção ir na causa. Só frees chamados do FMOD
+   (o resto do jogo não paga nada); a varredura da pilha é curta (64 palavras). */
+#define FW_N (1u << 15)
+typedef struct { uint32_t p, tid, ra[5]; uint32_t ms; } FreeWho;
+static FreeWho fw_tab[FW_N];
+static uint32_t fw_hash(uint32_t p) { return ((p >> 3) * 0x9E3779B1u) >> 17; }
+void rt_free_note(CPU *c, uint32_t p) {
+    if (!p) return;
+    uint32_t ra0 = RD32(c->esp);
+    if (ra0 < 0x03000000u || ra0 >= 0x03300000u) return;
+    static int off = -1;
+    if (__builtin_expect(off < 0, 0)) off = getenv("ATV_NO_FREEWHO") != NULL;
+    if (off) return;
+    FreeWho w = { p, (uint32_t)c->thread_id, { ra0, 0, 0, 0, 0 }, (uint32_t)(rt_mono_ns() / 1000000u) };
+    int k = 1;
+    for (int i = 1; i < 64 && k < 5; i++) {
+        uint32_t v = RD32(c->esp + 4 * i);
+        if ((v >= 0x401000u && v < 0x7e6000u) || (v >= 0x03001000u && v < 0x030b0000u) || (v >= 0x03201000u && v < 0x03225000u)) {
+            uint8_t b5 = RD8(v - 5), b6 = RD8(v - 6), b3 = RD8(v - 3), b2 = RD8(v - 2);
+            if (b5 == 0xE8 || b6 == 0xFF || b3 == 0xFF || b2 == 0xFF) w.ra[k++] = v;
+        }
+    }
+    fw_tab[fw_hash(p)] = w;   /* corrida entre threads aqui só perde um registro */
+}
+/* Procura o free do bloco que contém addr (objeto no começo ou até 64 bytes
+   depois do início do bloco). Devolve 1 e escreve o texto se achar. */
+int rt_free_who(uint32_t addr, char *out, size_t n) {
+    out[0] = 0;
+    if (addr < 0x10000u) return 0;
+    for (uint32_t d = 0; d <= 64; d += 4) {
+        const FreeWho *w = &fw_tab[fw_hash(addr - d)];
+        if (w->p != addr - d) continue;
+        uint32_t now = (uint32_t)(rt_mono_ns() / 1000000u);
+        snprintf(out, n, " | apagado pela thread %u há %u ms (bloco 0x%08x) via %08x %08x %08x %08x %08x",
+                 w->tid, now - w->ms, w->p, w->ra[0], w->ra[1], w->ra[2], w->ra[3], w->ra[4]);
+        return 1;
+    }
+    return 0;
+}
+
 int g_trace_calls;
 void rt_call(CPU *c, uint32_t t) {
     if (__builtin_expect(g_fmod_nolock < 0, 0)) g_fmod_nolock = getenv("ATV_FMOD_NOLOCK") != NULL;
@@ -300,7 +343,10 @@ void rt_call(CPU *c, uint32_t t) {
             if (k < 5 || (k & (k - 1)) == 0)
             {
                 char st[160]; rt_stack_brief(c->esp, st, sizeof st);
-                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x); pulado, vez %u | pilha:%s", t, ra, c->ecx, k + 1, st);
+                char w1[200], w2[200];
+                rt_free_who(c->ecx, w1, sizeof w1); rt_free_who(RD32(c->esp + 4), w2, sizeof w2);
+                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x, [esp+4] 0x%08x, thread %d); pulado, vez %u | pilha:%s%s%s",
+                     t, ra, c->ecx, RD32(c->esp + 4), c->thread_id, k + 1, st, w1, w2);
             }
             c->esp += 4 + SAFE[i][1];
             c->eax = SAFE[i][2];
@@ -320,6 +366,7 @@ void rt_call(CPU *c, uint32_t t) {
             for (int k = 0; k < 2; k++) {
                 uint32_t o = objs[k];
                 if (o < 0x10000 || o >= 0xF0000000u) continue;
+                { char w[200]; if (rt_free_who(o, w, sizeof w)) diag("falha", "  objeto 0x%08x%s", o, w); }
                 uint32_t vt = RD32(o);
                 diag("falha", "  objeto %s 0x%08x: vtable 0x%08x [%08x %08x %08x %08x] campos %08x %08x %08x",
                      k ? "ecx" : "[esp+4]", o, vt,
