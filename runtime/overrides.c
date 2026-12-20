@@ -160,6 +160,10 @@ static void gfx_name(CPU *c) {
     if (!p) return;
     const char *n = (const char *)(M + p);
     if (log) fprintf(stderr, "[gfx] invoke %.80s\n", n);
+    if (strstr(n, "anim_") || strstr(n, "pcText") || strstr(n, "Training")) {
+        static unsigned k;
+        if (k++ < 100) diag("treino", "Scaleform: %.100s", n);
+    }
     int st = rt_pad_style();
     if (!st) return;
     if (!strcmp(n, "InitPC")) {
@@ -405,4 +409,44 @@ void F_32144d0(CPU *c) {
         return;
     }
     F_32144d0_gen(c);
+}
+
+/* ---------- animações do controle no treino (tutorial) ----------
+   O jogo de PC tem a lógica do treino inteira: em cada etapa pede uma
+   animação (tabela 0x8aff80: "Basic_go_Play", "Preload_loopstart_Play",
+   "Trick_go_Play", "Boost_go_Play"...) na camada
+   UI/Tutorial_Overlays_Seperate_Anim/Training_Elements_PC.gfx, que o runtime
+   já troca pela versão XBOX/PS conforme o estilo. Aqui só registramos no
+   diag.log quando a camada é criada e cada animação pedida, para ver no
+   celular onde a cadeia para.
+   0x41f350: construtor da camada (thiscall; [this] = filme Scaleform).
+   0x420790: pede animação (thiscall; áudio, animação A, animação B, flag).
+   0x41ff60: mostra a animação da vez (thiscall; índice, flag, tempo). */
+static const char *train_anim_name(uint32_t i) {
+    static const char *t[] = { "?", "Basic_go_Play", "Preload_loopstart_Play", "Preload_loopdownstart_Play",
+        "Preload_quickdown_Stop", "Preload_quickup_Stop", "Preload_loopstart_Play", "Trick_go_Play", "Boost_go_Play" };
+    return i < sizeof t / sizeof t[0] ? t[i] : "?";
+}
+void F_41f350_gen(CPU *c);
+void F_41f350(CPU *c) {
+    uint32_t self = c->ecx;
+    F_41f350_gen(c);
+    diag("treino", "camada das animações do controle criada (objeto 0x%08x, filme 0x%08x, estilo %d)",
+         self, self ? RD32(self) : 0, rt_pad_style());
+}
+void F_420790_gen(CPU *c);
+void F_420790(CPU *c) {
+    uint32_t au = RD32(c->esp + 4), a = RD32(c->esp + 8), b = RD32(c->esp + 12), fl = RD8(c->esp + 16);
+    diag("treino", "animação pedida: áudio %u, animação %u (%s), depois %u (%s), flag %u",
+         au, a, train_anim_name(a), b, train_anim_name(b), fl);
+    F_420790_gen(c);
+}
+void F_41ff60_gen(CPU *c);
+void F_41ff60(CPU *c) {
+    uint32_t self = c->ecx, i = RD32(c->esp + 4), fl = RD8(c->esp + 8);
+    uint32_t mv = self ? RD32(self) : 0;
+    F_41ff60_gen(c);
+    static unsigned n;
+    if (n++ < 200)
+        diag("treino", "animação mostrada: %u (%s), flag %u, filme 0x%08x", i, train_anim_name(i), fl, mv);
 }

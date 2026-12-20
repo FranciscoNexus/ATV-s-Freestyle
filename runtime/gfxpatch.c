@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include "diag.h"
 
 typedef struct { uint8_t *b; size_t n, cap; } Buf;
 static void bput(Buf *o, const void *p, size_t n) {
@@ -339,5 +341,138 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     free(o.b);
     if (ok && en) g_skip_gap = 1;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
+    return ok;
+}
+
+/* ---------- pacote de texturas do treino com os quadros do controle ----------
+   As animações do treino (Training_Elements_XBOX/PS.gfx) importam as imagens
+   do corpo do controle ("PS3_FT_Fr01".."08" / "XBox_FT_Fr01".."08"), mas o
+   pacote do treino da versão de PC (Tutorial_Overlays_Seperate_Anim.textures)
+   não traz essas imagens. Elas existem no pacote do menu (Frontend.textures).
+   Montamos uma cópia do pacote do treino com os 8 quadros do estilo escolhido
+   acrescentados no fim. Formato (.textures, "SXET" versão 0xb):
+     cabeçalho 7 u32: magia, 0xb, 0, n, 1, n, tamanho dos dados
+     n entradas de 7 u32: hash, formato, ?, ?, largura, altura, deslocamento
+     dados: blocos [u32 tamanho][DDS]
+     "MN2C" e n nomes: [hash][u32 comprimento][nome]  */
+static int rd_all(FILE *f, long off, void *p, size_t n) { return fseek(f, off, SEEK_SET) == 0 && fread(p, 1, n, f) == n; }
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+typedef struct { uint32_t n, dsz; uint8_t *ent; long names_off; } TexHdr;
+static int tex_hdr(FILE *f, TexHdr *h) {
+    uint8_t b[28];
+    if (!rd_all(f, 0, b, 28) || memcmp(b, "SXET", 4) || le32(b + 4) != 0xb) return 0;
+    h->n = le32(b + 12); h->dsz = le32(b + 24);
+    if (!h->n || h->n > 100000) return 0;
+    h->ent = malloc((size_t)h->n * 28);
+    if (!rd_all(f, 28, h->ent, (size_t)h->n * 28)) { free(h->ent); return 0; }
+    h->names_off = 28 + (long)h->n * 28 + h->dsz;
+    return 1;
+}
+
+int rt_tex_patch(const char *src, const char *cache_dir, int style, char *out, size_t n) {
+    const char *base = strrchr(src, '/'); base = base ? base + 1 : src;
+    /* só PS: os quadros do Xbox já estão no pacote comum (Common.textures),
+       carregado o tempo todo; repetir o nome em dois pacotes é arriscado */
+    if (style != 2) return 0;
+    if (strcasecmp(base, "Tutorial_Overlays_Seperate_Anim.textures")) return 0;
+    /* .../UI/Tutorial_Overlays_Seperate_Anim/Textures/x.textures -> .../UI */
+    char ui[4096]; snprintf(ui, sizeof ui, "%s", src);
+    for (int k = 0; k < 3; k++) { char *s = strrchr(ui, '/'); if (!s) return 0; *s = 0; }
+    char fe[4200]; snprintf(fe, sizeof fe, "%s/Frontend/Textures/Frontend.textures", ui);
+    char dst[4096];
+    snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v1_tex_%s_%s", cache_dir, style == 1 ? "XBOX" : "PS", base);
+    struct stat ss, sd, sf;
+    if (stat(src, &ss) || stat(fe, &sf)) { diag("treino", "texturas: não achei %s", stat(src, &ss) ? src : fe); return 0; }
+    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > ss.st_size) { snprintf(out, n, "%s", dst); return 1; }
+
+    const char *pre = style == 1 ? "XBox_FT_Fr0" : "PS3_FT_Fr0";
+    FILE *fa = fopen(src, "rb"), *fb = fopen(fe, "rb"), *fo = NULL;
+    TexHdr ha = {0}, hb = {0};
+    uint8_t *names_a = NULL, *names_b = NULL, *newent = NULL, *blk = NULL;
+    int ok = 0, nadd = 0;
+    uint32_t addidx[8];
+    char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+    if (!fa || !fb || !tex_hdr(fa, &ha) || !tex_hdr(fb, &hb)) goto done;
+    long la = (long)ss.st_size - ha.names_off, lb = (long)sf.st_size - hb.names_off;
+    if (la < 4 || lb < 4 || lb > (64 << 20)) goto done;
+    names_a = malloc(la); names_b = malloc(lb);
+    if (!rd_all(fa, ha.names_off, names_a, la) || !rd_all(fb, hb.names_off, names_b, lb)) goto done;
+    if (memcmp(names_a, "MN2C", 4) || memcmp(names_b, "MN2C", 4)) goto done;
+    /* acha no pacote do menu os 8 quadros (pelo nome) e o índice de cada um */
+    {
+        size_t p = 4;
+        while (p + 8 <= (size_t)lb && nadd < 8) {
+            uint32_t hsh = le32(names_b + p), L = le32(names_b + p + 4);
+            if (L > 256 || p + 8 + L > (size_t)lb) break;
+            const char *nm = (const char *)names_b + p + 8;
+            if (L >= strlen(pre) + 1 && !strncmp(nm, pre, strlen(pre))) {
+                for (uint32_t i = 0; i < hb.n; i++) if (le32(hb.ent + i * 28) == hsh) { addidx[nadd++] = i; break; }
+            }
+            p += 8 + L;
+        }
+    }
+    if (nadd == 0) { diag("treino", "texturas: o pacote do menu não tem %s*", pre); goto done; }
+    fo = fopen(tmp, "wb");
+    if (!fo) goto done;
+    /* tamanho de cada bloco novo: até o próximo deslocamento do pacote do menu */
+    uint32_t addoff[8], addsz[8], dsz = ha.dsz;
+    for (int k = 0; k < nadd; k++) {
+        uint32_t i = addidx[k], o = le32(hb.ent + i * 28 + 24), nx = hb.dsz;
+        for (uint32_t j = 0; j < hb.n; j++) { uint32_t oj = le32(hb.ent + j * 28 + 24); if (oj > o && oj < nx) nx = oj; }
+        addoff[k] = dsz; addsz[k] = nx - o; dsz += addsz[k];
+    }
+    uint8_t h[28];
+    if (!rd_all(fa, 0, h, 28)) goto done;
+    put32(h + 12, ha.n + nadd); put32(h + 20, ha.n + nadd); put32(h + 24, dsz);
+    fwrite(h, 1, 28, fo);
+    fwrite(ha.ent, 1, (size_t)ha.n * 28, fo);
+    newent = malloc((size_t)nadd * 28);
+    for (int k = 0; k < nadd; k++) {
+        memcpy(newent + k * 28, hb.ent + addidx[k] * 28, 28);
+        put32(newent + k * 28 + 24, addoff[k]);
+    }
+    fwrite(newent, 1, (size_t)nadd * 28, fo);
+    /* dados originais */
+    blk = malloc(1 << 20);
+    if (fseek(fa, 28 + (long)ha.n * 28, SEEK_SET)) goto done;
+    for (uint32_t left = ha.dsz; left; ) {
+        size_t c = left < (1u << 20) ? left : (1u << 20);
+        if (fread(blk, 1, c, fa) != c || fwrite(blk, 1, c, fo) != c) goto done;
+        left -= c;
+    }
+    for (int k = 0; k < nadd; k++) {
+        uint32_t o = le32(hb.ent + addidx[k] * 28 + 24);
+        if (fseek(fb, 28 + (long)hb.n * 28 + o, SEEK_SET)) goto done;
+        for (uint32_t left = addsz[k]; left; ) {
+            size_t c = left < (1u << 20) ? left : (1u << 20);
+            if (fread(blk, 1, c, fb) != c || fwrite(blk, 1, c, fo) != c) goto done;
+            left -= c;
+        }
+    }
+    /* nomes: os originais e os novos */
+    fwrite(names_a, 1, la, fo);
+    {
+        size_t p = 4;
+        while (p + 8 <= (size_t)lb) {
+            uint32_t hsh = le32(names_b + p), L = le32(names_b + p + 4);
+            if (L > 256 || p + 8 + L > (size_t)lb) break;
+            for (int k = 0; k < nadd; k++) if (le32(hb.ent + addidx[k] * 28) == hsh) { fwrite(names_b + p, 1, 8 + L, fo); break; }
+            p += 8 + L;
+        }
+    }
+    ok = !ferror(fo);
+done:
+    if (fo) { if (fclose(fo)) ok = 0; }
+    if (ok && rename(tmp, dst)) ok = 0;
+    if (!ok) unlink(tmp);
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    free(ha.ent); free(hb.ent); free(names_a); free(names_b); free(newent); free(blk);
+    diag("treino", "texturas do treino com os quadros do controle %s: %s (%d acrescentados)",
+         style == 1 ? "Xbox" : "PS", ok ? "ok" : "falhou", nadd);
+    if (ok) snprintf(out, n, "%s", dst);
     return ok;
 }

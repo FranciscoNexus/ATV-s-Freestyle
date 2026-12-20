@@ -83,6 +83,7 @@ static void ci_join(char *out, size_t n, const char *comp) {
    C:\Users\Player -> pasta de dados do usuário (saves e configurações). */
 int rt_pad_style(void);
 int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n);
+int rt_tex_patch(const char *src, const char *cache_dir, int style, char *out, size_t n);
 static void map_path(const char *win, char *out, size_t n) {
     char p[4096];
     snprintf(p, sizeof p, "%s", win);
@@ -107,6 +108,10 @@ static void map_path(const char *win, char *out, size_t n) {
         char alt[4096];
         snprintf(alt, sizeof alt, "%.*s_%s.gfx", (int)(L - 7), out, style == 1 ? "XBOX" : "PS");
         if (access(alt, R_OK) == 0) snprintf(out, n, "%s", alt);
+    }
+    if (L > 9 && !strcasecmp(out + L - 9, ".textures")) {
+        char alt[4096];
+        if (rt_tex_patch(out, user_dir, style, alt, sizeof alt)) snprintf(out, n, "%s", alt);
     }
     if (L > 4 && (!strcasecmp(out + L - 4, ".gfx") || !strcasecmp(out + L - 4, ".dct"))) {
         char alt[4096];
