@@ -102,9 +102,9 @@ public class MainActivity extends SDLActivity {
                 hud.clampTo(prefs.getFloat("hud_x", dx), prefs.getFloat("hud_y", 0));
             });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
-            skipIcon = new android.widget.ImageView(this);
+            skipIcon = new SkipView(this);
             skipIcon.setVisibility(View.GONE);
-            addContentView(skipIcon, new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
+            addContentView(skipIcon, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ui.postDelayed(skipPoll, 1000);
             buildMenu();
         } catch (Exception e) { }
@@ -305,14 +305,43 @@ public class MainActivity extends SDLActivity {
         if (mSurface != null) mSurface.requestFocus();
     }
 
-    /* Aviso "Press ESC to skip" dos vídeos antes da corrida: o runtime troca o
-       "ESC" do dicionário inglês por um vão e diz quando o aviso está na tela;
-       aqui desenhamos no vão o botão do controle (A verde ou ✕), recortado da
-       imagem circle_buttons do próprio jogo (Common.textures, 128x64, 32 bits). */
-    private android.widget.ImageView skipIcon;
+    /* Aviso "Press ESC to skip" dos vídeos antes da corrida: o runtime tira o
+       texto do dicionário inglês e diz quando há vídeo na apresentação da
+       corrida; aqui desenhamos "Press (A) to skip" inteiro, texto e botão
+       juntos, com o botão do controle (A verde ou ✕) recortado da imagem
+       circle_buttons do próprio jogo (Common.textures, 128x64, 32 bits). */
+    private SkipView skipIcon;
     private String skipStyle;
     private boolean skipShown;
-    static final float SKIP_X = 0.1567f, SKIP_Y = 0.873f, SKIP_D = 0.0135f;
+    static final float SKIP_X0 = 0.106f, SKIP_W = 0.1105f, SKIP_Y = 0.873f, SKIP_D = 0.0135f;
+    static final class SkipView extends View {
+        android.graphics.Bitmap btn;
+        final android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                                     bp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+        SkipView(android.content.Context c) {
+            super(c);
+            tp.setColor(Color.WHITE);
+            tp.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD_ITALIC));
+        }
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            int w = getWidth(), h = getHeight();
+            if (btn == null || w <= 0) return;
+            float d = w * SKIP_D, gapW = d * 0.35f;
+            /* tamanho do texto para o conjunto ocupar a mesma largura do aviso original */
+            tp.setTextSize(100f);
+            float a = tp.measureText("Press"), b = tp.measureText("to skip");
+            float ts = 100f * (w * SKIP_W - d - 2 * gapW) / (a + b);
+            tp.setTextSize(ts);
+            tp.setShadowLayer(ts * 0.12f, ts * 0.05f, ts * 0.07f, Color.argb(220, 0, 0, 0));
+            float cy = h * SKIP_Y, base = cy - (tp.ascent() + tp.descent()) / 2f;
+            float x = w * SKIP_X0;
+            cv.drawText("Press", x, base, tp);
+            x += tp.measureText("Press") + gapW;
+            cv.drawBitmap(btn, null, new android.graphics.RectF(x, cy - d / 2f, x + d, cy + d / 2f), bp);
+            x += d + gapW;
+            cv.drawText("to skip", x, base, tp);
+        }
+    }
     private android.graphics.Bitmap loadButton(String style) {
         String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
         File f = new File(dir, "Data/UI/Common/Textures/Common.textures");
@@ -353,23 +382,15 @@ public class MainActivity extends SDLActivity {
                 String st = padStyleEffective();
                 boolean want = !st.equals("pc") && !menuOpen && TouchControls.nativeSkipPrompt() != 0;
                 if (want && !st.equals(skipStyle)) {
-                    android.graphics.Bitmap bm = loadButton(st);
+                    skipIcon.btn = loadButton(st);
                     skipStyle = st;
-                    if (bm != null) skipIcon.setImageBitmap(bm); else skipIcon.setImageDrawable(null);
+                    skipIcon.invalidate();
                 }
-                if (want && skipIcon.getDrawable() == null) want = false;
+                if (want && skipIcon.btn == null) want = false;
                 if (want != skipShown) {
-                    View p = (View) skipIcon.getParent();
-                    if (want && p != null && p.getWidth() > 0) {
-                        int w = p.getWidth(), h = p.getHeight(), d = Math.max(8, Math.round(w * SKIP_D));
-                        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(d, d, Gravity.TOP | Gravity.START);
-                        lp.leftMargin = Math.round(w * SKIP_X - d / 2f);
-                        lp.topMargin = Math.round(h * SKIP_Y - d / 2f);
-                        skipIcon.setLayoutParams(lp);
-                    }
                     skipIcon.setVisibility(want ? View.VISIBLE : View.GONE);
                     skipShown = want;
-                    jlog("aviso de pular vídeo: botão " + (want ? "mostrado" : "escondido"));
+                    jlog("aviso de pular vídeo: " + (want ? "mostrado" : "escondido"));
                 }
             } catch (Throwable e) { }
             ui.postDelayed(this, 100);

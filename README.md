@@ -151,3 +151,18 @@ O executável esperado está descrito em "Qual versão do jogo é necessária".
 - Só o modo campanha por enquanto: online e rede local ficam desativados.
 - O código gerado em `build/` é derivado do jogo e **nunca** é versionado.
 - Ícone do APK: `android/icon/`.
+
+## Créditos das imagens do passo a passo
+
+As silhuetas do passo a passo de instalação são preenchidas com fotos de
+paisagem em domínio público (CC0), tiradas dos pacotes de papéis de parede do
+Ubuntu Budgie. Nenhuma imagem do jogo vai no APK.
+
+| Passo | Foto | Autor |
+|---|---|---|
+| 1 | boats (tingida de sépia) | Quangpraha |
+| 2 | outdoor mineral pool | Brodie Vissers |
+| 3 | sea coast | Pasquale Vitiello |
+| 4 | trakking | Pitchanok |
+| 5 | foggy mountain ridge | Rosan Harmens |
+| 6 | sundown beach | Quino Al |
