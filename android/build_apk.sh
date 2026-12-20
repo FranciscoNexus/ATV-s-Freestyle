@@ -1,6 +1,7 @@
 #!/bin/bash
 # Monta e assina o APK de teste a partir da libmain.so (android/build_native.sh).
 # Uso: android/build_apk.sh <pasta com libmain.so> <saída.apk> <keystore>
+# Chave de teste por padrão. Release: KS_PASS e KS_ALIAS (vêm dos Secrets do GitHub).
 set -euo pipefail
 NATIVE=$1; OUTAPK=$2; KS=$3
 BT=${BT:-/tmp/android/android-14}; PLAT=${PLAT:-/tmp/android/android-34-ext12/android.jar}
@@ -23,10 +24,11 @@ cp "$W/base.apk" "$W/unaligned.apk"
 (cd "$W/dex" && zip -q -0 "$W/unaligned.apk" classes.dex)
 (cd "$W/apk" && zip -q -9 -r "$W/unaligned.apk" lib) # comprimido: download menor (extractNativeLibs=true)
 "$BT/zipalign" -f -p 16 "$W/unaligned.apk" "$W/aligned.apk"
+export KS_PASS=${KS_PASS:-atvteste}; KS_ALIAS=${KS_ALIAS:-atv}
 if [ ! -f "$KS" ]; then
   keytool -genkeypair -keystore "$KS" -storepass atvteste -keypass atvteste -alias atv \
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ATV's Freestyle teste" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:atvteste --ks-key-alias atv --out "$OUTAPK" "$W/aligned.apk"
+"$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --ks-key-alias "$KS_ALIAS" --out "$OUTAPK" "$W/aligned.apk"
 "$BT/apksigner" verify "$OUTAPK" && echo "ok: $OUTAPK"
 rm -rf "$W"
