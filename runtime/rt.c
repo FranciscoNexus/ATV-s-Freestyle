@@ -223,6 +223,25 @@ static int fmod_lock(void) {
     return 0;
 }
 
+/* Possíveis endereços de retorno na pilha (jogo e FMOD), para saber quem
+   chamou quando algo falha lá dentro: até 10, procurando em 2 KB. */
+static void rt_stack_brief(uint32_t esp, char *out, size_t n) {
+    size_t o = 0; int found = 0;
+    out[0] = 0;
+    for (int i = 1; i < 512 && found < 10 && o + 16 < n; i++) {
+        uint32_t v = RD32(esp + 4 * i);
+        if ((v >= 0x401000u && v < 0x7e6000u) || (v >= 0x9d3000u && v < 0xa1a000u) ||
+            (v >= 0x03001000u && v < 0x030b0000u) || (v >= 0x03201000u && v < 0x03225000u)) {
+            uint8_t b5 = RD8(v - 5), b6 = RD8(v - 6), b3 = RD8(v - 3), b2 = RD8(v - 2);
+            /* só conta se o byte antes parece uma instrução call */
+            if (b5 == 0xE8 || b6 == 0xFF || b3 == 0xFF || b2 == 0xFF) {
+                o += (size_t)snprintf(out + o, n - o, " %08x", v);
+                found++;
+            }
+        }
+    }
+}
+
 int g_trace_calls;
 void rt_call(CPU *c, uint32_t t) {
     if (__builtin_expect(g_fmod_nolock < 0, 0)) g_fmod_nolock = getenv("ATV_FMOD_NOLOCK") != NULL;
@@ -264,13 +283,25 @@ void rt_call(CPU *c, uint32_t t) {
         static const uint32_t SAFE[][3] = {
             { 0x030482d5u, 24, 0x24u },   /* DSP: leitura das entradas (vtbl[1]) */
             { 0x032085f1u, 8, 0x24u },    /* eventos: lista de instâncias com item já apagado (saída da Garagem) */
+            /* 0.44: mesma lista de instâncias, mais adiante: o FMOD vai parar a
+               instância mais antiga para reaproveitar (EventI vtbl[2], stdcall
+               2 args) e ela já foi apagada. Volta com erro: só esse som não toca. */
+            { 0x0320886eu, 8, 0x24u },
+            /* 0.44: ChannelGroupI::release soltando o DSP do grupo (vtbl[5],
+               thiscall 1 arg) que já tinha sido apagado (objeto zerado). O
+               retorno é ignorado pelo FMOD; pular é o mesmo que já estar solto. */
+            { 0x03009b0du, 4, 0u },
+            { 0x03009b1eu, 4, 0u },
         };
         uint32_t ra = RD32(c->esp);
         for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) {
             static _Atomic unsigned nsafe;
             unsigned k = nsafe++;
             if (k < 5 || (k & (k - 1)) == 0)
-                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x); pulado, vez %u", t, ra, c->ecx, k + 1);
+            {
+                char st[160]; rt_stack_brief(c->esp, st, sizeof st);
+                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x); pulado, vez %u | pilha:%s", t, ra, c->ecx, k + 1, st);
+            }
             c->esp += 4 + SAFE[i][1];
             c->eax = SAFE[i][2];
             return;
@@ -278,13 +309,11 @@ void rt_call(CPU *c, uint32_t t) {
         fprintf(stderr, "[rt] sem função no endereço 0x%08x (esp=0x%08x, ret=0x%08x)\n",
                 t, c->esp, RD32(c->esp));
         fprintf(stderr, "[rt] eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x\n", c->eax, c->ecx, c->edx, c->ebx, c->esi, c->edi);
-        fprintf(stderr, "[rt] pilha:");
-        for (int i = 0; i < 24; i++) {
-            uint32_t v = RD32(c->esp + 4 * i);
-            if (v >= 0x401000 && v < 0xa1a000) fprintf(stderr, " [%d]=%08x", i, v);
+        {
+            char st[160]; rt_stack_brief(c->esp, st, sizeof st);
+            fprintf(stderr, "[rt] pilha:%s\n", st);
+            diag("falha", "sem função no endereço 0x%08x (ret=0x%08x) | pilha:%s", t, RD32(c->esp), st);
         }
-        fprintf(stderr, "\n");
-        diag("falha", "sem função no endereço 0x%08x (ret=0x%08x)", t, RD32(c->esp));
         {   /* chamada virtual: objeto em [esp+4] ou ecx; mostra a vtable */
             uint32_t o1 = RD32(c->esp + 4), o2 = c->ecx;
             uint32_t objs[2] = { o1, o2 };
