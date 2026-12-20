@@ -470,7 +470,18 @@ static void k_ReleaseMutex(CPU *c) {
     Handle *h = h_get(ARG(0));
     if (h) {
         pthread_mutex_lock(&h->mu);
+        uint32_t ra = RD32(c->esp);
         if (h->owner_tid == c->thread_id && --h->recursion == 0) { h->owner_tid = 0; pthread_cond_broadcast(&h->cv); }
+        else if (h->owner_tid && h->owner_tid != c->thread_id && ra >= 0x03300000u && ra < 0x03400000u) {
+            /* 0.43: o Bink pausa a thread de leitura pegando o mutex numa thread
+               do jogo e o BinkClose solta em outra (o jogo roda os vídeos em
+               threads de trabalho que se revezam). No Windows as duas costumam
+               ser a mesma; aqui a soltura era ignorada e a thread do Bink ficava
+               presa: o BinkClose esperava por ela para sempre (congelou antes do
+               vídeo do World Tour na 0.42). Para o Bink, quem solta libera. */
+            diag("sync", "Bink soltou mutex de outra thread (dona %d, soltou %d, de %08x)", h->owner_tid, c->thread_id, ra);
+            h->owner_tid = 0; h->recursion = 0; pthread_cond_broadcast(&h->cv);
+        }
         pthread_mutex_unlock(&h->mu);
     }
     RET_STD(1, h != NULL);
@@ -1764,6 +1775,13 @@ static void wd_dump(const char *why) {
         st[k] = 0;
         diag("trava", "  thread %d (início 0x%08x): %s %s!%s (volta para 0x%08x), %u chamadas; pilha:%s", i, t->fn,
              t->in ? "DENTRO de" : "depois de", l >= 0 ? imps[l].dll : "-", l >= 0 ? imps[l].name : "-", t->ret, t->ncalls, st);
+        if (t->in && l >= 0 && !strcmp(imps[l].name, "WaitForSingleObject")) {
+            /* 0.43: em que objeto a thread espera e, se for mutex, quem é o dono */
+            uint32_t hv = RD32(c->esp + 4); Handle *h = h_get(hv);
+            static const char *tn[] = { "livre", "arquivo", "evento", "mutex", "semáforo", "thread", "busca", "mapa" };
+            if (h) diag("trava", "    espera no objeto %08x (%s, id da thread %d): sinalizado %d, dono %d, contagem %d",
+                        hv, h->type < 8 ? tn[h->type] : "?", c->thread_id, h->signaled, h->owner_tid, h->recursion);
+        }
         if (!t->in) /* rodando código do jogo: registradores ajudam a achar laços */
             diag("trava", "    registradores: eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x",
                  c->eax, c->ebx, c->ecx, c->edx, c->esi, c->edi, c->ebp, c->esp);

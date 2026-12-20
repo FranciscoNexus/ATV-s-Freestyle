@@ -110,6 +110,9 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        /* 0.43: a tela nunca apaga com o app aberto (lendo as dicas, a tela
+           apagou e o passo a passo pulou os passos 5 e 6) */
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         dp = getResources().getDisplayMetrics().density;
         root = new android.widget.FrameLayout(this);
@@ -349,7 +352,7 @@ public class LauncherActivity extends Activity {
             break;
         case ST_TRAD:
             question("Tradução", "Deseja traduzir todos os textos do jogo para português do Brasil?",
-                     "Os menus, as dicas e as mensagens do jogo passariam a aparecer em português.", "Próximo passo", v -> show(ST_DUB));
+                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português.", "Próximo passo", v -> show(ST_DUB));
             break;
         case ST_DUB:
             question("Dublagem", "Deseja dublar as vozes do narrador do jogo para português do Brasil?",

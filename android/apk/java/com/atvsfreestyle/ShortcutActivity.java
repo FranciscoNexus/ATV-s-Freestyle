@@ -28,6 +28,7 @@ public class ShortcutActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         new AlertDialog.Builder(this)
             .setTitle("Criar Atalho")
             .setMessage("Escolha a imagem do atalho na tela inicial.")

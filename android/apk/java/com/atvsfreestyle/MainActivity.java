@@ -39,6 +39,8 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        /* 0.43: a tela nunca apaga com o jogo aberto */
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(LauncherActivity.PREFS, MODE_PRIVATE);
         String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
         File logs = LauncherActivity.logsDir(this);
