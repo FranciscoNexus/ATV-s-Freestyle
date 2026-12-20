@@ -130,6 +130,8 @@ public class LauncherActivity extends Activity {
         root.addView(col, new android.widget.FrameLayout.LayoutParams(1, android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
         fullScreen();
+        /* 0.43: procura a Release mais nova em segundo plano (1 tentativa, sem aviso) */
+        Updater.checkOnce(this);
     }
 
     /* Silhueta do passo (fotos de paisagem CC0 dentro; nada do jogo) de um lado
@@ -624,7 +626,19 @@ public class LauncherActivity extends Activity {
         return n;
     }
 
+    private static boolean updateTried;
     private void startGame() {
+        /* atualização baixada numa abertura anterior: instala antes do jogo
+           começar (uma vez por abertura; se recusar, o jogo abre normal) */
+        if (!updateTried && Updater.ready(this) != null) {
+            updateTried = true;
+            if (Updater.install(this, false)) {
+                box.removeAllViews();
+                text("Atualizando o ATV's Freestyle", 22, Color.WHITE, true);
+                text("Quando a instalação terminar, abra o jogo de novo.", 16, C_GRAY, false);
+                return;
+            }
+        }
         Intent i = new Intent(this, MainActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(i);

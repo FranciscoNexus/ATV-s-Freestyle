@@ -34,6 +34,7 @@ final class SideMenu {
         void quit();
         void editTouch();
         void changed(String key);   /* uma opção mudou: a atividade aplica */
+        void extra(String what);    /* Extras: update, bug, credits */
     }
 
     static final int C_CREAM = Color.rgb(240, 228, 206), C_AMBER = Color.rgb(236, 184, 104), C_GRAY = Color.rgb(150, 138, 122);
@@ -109,7 +110,7 @@ final class SideMenu {
             list.addView(t, lp);
         }
         String[][] rows = { { "Continuar", null }, { "Painel de desempenho", "painel" }, { "Controles", "ctrl" },
-            { "Gráficos", "gfx" }, { "Avançado", "adv" }, { "Sair do jogo", null } };
+            { "Gráficos", "gfx" }, { "Avançado", "adv" }, { "Extras", "extras" }, { "Sair do jogo", null } };
         for (String[] r : rows) {
             final String label = r[0], key = r[1];
             View h = header(label, key);
@@ -272,6 +273,11 @@ final class SideMenu {
             endGrid(2);
             sub("Filtro de cor");
             note("Em breve", C_GRAY, 36);
+        } else if (key.equals("extras")) {
+            link("upd", "Procurar atualização", v -> host.extra("update"));
+            link("bug", "Enviar logs e reportar um bug", v -> host.extra("bug"));
+            link("cred", "Créditos", v -> host.extra("credits"));
+            View sp = new View(ctx); list.addView(sp, new LinearLayout.LayoutParams(1, px(12)));
         } else if (key.equals("adv")) {
             sub("Medir uso do processador");
             boolean pr = prefs.getBoolean("prof", false);
@@ -359,6 +365,7 @@ final class SideMenu {
             case "painel": return "Painel de desempenho";
             case "ctrl": return "Controles";
             case "gfx": return "Gráficos";
+            case "extras": return "Extras";
             default: return "Avançado";
         }
     }

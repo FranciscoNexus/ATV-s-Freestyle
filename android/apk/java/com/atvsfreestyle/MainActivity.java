@@ -181,9 +181,67 @@ public class MainActivity extends SDLActivity {
             @Override public void quit() { MainActivity.this.quit(); }
             @Override public void editTouch() { MainActivity.this.editTouch(); }
             @Override public void changed(String key) { optionChanged(key); }
+            @Override public void extra(String what) { extraAction(what); }
         });
         side.root.setVisibility(View.GONE);
         addContentView(side.root, new FrameLayout.LayoutParams(side.width(), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+    }
+
+    /* ---------- Extras (0.43) ---------- */
+    static final String REPO = "https://github.com/FranciscoNexus/ATV-s-Freestyle";
+    private void toast(String t) { android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_LONG).show(); }
+    private void openUrl(String u) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (Exception e) { toast("Não achei um navegador para abrir a página"); }
+    }
+    private void extraAction(String what) {
+        jlog("menu: extras " + what);
+        if (what.equals("update")) {
+            toast("Procurando atualização…");
+            Updater.check(this, (code, v) -> {
+                if (code == 0) toast("Você já está na versão mais nova (" + Updater.installedVersion(this) + ")");
+                else if (code == 1) { toast("Versão " + v + " baixada. Instalando…"); Updater.install(this, true); }
+                else toast("Não deu para procurar agora. Confira a internet e tente de novo.");
+            });
+        } else if (what.equals("bug")) {
+            String zip = zipLogs();
+            String body = "**O que aconteceu:**\n\n\n**Como repetir:**\n\n\n---\n"
+                + "Versão: " + Updater.installedVersion(this) + "\nAparelho: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                + "\nAndroid: " + android.os.Build.VERSION.RELEASE + "\n\n"
+                + (zip != null ? "Logs: anexe o arquivo **" + zip + "** (pasta Download do celular) arrastando ou tocando em \"Paste, drop, or click to add files\"." : "Logs: anexe os arquivos da pasta Logs do app.");
+            try {
+                openUrl(REPO + "/issues/new?title=" + java.net.URLEncoder.encode("Problema: ", "UTF-8")
+                    + "&body=" + java.net.URLEncoder.encode(body, "UTF-8"));
+            } catch (Exception e) { openUrl(REPO + "/issues/new"); }
+            if (zip != null) toast("Logs juntados em Download/" + zip + " para anexar");
+        } else if (what.equals("credits")) {
+            openUrl(REPO + "#readme");
+        }
+    }
+    /* junta a pasta Logs (atual e anteriores) num .zip em Download */
+    private String zipLogs() {
+        try {
+            File logs = LauncherActivity.logsDir(this);
+            String name = "ATVsFreestyle-logs-" + new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.ROOT).format(new java.util.Date()) + ".zip";
+            File out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name);
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
+                addZip(z, logs, "");
+            }
+            return name;
+        } catch (Throwable e) { jlog("logs: zip falhou " + e); return null; }
+    }
+    private static void addZip(java.util.zip.ZipOutputStream z, File dir, String pre) throws java.io.IOException {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.isDirectory()) { addZip(z, f, pre + f.getName() + "/"); continue; }
+            z.putNextEntry(new java.util.zip.ZipEntry(pre + f.getName()));
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) > 0) z.write(b, 0, n);
+            }
+            z.closeEntry();
+        }
     }
 
     private void optionChanged(String key) {
@@ -585,8 +643,11 @@ public class MainActivity extends SDLActivity {
        ao sistema antes de o processo morrer (antes o card branco ficava) */
     private void quit() {
         jlog("saindo: removendo da lista de recentes");
+        /* 0.43: atualização baixada em segundo plano instala ao sair do jogo */
+        boolean upd = false;
+        try { upd = Updater.ready(this) != null && Updater.install(this, false); } catch (Throwable e) { }
         try { finishAndRemoveTask(); } catch (Throwable e) { }
-        ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 400);
+        ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), upd ? 2500 : 400);
     }
     /* chamado pelo jogo (Quit do menu do jogo), de outra thread */
     public void quitFromNative() { runOnUiThread(this::quit); }
