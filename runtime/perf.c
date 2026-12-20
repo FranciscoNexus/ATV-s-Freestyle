@@ -54,10 +54,20 @@ static int big_mask(cpu_set_t *set) {
     return cnt;
 }
 
-/* threads a acompanhar: a do Present e as da DXVK */
+/* threads a acompanhar: a do Present, as da DXVK e as auxiliares do próprio
+   jogo (mesmo nome da principal). Nas pistas pesadas a principal passa até 20%
+   do quadro esperando as auxiliares, que rodam com clock baixo porque ficam
+   pouco ocupadas; na mesma sessão o sistema sobe o clock delas junto. */
 static int collect(int32_t *tids, int max, int32_t self, int32_t *cs) {
     int n = 0; *cs = 0;
     tids[n++] = self;
+    char mine[32] = {0};
+    {
+        char p[64]; snprintf(p, sizeof p, "/proc/self/task/%d/comm", self);
+        FILE *f = fopen(p, "r");
+        if (f) { if (!fgets(mine, sizeof mine, f)) mine[0] = 0; fclose(f); }
+        mine[strcspn(mine, "\n")] = 0;
+    }
     DIR *d = opendir("/proc/self/task");
     if (!d) return n;
     struct dirent *e;
@@ -74,7 +84,7 @@ static int collect(int32_t *tids, int max, int32_t self, int32_t *cs) {
         if (!strncmp(comm, "dxvk-", 5)) {
             tids[n++] = t;
             if (!strcmp(comm, "dxvk-cs")) *cs = t;
-        }
+        } else if (mine[0] && !strcmp(comm, mine) && n < 12) tids[n++] = t;
     }
     closedir(d);
     return n;
