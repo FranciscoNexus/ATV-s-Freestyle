@@ -6,6 +6,7 @@
 #include "cpu.h"
 #include "x86ops.h"
 #include "diag.h"
+#include "rt.h"
 
 void F_300aa45(CPU *c);
 void F_300a970(CPU *c);
@@ -36,8 +37,10 @@ static int cg_dead_child(uint32_t g, uint32_t head, uint32_t prev, uint32_t n) {
     WR32(prev, head);
     WR32(head + 4, prev);
     char k[48]; snprintf(k, sizeof k, "cgdead:%08x", n);
-    if (diag_once(k))
-        diag("som", "FMOD: grupo de canais já apagado (0x%08x) ainda na lista do grupo 0x%08x; tirado da lista", n, g);
+    if (diag_once(k)) {
+        char w[200]; rt_free_who(n, w, sizeof w);
+        diag("som", "FMOD: grupo de canais já apagado (0x%08x) ainda na lista do grupo 0x%08x; tirado da lista%s", n, g, w);
+    }
     return 1;
 }
 
