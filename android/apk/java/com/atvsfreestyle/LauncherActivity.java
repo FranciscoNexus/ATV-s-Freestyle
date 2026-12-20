@@ -333,7 +333,7 @@ public class LauncherActivity extends Activity {
             break;
         case ST_LOGS:
             folderStep("Pasta dos logs", "Os logs são relatórios do que acontece enquanto você joga. Se tiver algum problema, " +
-                "use "Enviar logs e reportar um bug" em Extras, no menu lateral do jogo: os logs são juntados num arquivo e a página para relatar abre sozinha.\n" + HOLD,
+                "use \"Enviar logs e reportar um bug\" em Extras, no menu lateral do jogo: os logs são juntados num arquivo e a página para relatar abre sozinha.\n" + HOLD,
                 prefs.getString(KEY_LOGS, null) != null ? logsDir(this).getAbsolutePath() : null, REQ_LOGS);
             break;
         case ST_SAVE:
