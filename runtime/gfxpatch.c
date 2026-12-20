@@ -279,8 +279,10 @@ static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
         {"Pulsa Enter o ESC", "Pulsa START"},
         /* aviso dos vídeos antes da corrida: o texto some e o APK desenha
            "Press (A) to skip" com o botão original do jogo (Common.textures),
-           aparecendo e sumindo junto com o vídeo */
-        {"Press ESC to skip", ""},
+           aparecendo e sumindo junto com o vídeo. Fica um espaço, não vazio:
+           com tradução vazia o Scaleform mostra a chave crua do campo
+           ("Text_Press_To_Exit"), que aparecia embaixo do nosso aviso */
+        {"Press ESC to skip", " "},
     };
     if (n < 8 || memcmp(in, "DICT", 4)) return 0;
     bput(out, in, n);
@@ -316,7 +318,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v5_%d_%s%s", cache_dir, which, tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v6_%d_%s%s", cache_dir, which, tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); if (en) g_skip_gap = 1; return 1; }
