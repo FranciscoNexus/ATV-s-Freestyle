@@ -25,6 +25,22 @@ static void cg_bad(const char *what, uint32_t g, uint32_t n, int depth) {
              what, g, n, depth);
 }
 
+/* Grupo filho já apagado (memória zerada: a sentinela da lista de canais em
+   +0x24 nunca é 0 num grupo vivo) ainda pendurado na lista do pai. Na 0.44,
+   saindo do tutorial, isso deixou o menu a 8 fps (o FMOD gastava ~100 ms por
+   quadro andando pela lista estragada). Tira o nó da lista do pai: o anterior
+   passa a apontar para a cabeça (o "próximo" do nó apagado se perdeu). Nós:
+   {próximo, anterior}. */
+static int cg_dead_child(uint32_t g, uint32_t head, uint32_t prev, uint32_t n) {
+    if (!n || n == head || RD32(n + 0x24) != 0) return 0;
+    WR32(prev, head);
+    WR32(head + 4, prev);
+    char k[48]; snprintf(k, sizeof k, "cgdead:%08x", n);
+    if (diag_once(k))
+        diag("som", "FMOD: grupo de canais já apagado (0x%08x) ainda na lista do grupo 0x%08x; tirado da lista", n, g);
+    return 1;
+}
+
 /* fmodex 0x3008fdb: ChannelGroupI::updateFinalVolume.
    volume final = volume próprio (+0x38) x volume final do pai (+0x1c -> +0x3c);
    depois repassa aos grupos filhos (lista circular em +0x20) e aos canais
@@ -41,11 +57,13 @@ static void cg_update(CPU *c, uint32_t g, int depth) {
 
     uint32_t head = RD32(g + 0x20);
     if (head) {
-        uint32_t n = RD32(head);
+        uint32_t n = RD32(head), prev = head;
         int cnt = 0;
         while (n != head) {
+            if (cg_dead_child(g, head, prev, n)) break;
             if (!n || depth >= CG_MAX_DEPTH || ++cnt > CG_MAX_ITEMS || n == g) { cg_bad("grupos", g, n, depth); break; }
             cg_update(c, n, depth + 1);
+            prev = n;
             n = RD32(n);
             head = RD32(g + 0x20);
         }
@@ -95,11 +113,13 @@ static void cg_update2(CPU *c, uint32_t g, int depth) {
 
     uint32_t head = RD32(g + 0x20);
     if (head) {
-        uint32_t n = RD32(head);
+        uint32_t n = RD32(head), prev = head;
         int cnt = 0;
         while (n != head) {
+            if (cg_dead_child(g, head, prev, n)) break;
             if (!n || depth >= CG_MAX_DEPTH || ++cnt > CG_MAX_ITEMS || n == g) { cg_bad("grupos (2)", g, n, depth); break; }
             cg_update2(c, n, depth + 1);
+            prev = n;
             n = RD32(n);
             head = RD32(g + 0x20);
         }
@@ -435,11 +455,32 @@ void F_41f350(CPU *c) {
          self, self ? RD32(self) : 0, rt_pad_style());
 }
 void F_420790_gen(CPU *c);
+void F_41ff60(CPU *c);
 void F_420790(CPU *c) {
     uint32_t au = RD32(c->esp + 4), a = RD32(c->esp + 8), b = RD32(c->esp + 12), fl = RD8(c->esp + 16);
     diag("treino", "animação pedida: áudio %u, animação %u (%s), depois %u (%s), flag %u",
          au, a, train_anim_name(a), b, train_anim_name(b), fl);
+    uint32_t self = c->ecx;
     F_420790_gen(c);
+    /* A versão de PC só mostra a animação quando o sistema de fala avisa
+       (retorno 0x469230 -> 0x420710), e esse aviso nunca chegou nos testes da
+       0.44: as animações eram pedidas e nunca mostradas. Aqui mostramos a
+       animação A na hora, como 0x420710 faria no primeiro aviso, e zeramos o
+       pedido pendente (0x8f7314) para ela não ser mostrada duas vezes. */
+    uint32_t obj = RD32(0x8f7304u);
+    if (!obj) obj = self;
+    uint32_t layer = obj ? RD32(obj) : 0;
+    if (a && layer && rt_pad_style() && !getenv("ATV_NO_TRAINANIM")) {
+        uint32_t eax = c->eax, ebx = c->ebx, esi = c->esi, edi = c->edi, ebp = c->ebp, edx = c->edx;
+        WR32(0x8f7314u, 0);
+        PUSH(c, 0u);           /* tempo 0.0f */
+        PUSH(c, fl);
+        PUSH(c, a);
+        c->ecx = layer;
+        PUSH(c, 0x420750u);    /* retorno falso (ret 0xc tira os 3 argumentos) */
+        F_41ff60(c);
+        c->eax = eax; c->ebx = ebx; c->esi = esi; c->edi = edi; c->ebp = ebp; c->edx = edx;
+    }
 }
 void F_41ff60_gen(CPU *c);
 void F_41ff60(CPU *c) {
