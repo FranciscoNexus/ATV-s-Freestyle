@@ -1,12 +1,13 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..db9cf15 100644
+index bbfaee0..3635a70 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,7 @@
+@@ -1,5 +1,8 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
 +    atv_dxvk_gpu_idle_us;
++    atv_dxvk_pipe_stats;
      Direct3DCreate9;
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
@@ -176,6 +177,75 @@ index a18a5e7..877eb2a 100644
 +extern "C" __attribute__((visibility("default"))) unsigned long long atv_dxvk_gpu_idle_us() {
 +  return dxvk::atvGpuIdleTicks();
 +}
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index ba022f9..27681bd 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -7,6 +7,23 @@
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_state_cache.h"
+ 
++#include <atomic>
++#include <chrono>
++
++/* ATV's Freestyle: contadores de pipelines para o diag (engasgos por montagem
++   de efeito). 0 = montados na thread que desenha (trava o quadro), 1 = ns
++   gastos nisso, 2 = mandados para montar em paralelo (async), 3 = montados
++   no total (qualquer thread), 4 = ns no total, 5 = montados a partir do
++   arquivo de efeitos guardados (state cache). */
++static std::atomic<uint64_t> g_atvPipe[6];
++static inline uint64_t atvNowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++    std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_pipe_stats(uint64_t* out) {
++  for (int i = 0; i < 6; i++) out[i] = g_atvPipe[i].load(std::memory_order_relaxed);
++}
++
+ namespace dxvk {
+ 
+   VkPrimitiveTopology determineGsInputTopology(
+@@ -1080,6 +1097,7 @@ namespace dxvk {
+         lock.unlock();
+ 
+         m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
++        g_atvPipe[2].fetch_add(1, std::memory_order_relaxed);
+ 
+         return DxvkGraphicsPipelineHandle();
+       } else {
+@@ -1087,7 +1105,10 @@ namespace dxvk {
+         // Keep pipeline object locked, at worst we're going to stall
+         // a state cache worker and the current thread needs priority.
+         bool canCreateBasePipeline = this->canCreateBasePipeline(state);
++        uint64_t atvT0 = atvNowNs();
+         instance = this->createInstance(state, canCreateBasePipeline);
++        g_atvPipe[0].fetch_add(1, std::memory_order_relaxed);
++        g_atvPipe[1].fetch_add(atvNowNs() - atvT0, std::memory_order_relaxed);
+ 
+         // Unlock here since we may dispatch the pipeline to a worker,
+         // which will then acquire it to increment the use counter.
+@@ -1131,8 +1152,10 @@ namespace dxvk {
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
+       instance = this->findInstance(state);
+ 
+-      if (!instance)
++      if (!instance) {
+         instance = this->createInstance(state, false);
++        g_atvPipe[5].fetch_add(1, std::memory_order_relaxed);
++      }
+     }
+ 
+     // Exit if another thread is already compiling
+@@ -1409,6 +1432,9 @@ namespace dxvk {
+ 
+   VkPipeline DxvkGraphicsPipeline::createOptimizedPipeline(
+     const DxvkGraphicsPipelineFastInstanceKey& key) const {
++    struct AtvCount { uint64_t t0 = atvNowNs(); ~AtvCount() {
++      g_atvPipe[3].fetch_add(1, std::memory_order_relaxed);
++      g_atvPipe[4].fetch_add(atvNowNs() - t0, std::memory_order_relaxed); } } atvCount;
+     auto vk = m_device->vkd();
+ 
+     DxvkShaderStageInfo stageInfo(m_device);
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
 index 45da633..9d4f61b 100644
 --- a/src/dxvk/dxvk_presenter.cpp
@@ -463,6 +533,34 @@ index 1bb64db..2cd4675 100644
      
    };
  
+diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
+index 17e9b62..1de4f44 100644
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -1,4 +1,5 @@
+ #include <tuple>
++#include <cstdlib>
+ 
+ #include "vulkan_loader.h"
+ 
+@@ -10,6 +11,17 @@
+ namespace dxvk::vk {
+ 
+   static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
++#ifndef _WIN32
++    /* ATV's Freestyle: driver de vídeo importado pelo usuário (carregado pelo
++       app com libadrenotools); o endereço de vkGetInstanceProcAddr vem em hex. */
++    if (const char* gipa = getenv("ATV_VK_GIPA")) {
++      uintptr_t p = (uintptr_t)strtoull(gipa, nullptr, 16);
++      if (p) {
++        Logger::info("Vulkan: usando o driver importado (ATV_VK_GIPA)");
++        return std::make_pair(HMODULE(nullptr), reinterpret_cast<PFN_vkGetInstanceProcAddr>(p));
++      }
++    }
++#endif
+     static const std::array<const char*, 2> dllNames = {{
+ #ifdef _WIN32
+       "winevulkan.dll",
 diff --git a/src/wsi/sdl2/wsi_platform_sdl2.cpp b/src/wsi/sdl2/wsi_platform_sdl2.cpp
 index 203cb6d..d8c0255 100644
 --- a/src/wsi/sdl2/wsi_platform_sdl2.cpp
@@ -476,3 +574,35 @@ index 203cb6d..d8c0255 100644
  #else
          "libSDL2-2.0.so.0"
  #endif
+diff --git a/src/wsi/sdl2/wsi_window_sdl2.cpp b/src/wsi/sdl2/wsi_window_sdl2.cpp
+index e0c48fd..4b120da 100644
+--- a/src/wsi/sdl2/wsi_window_sdl2.cpp
++++ b/src/wsi/sdl2/wsi_window_sdl2.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #if defined(DXVK_WSI_SDL2)
+ 
+ #include "../wsi_window.h"
+@@ -163,6 +164,22 @@ namespace dxvk::wsi {
+           VkSurfaceKHR*             pSurface) {
+     SDL_Window* window = fromHwnd(hWindow);
+ 
++#ifdef __ANDROID__
++    /* ATV's Freestyle: com driver importado a instância é do driver novo, não
++       do libvulkan que o SDL carregou; cria a superfície pelo próprio driver,
++       com a janela nativa que o app passa em ATV_ANW (hex). */
++    if (getenv("ATV_VK_GIPA") && getenv("ATV_ANW")) {
++      struct AtvAndroidSurfaceInfo { VkStructureType sType; const void* pNext; uint32_t flags; void* window; };
++      typedef VkResult (VKAPI_PTR *PfnCreate)(VkInstance, const AtvAndroidSurfaceInfo*, const VkAllocationCallbacks*, VkSurfaceKHR*);
++      auto fn = reinterpret_cast<PfnCreate>(pfnVkGetInstanceProcAddr(instance, "vkCreateAndroidSurfaceKHR"));
++      void* anw = reinterpret_cast<void*>((uintptr_t)strtoull(getenv("ATV_ANW"), nullptr, 16));
++      if (fn && anw) {
++        AtvAndroidSurfaceInfo info = { VkStructureType(1000008000), nullptr, 0u, anw };
++        return fn(instance, &info, nullptr, pSurface);
++      }
++    }
++#endif
++
+     return SDL_Vulkan_CreateSurface(window, instance, pSurface)
+          ? VK_SUCCESS
+          : VK_ERROR_OUT_OF_HOST_MEMORY;

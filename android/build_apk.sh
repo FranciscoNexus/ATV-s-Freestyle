@@ -20,6 +20,9 @@ javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.ja
   $(find "$SDL_SRC/android-project/app/src/main/java" -name '*.java') $(find "$HERE/apk/java" -name '*.java') > "$W/javac.log" 2>&1 || { cat "$W/javac.log"; echo "javac falhou"; exit 1; }
 "$BT/d8" --release --min-api 29 --lib "$PLAT" --classpath "$BT/core-lambda-stubs.jar" --output "$W/dex" $(find "$W/classes" -name '*.class')
 cp "$NATIVE/libmain.so" "$SDL_BUILD/libSDL2.so" "$DXVK_BUILD/src/d3d9/libdxvk_d3d9.so" "$W/apk/lib/arm64-v8a/"
+# ganchos do libadrenotools (driver de vídeo importado): precisam ficar na pasta nativa do app
+ADT=${ADT:-/tmp/libadrenotools}
+cp "$ADT"/build/src/hook/lib*.so "$W/apk/lib/arm64-v8a/"
 cp "$W/base.apk" "$W/unaligned.apk"
 (cd "$W/dex" && zip -q -0 "$W/unaligned.apk" classes.dex)
 (cd "$W/apk" && zip -q -9 -r "$W/unaligned.apk" lib) # comprimido: download menor (extractNativeLibs=true)

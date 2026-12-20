@@ -43,7 +43,8 @@ fi
 for f in rt diag imports input_null hlsl_mini overrides gfxpatch xlrt perf; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm.o"
-$CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
+ADT=${ADT:-/tmp/libadrenotools}
+$CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" -I"$ADT/include" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
   -c "$HERE/runtime/d3d9_dxvk.cpp" -o "$OBJ/rt-d3d9_dxvk.o"
-$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections
+$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 "$ADT/build/libadrenotools.a" "$ADT/build/lib/linkernsbypass/liblinkernsbypass.a" $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections
 echo "ok: $OUT/libmain.so"

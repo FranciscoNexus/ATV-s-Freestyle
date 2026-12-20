@@ -696,6 +696,7 @@ static size_t file_io(CPU *c, int wr) {
     if (!h) return (size_t)-1;
     uint32_t ov = ARG(4);
     if (!h->f) { if (ARG(3)) WR32(ARG(3), 0); return 0; }
+    uint64_t dt0 = rt_wait_main ? rt_mono_ns() : 0;
     pthread_mutex_lock(&h->mu);
     if (ov) fseeko(h->f, (off_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)), SEEK_SET);
     else if (wr) fseeko(h->f, 0, SEEK_CUR); /* troca leitura->escrita no mesmo FILE */
@@ -703,6 +704,7 @@ static size_t file_io(CPU *c, int wr) {
     if (!wr && n < ARG(2)) clearerr(h->f);
     if (wr && ov) fflush(h->f);
     pthread_mutex_unlock(&h->mu);
+    if (dt0) RT_WAIT_ADD(RT_W_DISK, rt_mono_ns() - dt0);
     if (ARG(3)) WR32(ARG(3), (uint32_t)n);
     if (ov) {
         WR32(ov, 0); WR32(ov + 4, (uint32_t)n);

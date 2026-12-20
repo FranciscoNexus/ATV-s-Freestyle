@@ -110,7 +110,7 @@ final class SideMenu {
             list.addView(t, lp);
         }
         String[][] rows = { { "Continuar", null }, { "Painel de desempenho", "painel" }, { "Controles", "ctrl" },
-            { "Gráficos", "gfx" }, { "Avançado", "adv" }, { "Extras", "extras" }, { "Sair do jogo", null } };
+            { "Gráficos", "gfx" }, { "Driver", "drv" }, { "Avançado", "adv" }, { "Extras", "extras" }, { "Sair do jogo", null } };
         for (String[] r : rows) {
             final String label = r[0], key = r[1];
             View h = header(label, key);
@@ -187,6 +187,46 @@ final class SideMenu {
         }
         gridRow.addView(c, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
     }
+    /* linha de um driver: nome rolando devagar, chave e lixeira */
+    private void driverRow(Drivers.Info d, boolean on) {
+        LinearLayout r = new LinearLayout(ctx);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(106), 0, px(40), 0);
+        TextView n = text(Drivers.label(d), 38, C_CREAM, false);
+        n.setSingleLine(true);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        n.setMarqueeRepeatLimit(-1);
+        n.setHorizontallyScrolling(true);
+        n.setSelected(true);
+        r.addView(n, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout sw = new LinearLayout(ctx);
+        sw.setGravity(Gravity.CENTER_VERTICAL);
+        sw.setPadding(px(10), 0, px(10), 0);
+        sw.setTag("drv:" + d.id);
+        sw.addView(new Switch(ctx, on, true), new LinearLayout.LayoutParams(px(108), px(62)));
+        sw.setClickable(true);
+        sw.setOnClickListener(v -> { focusKey = "drv:" + d.id; Drivers.setActive(ctx, on ? null : d.id); host.changed("driver"); rebuild(); });
+        addNav(sw);
+        r.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(78)));
+        TextView t = text("🗑", 40, C_CREAM, false);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(px(16), 0, px(16), 0);
+        t.setTag("drvdel:" + d.id);
+        t.setClickable(true);
+        t.setOnClickListener(v -> {
+            new android.app.AlertDialog.Builder(ctx)
+                .setTitle("Desvincular driver")
+                .setMessage("Remover " + Drivers.label(d) + " do app? O arquivo .zip original não é apagado.")
+                .setPositiveButton("Remover", (dl, w) -> { Drivers.remove(ctx, d.id); focusKey = "Driver"; host.changed("driver"); rebuild(); })
+                .setNegativeButton("Cancelar", null).show();
+        });
+        addNav(t);
+        r.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(78)));
+        list.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(84)));
+    }
+    void refresh() { rebuild(); }
+
     private void endGrid(int cols) {
         if (gridRow != null) while (gridRow.getChildCount() < cols) gridRow.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1));
         gridRow = null;
@@ -273,6 +313,15 @@ final class SideMenu {
             endGrid(2);
             sub("Filtro de cor");
             note("Em breve", C_GRAY, 36);
+        } else if (key.equals("drv")) {
+            /* drivers importados: chave liga/desliga (só um ligado; nenhum = do sistema),
+               lixeira para desvincular e + para importar */
+            sub("Drivers importados");
+            note("Todos desligados: driver do sistema. Vale ao reabrir o jogo.", C_GRAY, 30);
+            Drivers.Info act = Drivers.active(ctx);
+            for (Drivers.Info d : Drivers.list(ctx)) driverRow(d, act != null && act.id.equals(d.id));
+            link("drvadd", "+  Importar driver", v -> host.extra("driver_import"));
+            View sp = new View(ctx); list.addView(sp, new LinearLayout.LayoutParams(1, px(12)));
         } else if (key.equals("extras")) {
             link("upd", "Procurar atualização", v -> host.extra("update"));
             link("bug", "Enviar logs e reportar um bug", v -> host.extra("bug"));
@@ -289,6 +338,11 @@ final class SideMenu {
             cell("pacing", pc ? "Ligado" : "Desligado", pc, true, 1, v -> prefs.edit().putBoolean("pacing", !prefs.getBoolean("pacing", false)).apply());
             endGrid(1);
             note("vale ao reabrir o jogo", C_GRAY, 30);
+            sub("DXVK assíncrono (gplasync)");
+            boolean as = prefs.getBoolean("dxvk_async", true);
+            cell("dxvk_async", as ? "Ligado" : "Desligado", as, true, 1, v -> prefs.edit().putBoolean("dxvk_async", !prefs.getBoolean("dxvk_async", true)).apply());
+            endGrid(1);
+            note("menos engasgos com efeitos novos; vale ao reabrir o jogo", C_GRAY, 30);
         }
     }
 
@@ -365,6 +419,7 @@ final class SideMenu {
             case "painel": return "Painel de desempenho";
             case "ctrl": return "Controles";
             case "gfx": return "Gráficos";
+            case "drv": return "Driver";
             case "extras": return "Extras";
             default: return "Avançado";
         }

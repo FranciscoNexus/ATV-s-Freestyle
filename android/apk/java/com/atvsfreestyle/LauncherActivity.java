@@ -32,6 +32,7 @@ import java.io.OutputStream;
      2. pasta onde será criada a pasta "Logs" (ou a padrão do app)
      3. pasta onde será criada a pasta "Save" (ou a padrão do app); o save que
         já existir é copiado para a pasta nova
+     3. Performance e Estabilidade: driver de vídeo importado e pasta de efeitos (opcionais)
      4. pasta do jogo (a que tem o Pure.exe)
      5. preparação, com dicas na tela
    Depois disso abre o jogo direto. Os atalhos do ícone (tocar e segurar)
@@ -39,8 +40,8 @@ import java.io.OutputStream;
 public class LauncherActivity extends Activity {
     static final String PREFS = "atv", KEY_DIR = "pasta_jogo", KEY_SAVE = "pasta_save", KEY_LOGS = "pasta_logs",
                         KEY_SETUP = "passo_a_passo_feito";
-    static final int REQ_GAME = 1, REQ_SAVE = 2, REQ_LOGS = 3;
-    static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_GAME = 3, ST_PREP = 4, ST_TRAD = 5, ST_DUB = 6;
+    static final int REQ_GAME = 1, REQ_SAVE = 2, REQ_LOGS = 3, REQ_FX = 4, REQ_DRV = 5;
+    static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_PERF = 3, ST_GAME = 4, ST_PREP = 5, ST_TRAD = 6, ST_DUB = 7, N_STEPS = 7;
 
     private SharedPreferences prefs;
     private int step = -1;
@@ -142,7 +143,7 @@ public class LauncherActivity extends Activity {
         android.graphics.Point sz = new android.graphics.Point();
         getWindowManager().getDefaultDisplay().getRealSize(sz);
         scrW = Math.max(sz.x, sz.y); scrH = Math.min(sz.x, sz.y);
-        int k = Math.max(1, Math.min(6, s == ST_PERM ? 1 : s));
+        int k = Math.max(1, Math.min(N_STEPS, s == ST_PERM ? 1 : s));
         boolean artRight = (k % 2) == 1;
         android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz" + k, "drawable", getPackageName()), null);
         float sc = Math.min(scrW / 2712f, scrH / 1220f);
@@ -214,6 +215,9 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (!gameOk) { show(ST_GAME); return; }
+        /* 0.45: passo novo (Performance e Estabilidade); quem já tinha feito o
+           passo a passo vê só ele, uma vez */
+        if (!prefs.getBoolean("passo_perf_visto", false)) { single = true; show(ST_PERF); return; }
         /* versão final: falta traduzir (app novo, atualizado ou jogo trocado) */
         if (Recomp.available(this) && !Recomp.ready(this, prefs, dir)) { show(ST_PREP); return; }
         startGame();
@@ -223,8 +227,10 @@ public class LauncherActivity extends Activity {
         if (single) {
             single = false;
             setIntent(new Intent(Intent.ACTION_MAIN));
-            if (step == ST_GAME || prefs.getBoolean(KEY_SETUP, false)) { startGame(); return; }
+            if (step == ST_PERF) prefs.edit().putBoolean("passo_perf_visto", true).apply();
+            if (step == ST_GAME || prefs.getBoolean(KEY_SETUP, false)) { decide(); return; }
         }
+        if (step == ST_PERF) prefs.edit().putBoolean("passo_perf_visto", true).apply();
         if (step < ST_DUB) show(step + 1);
     }
 
@@ -308,7 +314,7 @@ public class LauncherActivity extends Activity {
         box.addView(row, lp);
     }
     private static final String HOLD = "Para trocar esta pasta depois, toque e segure no ícone do jogo.";
-    private String stepLabel(int s) { return single || s == ST_PERM ? "" : "Passo " + s + " de 6"; }
+    private String stepLabel(int s) { return single || s == ST_PERM ? "" : "Passo " + s + " de " + N_STEPS; }
 
     private void show(int s) {
         step = s;
@@ -349,6 +355,9 @@ public class LauncherActivity extends Activity {
                 dir, REQ_GAME);
             break;
         }
+        case ST_PERF:
+            perfStep();
+            break;
         case ST_PREP:
             prepare();
             break;
@@ -384,7 +393,102 @@ public class LauncherActivity extends Activity {
         Button[] b = buttons2("Trocar pasta", false, true, v -> pick(req), single ? "Concluir" : "Próximo passo", true, true, v -> next(), 40);
         b[1].requestFocus();
     }
-    /* passos 5 e 6: ainda não disponíveis */
+    /* passo 3: Performance e Estabilidade (tudo opcional) */
+    private static final String FX_TIP = "Os efeitos visuais são montados enquanto você joga, o que pode causar pequenos engasgos na primeira vez. "
+        + "Eles ficam guardados nesta pasta e, nas próximas vezes, o jogo fica mais rápido e estável. Se você mantiver a pasta, eles são "
+        + "reaproveitados mesmo depois de reinstalar ou atualizar o app. Sem pasta personalizada, o app usa uma pasta interna, que se perde "
+        + "ao reinstalar ou apagar os dados.";
+    private void perfStep() {
+        text("Performance e Estabilidade", 23, Color.WHITE, true);
+        question2("Importar driver de vídeo?");
+        text("Sem driver de vídeo, o jogo usa o driver do sistema.", 13, C_GRAY, false);
+        for (Drivers.Info d : Drivers.list(this)) removableRow(Drivers.label(d), () -> { Drivers.remove(this, d.id); show(step); });
+        plus(v -> pickDriver(this, REQ_DRV));
+        gap(6);
+        question2("Criar ou vincular pasta de efeitos?");
+        text(FX_TIP, 12, C_GRAY, false);
+        File fx = Drivers.fxDir(this);
+        if (fx != null) {
+            removableRow(fx.getAbsolutePath(), () -> { prefs.edit().remove("pasta_efeitos").apply(); show(step); });
+            int n = Drivers.fxCount(fx);
+            text(n > 0 ? "✓ Pasta vinculada: " + n + " efeitos guardados" : "✓ Pasta vinculada (os efeitos aparecem aqui conforme você joga)", 13, Color.rgb(110, 220, 130), false);
+        } else plus(v -> pick(REQ_FX));
+        button(single ? "Concluir" : "Próximo passo", true, v -> next()).requestFocus();
+    }
+    private void question2(String q) {
+        TextView t = text(q + "  (Opcional)", 16, Color.WHITE, true);
+        android.text.SpannableString sp = new android.text.SpannableString(t.getText());
+        int i = q.length();
+        sp.setSpan(new android.text.style.ForegroundColorSpan(Color.rgb(142, 160, 176)), i, sp.length(), 0);
+        sp.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.NORMAL), i, sp.length(), 0);
+        t.setText(sp);
+        t.setPadding(0, (int) (6 * dp), 0, 0);
+    }
+    /* linha com texto e um X para remover */
+    private void removableRow(String label, Runnable onRemove) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(9 * dp); g.setColor(Color.rgb(24, 27, 34)); g.setStroke((int) Math.max(1, dp), Color.rgb(60, 66, 80));
+        row.setBackground(g);
+        row.setPadding((int) (12 * dp), (int) (3 * dp), (int) (4 * dp), (int) (3 * dp));
+        TextView t = new TextView(this);
+        t.setText(label); t.setTextSize(13); t.setTextColor(Color.rgb(235, 238, 245));
+        t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE); t.setMarqueeRepeatLimit(-1); t.setSelected(true);
+        row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView x = new TextView(this);
+        x.setText("✕"); x.setTextSize(16); x.setTextColor(Color.rgb(255, 138, 128)); x.setGravity(Gravity.CENTER);
+        GradientDrawable xg = new GradientDrawable(); xg.setShape(GradientDrawable.OVAL); xg.setColor(Color.rgb(42, 45, 53));
+        x.setBackground(xg);
+        x.setFocusable(true); x.setClickable(true);
+        x.setOnClickListener(v -> onRemove.run());
+        row.addView(x, new LinearLayout.LayoutParams((int) (30 * dp), (int) (30 * dp)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = lp.rightMargin = (int) (8 * dp);
+        lp.topMargin = (int) (5 * dp);
+        box.addView(row, lp);
+    }
+    /* botão redondo "+" */
+    private void plus(View.OnClickListener l) {
+        TextView b = new TextView(this);
+        b.setText("+"); b.setTextSize(26); b.setTextColor(Color.rgb(10, 34, 54)); b.setGravity(Gravity.CENTER);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setIncludeFontPadding(false);
+        GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(C_BLUE);
+        b.setBackground(g);
+        b.setFocusable(true); b.setClickable(true);
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (40 * dp), (int) (40 * dp));
+        lp.gravity = Gravity.CENTER_HORIZONTAL; lp.topMargin = (int) (6 * dp);
+        box.addView(b, lp);
+    }
+    /* seletor de arquivo .zip do driver (também usado pelo menu do jogo) */
+    static void pickDriver(Activity a, int req) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+        if (a instanceof LauncherActivity) ((LauncherActivity) a).waiting = true;
+        try { a.startActivityForResult(i, req); }
+        catch (Exception e) { Toast.makeText(a, "Não consegui abrir o seletor de arquivos.", Toast.LENGTH_LONG).show(); }
+    }
+    /* importa em segundo plano; o novo driver já fica ligado */
+    static void importDriver(Activity a, Uri uri, Runnable done) {
+        Toast.makeText(a, "Importando o driver…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String err = null; Drivers.Info d = null;
+            try { d = Drivers.importZip(a, uri); Drivers.setActive(a, d.id); } catch (Exception e) { err = e.getMessage(); }
+            final String fe = err; final Drivers.Info fd = d;
+            a.runOnUiThread(() -> {
+                if (fe != null) new android.app.AlertDialog.Builder(a).setTitle("Driver não importado").setMessage(fe).setPositiveButton("OK", null).show();
+                else Toast.makeText(a, "Driver importado e ligado: " + Drivers.label(fd), Toast.LENGTH_LONG).show();
+                if (done != null) done.run();
+            });
+        }).start();
+    }
+
+    /* passos 6 e 7: ainda não disponíveis */
     private void question(String title, String q, String tip, String go, View.OnClickListener l) {
         text(title, 25, Color.WHITE, true);
         text(q, 17, Color.WHITE, false).setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -406,6 +510,8 @@ public class LauncherActivity extends Activity {
         "O menu lateral abre com o Select do controle ou tocando na borda esquerda da tela.",
         "No menu lateral você liga o painel de desempenho (FPS, CPU, GPU e temperatura) e escolhe linha ou coluna.",
         "No menu lateral você escolhe o desenho dos botões na tela: Xbox, PlayStation ou automático.",
+        "Em Driver, no menu lateral, você liga, desliga, importa e remove drivers de vídeo. Com todos desligados, o jogo usa o driver do sistema.",
+        "Os efeitos visuais montados enquanto você joga ficam guardados na pasta de efeitos: da segunda vez em diante o jogo engasga menos.",
     };
     private int prepGen;
     private void prepare() {
@@ -541,6 +647,7 @@ public class LauncherActivity extends Activity {
         super.onActivityResult(req, res, data);
         /* "waiting" continua ligado: o onResume que vem logo depois só redesenha o passo atual */
         if (res != RESULT_OK || data == null || data.getData() == null) return; /* fica no mesmo passo */
+        if (req == REQ_DRV) { importDriver(this, data.getData(), () -> show(step)); return; }
         String path = treeToPath(data.getData());
         if (path == null) { Toast.makeText(this, "Não consegui usar essa pasta.", Toast.LENGTH_LONG).show(); return; }
         File dir = new File(path);
@@ -566,6 +673,13 @@ public class LauncherActivity extends Activity {
                     })
                     .show();
             }
+        } else if (req == REQ_FX) {
+            /* pasta que já tem efeitos guardados (ou que já se chama Efeitos) é usada
+               como está; senão cria a subpasta Efeitos dentro dela */
+            File fx = Drivers.fxCount(dir) > 0 ? dir : sub(dir, "Efeitos");
+            if (!fx.isDirectory() && !fx.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Efeitos aí.", Toast.LENGTH_LONG).show(); return; }
+            prefs.edit().putString("pasta_efeitos", fx.getAbsolutePath()).apply();
+            show(step);
         } else if (req == REQ_LOGS) {
             File logs = sub(dir, "Logs");
             if (!logs.isDirectory() && !logs.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Logs aí.", Toast.LENGTH_LONG).show(); return; }
@@ -655,6 +769,22 @@ public class LauncherActivity extends Activity {
                 return;
             }
         }
+        /* o jogo fechou cedo na última vez com um driver importado: oferece voltar ao do sistema */
+        String bad = Drivers.crashedId(this);
+        Drivers.Info act = Drivers.active(this);
+        if (bad != null && act != null && bad.equals(act.id)) {
+            Drivers.clearTry(this);
+            new android.app.AlertDialog.Builder(this)
+                .setTitle("O jogo fechou ao abrir")
+                .setMessage("Na última vez o jogo fechou logo ao abrir com o driver de vídeo " + Drivers.label(act)
+                    + ". Quer voltar para o driver do sistema?\n\nVocê pode trocar de driver depois em Driver, no menu lateral do jogo.")
+                .setCancelable(false)
+                .setPositiveButton("Voltar ao driver do sistema", (dl, w) -> { Drivers.setActive(this, null); startGame(); })
+                .setNegativeButton("Tentar de novo", (dl, w) -> startGame())
+                .show();
+            return;
+        }
+        Drivers.clearTry(this);
         Intent i = new Intent(this, MainActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(i);

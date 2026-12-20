@@ -754,14 +754,66 @@ static void frame_log(double ft_ms) {
 #ifdef __ANDROID__
 extern "C" JNIEXPORT jdouble JNICALL Java_com_atvsfreestyle_HudOverlay_nativeNow(JNIEnv *, jclass) { return diag_now(); }
 #endif
+/* ---------- engasgos e efeitos montados ----------
+   Contadores da DXVK (patch nosso): 0 montados na hora (travam), 1 ns nisso,
+   2 mandados para montar em paralelo (async), 3 montados no total, 4 ns no
+   total, 5 montados do arquivo de efeitos guardados. */
+extern "C" void atv_dxvk_pipe_stats(uint64_t *out);
+static void stutter_check(double ft_ms) {
+    static double avg = 0; static uint64_t pp[6], pw[RT_WAIT_N]; static unsigned n_log;
+    uint64_t p[6]; atv_dxvk_pipe_stats(p);
+    uint64_t w[RT_WAIT_N];
+    for (int k = 0; k < RT_WAIT_N; k++) w[k] = __atomic_load_n(&rt_wait_ns[k], __ATOMIC_RELAXED);
+    bool longf = avg > 0 && ft_ms > 40.0 && ft_ms > avg * 2.0 && ft_ms > avg + 20.0;
+    if (longf && n_log < 3000) {
+        n_log++;
+        double dw[RT_WAIT_N];
+        for (int k = 0; k < RT_WAIT_N; k++) dw[k] = (w[k] - pw[k]) / 1e6;
+        unsigned sync_n = (unsigned)(p[0] - pp[0]), async_n = (unsigned)(p[2] - pp[2]), tot_n = (unsigned)(p[3] - pp[3]), cache_n = (unsigned)(p[5] - pp[5]);
+        double sync_ms = (p[1] - pp[1]) / 1e6, tot_ms = (p[4] - pp[4]) / 1e6;
+        /* causa provável: o maior pedaço medido */
+        struct { const char *nome; double v; } c[] = {
+            { "efeito montado na hora", sync_ms }, { "som (FMOD)", dw[RT_W_FMODCALL] + dw[RT_W_FMODLOCK] },
+            { "espera de thread do jogo", dw[RT_W_WAIT] + dw[RT_W_CS] }, { "entrega à tela (GPU)", dw[RT_W_PRESENT] },
+            { "leitura de disco", dw[RT_W_DISK] }, { "sleep", dw[RT_W_SLEEP] } };
+        int best = 0; for (int i = 1; i < 6; i++) if (c[i].v > c[best].v) best = i;
+        const char *causa = c[best].v >= ft_ms * 0.25 ? c[best].nome : (tot_n ? "efeitos montados em outra thread" : "processamento do jogo");
+        diag("engasgo", "quadro %.0f ms (normal %.0f ms) | provável: %s | efeitos: na hora %u (%.1f ms), em paralelo %u, montados %u (%.1f ms), do arquivo %u | som %.1f | threads %.1f | tela %.1f | disco %.1f",
+             ft_ms, avg, causa, sync_n, sync_ms, async_n, tot_n, tot_ms, cache_n,
+             dw[RT_W_FMODCALL] + dw[RT_W_FMODLOCK], dw[RT_W_WAIT] + dw[RT_W_CS], dw[RT_W_PRESENT], dw[RT_W_DISK]);
+    }
+    if (ft_ms < 1000) avg = avg > 0 ? avg * 0.95 + ft_ms * 0.05 : ft_ms;
+    memcpy(pp, p, sizeof p); memcpy(pw, w, sizeof w);
+    /* efeitos montados: no carregamento (até começar a corrida) e durante a corrida */
+    static int prev_racing = -1; static uint64_t at_start[6];
+    int st = rt_race_state_raw();
+    int racing = st >= 0 && st != 255;
+    if (racing != prev_racing) {
+        if (racing) {
+            diag("efeitos", "corrida começou | efeitos até aqui: montados %llu (%.0f ms), do arquivo guardado %llu, na hora %llu, em paralelo %llu",
+                 (unsigned long long)p[3], p[4] / 1e6, (unsigned long long)p[5], (unsigned long long)p[0], (unsigned long long)p[2]);
+            memcpy(at_start, p, sizeof p);
+        } else if (prev_racing == 1) {
+            diag("efeitos", "corrida terminou | montados durante a corrida %llu (%.0f ms), na hora %llu (%.0f ms), em paralelo %llu",
+                 (unsigned long long)(p[3] - at_start[3]), (p[4] - at_start[4]) / 1e6, (unsigned long long)(p[0] - at_start[0]),
+                 (p[1] - at_start[1]) / 1e6, (unsigned long long)(p[2] - at_start[2]));
+        }
+        prev_racing = racing;
+    }
+}
 static void after_present(IDirect3DDevice9 *dev) {
     g_frame++;
+    if (g_frame == 300) {
+        const char *ok = getenv("ATV_DRIVER_OKFILE");
+        if (ok && *ok) { FILE *f = fopen(ok, "w"); if (f) { fputs("ok\n", f); fclose(f); } }
+    }
     {
         static Uint64 prev; Uint64 now = SDL_GetPerformanceCounter();
         if (prev) {
             double ft = (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency();
             g_ft[g_ft_pos % FT_N] = (float)ft; g_ft_pos++;
             frame_log(ft);
+            stutter_check(ft);
         }
         prev = now; g_ft_last_ms = SDL_GetTicks64();
     }
@@ -777,7 +829,9 @@ static void after_present(IDirect3DDevice9 *dev) {
         if (!last) { last = now; lastf = g_frame; }
         else if (now - last >= 5000) {
             char snd[200] = "-"; if (ds_diag_state) ds_diag_state(snd, sizeof snd);
-            diag("estado", "%.1f fps | seções críticas %u | som: %s", (g_frame - lastf) * 1000.0 / (double)(now - last), rt_cs_count(), snd);
+            uint64_t ps[6]; atv_dxvk_pipe_stats(ps);
+            diag("estado", "%.1f fps | seções críticas %u | som: %s | efeitos montados %llu (do arquivo %llu, na hora %llu, paralelo %llu)", (g_frame - lastf) * 1000.0 / (double)(now - last), rt_cs_count(), snd,
+                 (unsigned long long)ps[3], (unsigned long long)ps[5], (unsigned long long)ps[0], (unsigned long long)ps[2]);
             {   /* onde a thread que desenha ficou parada nesses 5 s (ms por quadro) */
                 static uint64_t prevw[RT_WAIT_N];
                 double nf = g_frame > lastf ? (double)(g_frame - lastf) : 1.0, w[RT_WAIT_N], tot = 0;
@@ -786,8 +840,8 @@ static void after_present(IDirect3DDevice9 *dev) {
                 double ft = (double)(now - last) / nf;
                 char top[200]; rt_cs_top(top, sizeof top);
                 char wtop[360]; rt_wait_top(wtop, sizeof wtop);
-                diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s | esperas em: %s",
-                     ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
+                diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f, disco %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s | esperas em: %s",
+                     ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], w[RT_W_DISK], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
             }
             last = now; lastf = g_frame;
         }
@@ -1237,11 +1291,46 @@ static uint32_t make_xbuffer(const void *data, uint32_t size) {
     return o;
 }
 
+/* ---------- driver de vídeo importado pelo usuário (libadrenotools) ----------
+   O app (Java) passa ATV_DRIVER_DIR (pasta interna com o .so do driver),
+   ATV_DRIVER_NAME (nome do .so), ATV_DRIVER_LABEL (nome para o log) e
+   ATV_NATIVE_LIB_DIR (onde ficam os ganchos do adrenotools). Abre o driver,
+   e passa à DXVK o vkGetInstanceProcAddr dele (ATV_VK_GIPA) e a janela nativa
+   (ATV_ANW) para ela criar a superfície pelo driver novo. Se falhar, segue
+   com o driver do sistema. */
+#ifdef __ANDROID__
+#include <SDL2/SDL_syswm.h>
+#include <dlfcn.h>
+#include <adrenotools/driver.h>
+static void load_custom_driver(void) {
+    const char *dir = getenv("ATV_DRIVER_DIR"), *name = getenv("ATV_DRIVER_NAME"), *hook = getenv("ATV_NATIVE_LIB_DIR");
+    const char *label = getenv("ATV_DRIVER_LABEL");
+    if (!dir || !*dir || !name || !*name || !hook) { diag("driver", "driver de vídeo: do sistema"); return; }
+    std::string d = std::string(dir) + "/";
+    void *h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hook, d.c_str(), name, nullptr, nullptr);
+    void *gipa = h ? dlsym(h, "vkGetInstanceProcAddr") : nullptr;
+    SDL_SysWMinfo wi; SDL_VERSION(&wi.version);
+    void *anw = (g_window && SDL_GetWindowWMInfo(g_window, &wi)) ? (void *)wi.info.android.window : nullptr;
+    if (!gipa || !anw) {
+        diag("driver", "driver importado \"%s\" não abriu (%s); usando o driver do sistema", label ? label : name, !h ? dlerror() : !gipa ? "sem vkGetInstanceProcAddr" : "sem janela nativa");
+        return;
+    }
+    char buf[32];
+    snprintf(buf, sizeof buf, "%llx", (unsigned long long)(uintptr_t)gipa); setenv("ATV_VK_GIPA", buf, 1);
+    snprintf(buf, sizeof buf, "%llx", (unsigned long long)(uintptr_t)anw); setenv("ATV_ANW", buf, 1);
+    diag("driver", "driver de vídeo importado: %s (%s)", label ? label : name, name);
+}
+#endif
+
 /* ---------- funções exportadas: d3d9.dll / d3dx9_38.dll ---------- */
 extern "C" IDirect3D9 *WINAPI Direct3DCreate9(UINT);
 static void x_Direct3DCreate9(CPU *c) {
     init_bridge();
     host_window(); /* o DXVK pergunta ao SDL as extensões Vulkan */
+#ifdef __ANDROID__
+    { static bool once; if (!once) { once = true; load_custom_driver();
+        diag("dxvk", "DXVK assíncrono (gplasync): %s", getenv("DXVK_ASYNC") && !strcmp(getenv("DXVK_ASYNC"), "0") ? "desligado" : "ligado"); } }
+#endif
     IDirect3D9 *d = nullptr;
     try {
         d = Direct3DCreate9(ARG(0));

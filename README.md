@@ -47,10 +47,41 @@ O app precisa da **pasta já instalada** (a que tem o `Pure.exe` e a pasta
 instalador do Windows com os arquivos compactados. Instale o jogo num PC e
 copie a pasta instalada para o celular.
 
+## Performance e Estabilidade (passo 3)
+
+![Passo 3: Performance e Estabilidade](docs/img/passo3-performance.jpg)
+
+O terceiro passo tem duas opções, e as duas podem ficar em branco:
+
+**Importar driver de vídeo (opcional).** Sem driver importado, o jogo usa o
+driver de vídeo do sistema. Com o botão **+** você importa um driver no
+formato `.zip` usado pelos emuladores e pelo Winlator (um `meta.json` e o
+arquivo `.so` do driver), por exemplo o Turnip para Adreno. Dá para importar
+vários. Depois, em **Driver** no menu lateral do jogo, cada driver tem uma
+chave liga/desliga (só um ligado por vez; todos desligados = driver do
+sistema), a lixeira para desvincular e o **+** para importar mais. Se o jogo
+fechar logo ao abrir com um driver importado, na abertura seguinte o app
+oferece voltar para o driver do sistema.
+
+**Criar ou vincular pasta de efeitos (opcional).** Os efeitos visuais são
+montados enquanto você joga, o que pode causar pequenos engasgos na primeira
+vez. Eles ficam guardados nesta pasta e, nas próximas vezes, o jogo fica mais
+rápido e estável. A pasta fica fora do app: desinstalar, atualizar ou apagar
+os dados **não** apaga os efeitos, e versões futuras do app reaproveitam a
+mesma pasta, sem montar tudo de novo, desde que você guarde a pasta e aponte
+para ela neste passo. Sem pasta personalizada, o app usa uma pasta interna,
+que se perde ao reinstalar ou apagar os dados.
+
+Também em **Avançado**, no menu lateral: **DXVK assíncrono (gplasync)**,
+ligado por padrão. Com ele, um efeito novo é montado em paralelo em vez de
+travar o quadro (o efeito pode faltar por uma fração de segundo na primeira
+vez).
+
 ## Saves: numa pasta que você escolhe, e nunca apagados
 
-Na primeira abertura, o passo a passo pede três pastas: a dos **Logs**, a do
-**Save** e a do **jogo** (a que tem o `Pure.exe`). Na pasta que você indicar
+Na primeira abertura, o passo a passo pede as pastas dos **Logs** e do
+**Save**, mostra o passo **Performance e Estabilidade** (opcional) e pede a
+pasta do **jogo** (a que tem o `Pure.exe`). Na pasta que você indicar
 para o save, o app cria uma pasta chamada **`Save`** com o progresso e as
 configurações do jogo. Pode ser qualquer pasta do celular, por exemplo
 `ATVsFreestyle/`, ao lado da pasta do jogo.
@@ -152,6 +183,12 @@ O executável esperado está descrito em "Qual versão do jogo é necessária".
 - O código gerado em `build/` é derivado do jogo e **nunca** é versionado.
 - Ícone do APK: `android/icon/`.
 
+## Créditos de código de terceiros
+
+- [DXVK](https://github.com/doitsujin/dxvk) 2.6.2 (zlib) com o patch
+  [dxvk-gplasync](https://gitlab.com/Ph42oN/dxvk-gplasync) (`android/dxvk-gplasync-2.6.2-1.patch`).
+- [libadrenotools](https://github.com/bylaws/libadrenotools) (BSD-2-Clause), para carregar o driver de vídeo importado.
+
 ## Créditos das imagens do passo a passo
 
 As silhuetas do passo a passo de instalação são preenchidas com fotos de
@@ -162,7 +199,8 @@ Ubuntu Budgie. Nenhuma imagem do jogo vai no APK.
 |---|---|---|
 | 1 | boats (tingida de sépia) | Quangpraha |
 | 2 | outdoor mineral pool | Brodie Vissers |
-| 3 | sea coast | Pasquale Vitiello |
-| 4 | trakking | Pitchanok |
-| 5 | foggy mountain ridge | Rosan Harmens |
-| 6 | sundown beach | Quino Al |
+| 3 | forest road (com uma poça e respingos pintados) | Monika Murren |
+| 4 | sea coast | Pasquale Vitiello |
+| 5 | trakking | Pitchanok |
+| 6 | foggy mountain ridge | Rosan Harmens |
+| 7 | sundown beach | Quino Al |

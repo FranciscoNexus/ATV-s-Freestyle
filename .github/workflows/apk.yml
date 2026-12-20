@@ -35,7 +35,7 @@ jobs:
             work/dxvk-build
             work/capstone
             work/cs-pic
-          key: deps-${{ hashFiles('android/dxvk-2.6.2-android.patch', 'android/ci_build.sh') }}
+          key: deps-${{ hashFiles('android/dxvk-2.6.2-android.patch', 'android/dxvk-gplasync-2.6.2-1.patch', 'android/ci_build.sh') }}
       - name: Compilar
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |

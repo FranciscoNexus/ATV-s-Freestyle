@@ -56,6 +56,20 @@ public class MainActivity extends SDLActivity {
             /* 0.29 deixou "Ritmo estável" salvo como ligado; a partir da 0.31 começa desligado */
             if (prefs.getInt("pacing_ver", 0) < 31) prefs.edit().putBoolean("pacing", false).putInt("pacing_ver", 31).apply();
             android.system.Os.setenv("ATV_PACING", prefs.getBoolean("pacing", false) ? "1" : "0", true);
+            android.system.Os.setenv("DXVK_ASYNC", prefs.getBoolean("dxvk_async", true) ? "1" : "0", true);
+            /* pasta de efeitos escolhida no passo 3 (senão a DXVK usa a pasta interna do app) */
+            File fx = Drivers.fxDir(this);
+            if (fx != null && (fx.isDirectory() || fx.mkdirs()) && fx.canWrite()) android.system.Os.setenv("DXVK_STATE_CACHE_PATH", fx.getAbsolutePath(), true);
+            /* driver de vídeo importado (libadrenotools) */
+            Drivers.Info drv = Drivers.active(this);
+            android.system.Os.setenv("ATV_NATIVE_LIB_DIR", getApplicationInfo().nativeLibraryDir, true);
+            if (drv != null) {
+                android.system.Os.setenv("ATV_DRIVER_DIR", new File(Drivers.root(this), drv.id).getAbsolutePath(), true);
+                android.system.Os.setenv("ATV_DRIVER_NAME", drv.lib, true);
+                android.system.Os.setenv("ATV_DRIVER_LABEL", Drivers.label(drv), true);
+                android.system.Os.setenv("ATV_DRIVER_OKFILE", Drivers.okFile(this).getAbsolutePath(), true);
+                Drivers.markTry(this, drv);
+            } else { android.system.Os.unsetenv("ATV_DRIVER_DIR"); android.system.Os.unsetenv("ATV_DRIVER_NAME"); }
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
             int tier = Hardware.tier(this, prefs);
             android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
@@ -216,7 +230,16 @@ public class MainActivity extends SDLActivity {
             if (zip != null) toast("Logs juntados em Download/" + zip + " para anexar");
         } else if (what.equals("credits")) {
             openUrl(REPO + "#readme");
+        } else if (what.equals("driver_import")) {
+            LauncherActivity.pickDriver(this, REQ_DRIVER);
         }
+    }
+    static final int REQ_DRIVER = 77;
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_DRIVER && res == RESULT_OK && data != null && data.getData() != null)
+            LauncherActivity.importDriver(this, data.getData(), () -> { if (side != null) side.refresh(); toast("O driver novo vale ao reabrir o jogo"); });
     }
     /* junta a pasta Logs (atual e anteriores) num .zip em Download */
     private String zipLogs() {

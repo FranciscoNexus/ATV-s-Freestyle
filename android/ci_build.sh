@@ -30,7 +30,8 @@ PC
 # DXVK 2.6.2 + patch
 if [ ! -d "$W/dxvk262" ]; then
   git clone -q --depth 1 -b v2.6.2 --recurse-submodules --shallow-submodules https://github.com/doitsujin/dxvk.git "$W/dxvk262"
-  (cd "$W/dxvk262" && git apply "$R/android/dxvk-2.6.2-android.patch")
+  # gplasync (montagem de efeitos em paralelo, opção no menu) e depois o nosso patch do Android
+  (cd "$W/dxvk262" && git apply "$R/android/dxvk-gplasync-2.6.2-1.patch" && git apply "$R/android/dxvk-2.6.2-android.patch")
 fi
 cat > "$W/android-arm64.txt" <<CROSS
 [binaries]
@@ -61,6 +62,18 @@ if [ ! -f "$W/cs-pic/libcapstone.a" ]; then
     -DCAPSTONE_ARCHITECTURE_DEFAULT=OFF -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_BUILD_TESTS=OFF -DCAPSTONE_BUILD_CSTOOL=OFF >/dev/null
   ninja -C "$W/cs-pic" >/dev/null
 fi
+
+# libadrenotools (driver de vídeo importado pelo usuário)
+if [ ! -d "$W/libadrenotools" ]; then
+  git clone -q https://github.com/bylaws/libadrenotools.git "$W/libadrenotools"
+  (cd "$W/libadrenotools" && git checkout -q 8fae8ce && git submodule update -q --init --recursive)
+fi
+if [ ! -f "$W/libadrenotools/build/libadrenotools.a" ]; then
+  cmake -S "$W/libadrenotools" -B "$W/libadrenotools/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=29 -DCMAKE_BUILD_TYPE=Release >/dev/null
+  ninja -C "$W/libadrenotools/build" >/dev/null
+fi
+export ADT="$W/libadrenotools"
 
 # libmain (tradutor no aparelho) e APK
 export NDK SDL_SRC="$W/SDL2" SDL_BUILD="$W/sdl-build" DXVK_SRC="$W/dxvk262" DXVK_BUILD="$W/dxvk-build"
