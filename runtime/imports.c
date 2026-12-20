@@ -1665,7 +1665,7 @@ static const char *ws2_ordinal(const char *dll, const char *name) {
 /* Vídeos Bink: o jogo abre e fecha cada vídeo pelo binkw32 recompilado.
    Contamos os vídeos abertos (o aviso "Press ESC to skip" só aparece com um
    vídeo na tela) e anotamos o nome no diag.log. */
-static uint32_t bink_open_ex, bink_close_ex, bink_frame_ex;
+static uint32_t bink_open_ex, bink_close_ex, bink_frame_ex, bink_track_ex, bink_mix_ex;
 static _Atomic int bink_open_n;
 static _Atomic uint64_t bink_last_frame;
 /* 1 enquanto um vídeo está sendo decodificado (último quadro há menos de 0,4 s) */
@@ -1680,7 +1680,7 @@ static void bink_open_hook(CPU *c) {
         snprintf(nm, sizeof nm, "%s", b);
     }
     rt_call(c, bink_open_ex);
-    if (c->eax) { int k = ++bink_open_n; diag("vídeo", "abriu %s (%d aberto%s)", nm, k, k > 1 ? "s" : ""); }
+    if (c->eax) { int k = ++bink_open_n; diag("vídeo", "abriu %s (%d aberto%s, flags %08x)", nm, k, k > 1 ? "s" : "", fl); }
     else diag("vídeo", "não abriu %s", nm);
 }
 static void bink_close_hook(CPU *c) {
@@ -1690,6 +1690,23 @@ static void bink_close_hook(CPU *c) {
     bink_last_frame = 0;
     diag("vídeo", "fechou (%d aberto%s)", (int)bink_open_n, bink_open_n == 1 ? "" : "s");
 }
+/* faixas de som pedidas ao Bink (vídeos com narração têm uma faixa por
+   idioma): anota no diag.log para achar o narrador que some */
+static void bink_track_hook(CPU *c) {
+    uint32_t n = ARG(0), p = ARG(1);
+    char b[160] = ""; size_t o = 0;
+    for (uint32_t i = 0; i < n && i < 16 && p; i++) o += snprintf(b + o, sizeof b - o, " %u", RD32(p + 4 * i));
+    diag("vídeo", "faixas de som pedidas: %u [%s ]", n, b);
+    rt_call(c, bink_track_ex);
+}
+static void bink_mix_hook(CPU *c) {
+    uint32_t tr = ARG(1), bins = ARG(2), vols = ARG(3), n = ARG(4);
+    char b[200] = ""; size_t o = 0;
+    for (uint32_t i = 0; i < n && i < 8; i++)
+        o += snprintf(b + o, sizeof b - o, " %u:%d", bins ? RD32(bins + 4 * i) : 0, vols ? (int)RD32(vols + 4 * i) : -1);
+    diag("vídeo", "mistura da faixa %u: %u saídas [%s ]", tr, n, b);
+    rt_call(c, bink_mix_ex);
+}
 uint32_t imp_register_host(const char *dll, const char *name, ImpFn fn, uint32_t data);
 
 uint32_t imp_register(const char *dll, const char *name) {
@@ -1698,6 +1715,8 @@ uint32_t imp_register(const char *dll, const char *name) {
         if (!strcmp(name, "_BinkOpen@8")) { bink_open_ex = ex; return imp_register_host(dll, name, bink_open_hook, 0); }
         if (!strcmp(name, "_BinkDoFrame@4")) { bink_frame_ex = ex; return imp_register_host(dll, name, bink_frame_hook, 0); }
         if (!strcmp(name, "_BinkClose@4")) { bink_close_ex = ex; return imp_register_host(dll, name, bink_close_hook, 0); }
+        if (!strcmp(name, "_BinkSetSoundTrack@8")) { bink_track_ex = ex; return imp_register_host(dll, name, bink_track_hook, 0); }
+        if (!strcmp(name, "_BinkSetMixBinVolumes@20")) { bink_mix_ex = ex; return imp_register_host(dll, name, bink_mix_hook, 0); }
     }
     if (ex) return ex;
     name = ws2_ordinal(dll, name);
