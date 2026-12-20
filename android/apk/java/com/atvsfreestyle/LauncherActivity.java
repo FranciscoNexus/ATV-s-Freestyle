@@ -398,7 +398,7 @@ public class LauncherActivity extends Activity {
     /* ---------- recompilação com dicas ---------- */
     private static final String[] TIPS = {
         "Toque e segure no ícone do jogo e escolha Criar Atalho para fazer um atalho com ícone e nome do seu jeito.",
-        "Seu save nunca é apagado. Se a pasta escolhida já tiver um Save, ele vira Save_Old (depois Save_Old2, Save_Old3...) e o jogo começa um save novo. Para voltar a um save antigo, com o jogo fechado, renomeie a pasta atual e deixe só \"Save\" no nome da que você quer.",
+        "Seu save nunca é apagado. Se a pasta escolhida já tiver um Save, o app pergunta se você quer continuar com ele ou começar um jogo novo; no jogo novo o antigo vira Save_Old (depois Save_Old2, Save_Old3...). Para voltar a um save antigo, com o jogo fechado, renomeie a pasta atual e deixe só \"Save\" no nome da que você quer.",
         "Para fazer backup do seu progresso, é só copiar a pasta Save para outro lugar.",
         "Atualizar, reinstalar ou apagar os dados do app não apaga o save, porque ele fica na pasta que você escolheu.",
         "Para trocar a pasta do jogo, do save ou dos logs depois, toque e segure no ícone do jogo.",
@@ -573,17 +573,33 @@ public class LauncherActivity extends Activity {
             picked();
         } else if (req == REQ_SAVE) {
             File save = sub(dir, "Save");
-            /* Passo a passo de novo (app novo ou "Apagar dados"): uma pasta Save
-               que já exista ali não é apagada nem misturada; vira Save_Old,
-               Save_Old2, ... e o jogo começa um save novo. Para voltar a um save
-               antigo basta renomear a pasta dele para "Save". */
-            String renamed = null;
+            /* Passo a passo de novo (app novo, reinstalado ou "Apagar dados"): se a
+               pasta já tiver um Save, a pessoa escolhe continuar com ele ou começar
+               um jogo novo. No jogo novo o Save antigo não é apagado: vira Save_Old,
+               Save_Old2, ... */
             if (!prefs.getBoolean(KEY_SETUP, false) && save.isDirectory() && !isEmpty(save)) {
-                File o = new File(save.getParentFile(), "Save_Old");
-                for (int k = 2; o.exists(); k++) o = new File(save.getParentFile(), "Save_Old" + k);
-                if (save.renameTo(o)) { renamed = o.getName(); save = new File(save.getParentFile(), "Save"); }
-                else { Toast.makeText(this, "Não consegui renomear a pasta Save antiga.", Toast.LENGTH_LONG).show(); return; }
+                final File found = save;
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle("Encontrei um save anterior")
+                    .setMessage("Esta pasta já tem um save do jogo. Quer continuar de onde parou ou começar um jogo novo?\n\n"
+                        + "No jogo novo o save antigo não é apagado: ele é guardado como Save_Old.")
+                    .setCancelable(false)
+                    .setPositiveButton("Continuar o save", (d, w) -> useSave(found, null))
+                    .setNegativeButton("Começar novo jogo", (d, w) -> {
+                        File o = new File(found.getParentFile(), "Save_Old");
+                        for (int k = 2; o.exists(); k++) o = new File(found.getParentFile(), "Save_Old" + k);
+                        if (found.renameTo(o)) useSave(new File(found.getParentFile(), "Save"), o.getName());
+                        else Toast.makeText(this, "Não consegui renomear a pasta Save antiga.", Toast.LENGTH_LONG).show();
+                    })
+                    .show();
+                return;
             }
+            useSave(save, null);
+        }
+    }
+
+    private void useSave(File save, String renamed) {
+        {
             if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Save aí.", Toast.LENGTH_LONG).show(); return; }
             File old = saveDir(this);
             int copied = 0;
@@ -591,7 +607,7 @@ public class LauncherActivity extends Activity {
                 copied = copyTree(old, save);
             prefs.edit().putString(KEY_SAVE, save.getAbsolutePath()).apply();
             if (renamed != null)
-                Toast.makeText(this, "A pasta Save que já existia virou " + renamed + ". Um save novo foi criado.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "O save antigo foi guardado como " + renamed + ". Um jogo novo vai começar.", Toast.LENGTH_LONG).show();
             else Toast.makeText(this, copied > 0 ? "Save copiado para " + save.getAbsolutePath() + " (" + copied + " arquivos)"
                                             : "Save em " + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
             picked();
