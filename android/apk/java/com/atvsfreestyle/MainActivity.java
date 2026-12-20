@@ -33,8 +33,6 @@ public class MainActivity extends SDLActivity {
     private HudOverlay hud;
     private TouchControls touch;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-    private LinearLayout menu;
-    private TextView hudItem;
     private boolean menuOpen;
     private float dp;
     private SharedPreferences prefs;
@@ -45,6 +43,7 @@ public class MainActivity extends SDLActivity {
         String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
         File logs = LauncherActivity.logsDir(this);
         logs.mkdirs();
+        keepOldLogs(logs);
         File save = LauncherActivity.saveDir(this);
         save.mkdirs();
         try {
@@ -89,7 +88,8 @@ public class MainActivity extends SDLActivity {
         } catch (Throwable e) { touch = null; }
         try {
             hud = new HudOverlay(this);
-            hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
+            hud.setMask(prefs.getInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0));
+            hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
             addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
             hud.setColumn(prefs.getBoolean("hud_col", false));
@@ -129,114 +129,93 @@ public class MainActivity extends SDLActivity {
         return v;
     }
 
-    private TextView item(String text, View.OnClickListener l) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextColor(Color.WHITE);
-        t.setTextSize(17);
-        int p = (int) (14 * dp);
-        t.setPadding(p, p, p, p);
-        t.setFocusable(true);
-        t.setClickable(true);
-        GradientDrawable sel = new GradientDrawable();
-        sel.setCornerRadius(8 * dp);
-        sel.setColor(Color.TRANSPARENT);
-        t.setBackground(sel);
-        t.setOnClickListener(l);
-        menu.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return t;
+    /* 0.43: abrir o jogo não apaga mais o teste anterior. Os arquivos da
+       abertura anterior vão para Logs/Anteriores/<data e hora>; ficam as 3
+       últimas. A abertura atual continua gravando direto em Logs. */
+    private static void keepOldLogs(File logs) {
+        try {
+            File[] fs = logs.listFiles(File::isFile);
+            if (fs == null || fs.length == 0) return;
+            long newest = 0;
+            for (File f : fs) newest = Math.max(newest, f.lastModified());
+            File old = new File(logs, "Anteriores");
+            String name = new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", java.util.Locale.ROOT).format(new java.util.Date(newest));
+            File dst = new File(old, name);
+            dst.mkdirs();
+            for (File f : fs) if (!f.renameTo(new File(dst, f.getName()))) f.delete();
+            File[] ds = old.listFiles(File::isDirectory);
+            if (ds != null && ds.length > 3) {
+                java.util.Arrays.sort(ds, (x, y) -> x.getName().compareTo(y.getName()));
+                for (int i = 0; i < ds.length - 3; i++) deleteTree(ds[i]);
+            }
+        } catch (Throwable e) { }
+    }
+    private static void deleteTree(File f) {
+        File[] c = f.listFiles();
+        if (c != null) for (File x : c) deleteTree(x);
+        f.delete();
     }
 
+    /* menu lateral novo (0.43): ver SideMenu */
+    private SideMenu side;
+    private int hudMask() { return prefs.getInt("hud_mask", 0xFF); }
+    private boolean hudVisible() { return hudMask() != 0; }
     private void buildMenu() {
-        menu = new LinearLayout(this);
-        menu.setOrientation(LinearLayout.VERTICAL);
-        int p = (int) (16 * dp);
-        menu.setPadding(p, p, p, p);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(235, 20, 22, 26));
-        menu.setBackground(bg);
-        TextView title = new TextView(this);
-        title.setText("ATV's Freestyle");
-        title.setTextColor(Color.rgb(120, 200, 255));
-        title.setTextSize(20);
-        title.setPadding((int) (14 * dp), 0, 0, (int) (10 * dp));
-        menu.addView(title);
-        item("Continuar", v -> closeMenu());
-        hudItem = item(hudLabel(), v -> {
-            boolean on = !prefs.getBoolean("hud", true);
-            prefs.edit().putBoolean("hud", on).apply();
-            hudItem.setText(hudLabel());   /* aparece/some ao fechar o menu */
-        });
-        profItem = item(profLabel(), v -> {
-            prefs.edit().putBoolean("prof", !prefs.getBoolean("prof", false)).apply();
-            profItem.setText(profLabel());
-        });
-        pacingItem = item(pacingLabel(), v -> {
-            prefs.edit().putBoolean("pacing", !prefs.getBoolean("pacing", false)).apply();
-            pacingItem.setText(pacingLabel());
-        });
-        padItem = item(padLabel(), v -> {
-            /* automático -> PC -> Xbox -> PlayStation -> automático */
-            String[] order = { "auto", "pc", "xbox", "ps" };
-            String cur = prefs.getString("pad_style", "auto");
-            int i = 0; while (i < order.length && !order[i].equals(cur)) i++;
-            String next = order[(i + 1) % order.length];
-            prefs.edit().putString("pad_style", next).apply();
-            try { android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true); } catch (Exception e) { }
-            padItem.setText(padLabel());
-        });
+        SharedPreferences.Editor ed = prefs.edit();
+        /* 0.43: o painel de desempenho passa a ter "o que mostrar"; desligado antes = nada marcado */
+        if (!prefs.contains("hud_mask")) ed.putInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0);
+        /* o limite de 45 saiu do menu */
+        if (prefs.getInt("fps_lim", 120) == 45) ed.putInt("fps_lim", 60);
         /* filtro de cor: fora do menu por enquanto, imagem sempre original */
-        prefs.edit().putInt("grade", 0).apply();
+        ed.putInt("grade", 0);
+        ed.apply();
         applyGrade();
-        shadowItem = item(shadowLabel(), v -> {
-            int k = (prefs.getInt("sombra", 0) + 1) % 3;
-            prefs.edit().putInt("sombra", k).apply();
-            applyShadow();
-            shadowItem.setText(shadowLabel());
-        });
         applyShadow();
-        fpsItem = item(fpsLabel(), v -> {
-            int cur = prefs.getInt("fps_lim", 120), i = 0;
-            while (i < FPS_OPTS.length && FPS_OPTS[i] != cur) i++;
-            prefs.edit().putInt("fps_lim", FPS_OPTS[(i + 1) % FPS_OPTS.length]).apply();
-            applyFps();
-            fpsItem.setText(fpsLabel());
-        });
         applyFps();
-        touchItem = item(touchLabel(), v -> {
-            boolean on = !prefs.getBoolean("tc_on", true);
-            prefs.edit().putBoolean("tc_on", on).apply();
-            touchItem.setText(touchLabel());
-            if (touch != null) { touch.releaseAll(); touch.setVisibility(on ? View.VISIBLE : View.GONE); }
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        try { if (android.os.Build.VERSION.SDK_INT >= 30) sh = getWindowManager().getCurrentWindowMetrics().getBounds().height(); } catch (Throwable e) { }
+        side = new SideMenu(this, prefs, sh, new SideMenu.Host() {
+            @Override public void close() { closeMenu(); }
+            @Override public void quit() { MainActivity.this.quit(); }
+            @Override public void editTouch() { MainActivity.this.editTouch(); }
+            @Override public void changed(String key) { optionChanged(key); }
         });
-        layoutItem = item(layoutLabel(), v -> {
-            /* automático -> corrida -> menus -> automático */
-            int m = (prefs.getInt("tc_layout", 0) + 1) % 3;
-            prefs.edit().putInt("tc_layout", m).apply();
-            if (touch != null && m > 0) touch.setLayout(m - 1);
-            layoutItem.setText(layoutLabel());
-        });
-        item("Editar controles de toque", v -> editTouch());
-        hapticItem = item(hapticLabel(), v -> {
-            boolean on = !prefs.getBoolean("tc_haptic", true);
-            prefs.edit().putBoolean("tc_haptic", on).apply();
-            if (touch != null) touch.setHaptic(on);
-            hapticItem.setText(hapticLabel());
-        });
-        item("Sair do jogo", v -> quit());
-        /* rolagem por toque quando as opções não cabem na altura da tela */
-        panel = new ScrollView(this);
-        panel.setBackground(bg);
-        panel.setFillViewport(true);
-        panel.setVerticalScrollBarEnabled(true);
-        menu.setBackground(null);
-        panel.addView(menu, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.setVisibility(View.GONE);
-        addContentView(panel, new FrameLayout.LayoutParams((int) (300 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+        side.root.setVisibility(View.GONE);
+        addContentView(side.root, new FrameLayout.LayoutParams(side.width(), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
     }
 
-    private TextView fpsItem;
-    private TextView profItem, pacingItem, padItem, gradeItem, shadowItem, touchItem, layoutItem, hapticItem;
+    private void optionChanged(String key) {
+        jlog("menu: " + key);
+        switch (key) {
+            case "hud":
+                if (hud != null) {
+                    hud.setMask(hudMask());
+                    boolean col = prefs.getBoolean("hud_col", false);
+                    if (hud.isColumn() != col) { hud.setColumn(col); hud.post(() -> hud.clampTo(hud.getX(), hud.getY())); }
+                }
+                break;
+            case "tc_on": {
+                boolean on = touchWanted();
+                if (touch != null) { touch.releaseAll(); touch.setVisibility(on ? View.VISIBLE : View.GONE); }
+                break;
+            }
+            case "pad_style":
+                try { android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true); } catch (Exception e) { }
+                break;
+            case "tc_layout": {
+                int m = prefs.getInt("tc_layout", 0);
+                manualLayout = -1;
+                if (touch != null && m > 0) touch.setLayout(m - 1);
+                break;
+            }
+            case "tc_haptic":
+                if (touch != null) touch.setHaptic(prefs.getBoolean("tc_haptic", true));
+                break;
+            case "fps_lim": applyFps(); break;
+            case "sombra": applyShadow(); break;
+        }
+    }
+
 
     /* ---------- controles de toque ---------- */
     private boolean touchWanted() { return prefs.getBoolean("tc_on", true); }
@@ -431,13 +410,13 @@ public class MainActivity extends SDLActivity {
     private void editTouch() {
         if (touch == null) return;
         menuOpen = false;
-        panel.animate().translationX(-300 * dp).setDuration(150).withEndAction(() -> panel.setVisibility(View.GONE)).start();
+        side.root.setVisibility(View.GONE);
         touch.setVisibility(View.VISIBLE);
         touch.startEdit();
     }
     private void onTouchEditDone() {
         try { nativeSetMenu(false); } catch (Throwable e) { }
-        if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
+        if (hud != null) hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
         if (touch != null) touch.setVisibility(touchWanted() ? View.VISIBLE : View.GONE);
     }
 
@@ -565,14 +544,12 @@ public class MainActivity extends SDLActivity {
         String n = e.equals("xbox") ? "Xbox" : e.equals("ps") ? "PlayStation" : "PC";
         return "Botões na tela: " + (p.equals("auto") ? "automático (" + n + ")" : n) + " (vale nas próximas telas)";
     }
-    private ScrollView panel;
     /* grava logs/prof.bin (onde o processador gasta tempo); vale a partir da próxima abertura */
     private String pacingLabel() { return "Ritmo estável dos quadros: " + (prefs.getBoolean("pacing", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
     private String profLabel() { return "Medir uso do processador: " + (prefs.getBoolean("prof", false) ? "ligado" : "desligado") + " (vale ao reabrir)"; }
-    private String hudLabel() { return "Painel de desempenho: " + (prefs.getBoolean("hud", true) ? "ligado" : "desligado"); }
 
     private void openMenu() {
-        if (menu == null || menuOpen || (touch != null && touch.isEditing())) return;
+        if (side == null || menuOpen || (touch != null && touch.isEditing())) return;
         menuOpen = true;
         if (touch != null) touch.releaseAll();
         try { nativeSetMenu(true); } catch (Throwable e) { }
@@ -582,24 +559,20 @@ public class MainActivity extends SDLActivity {
         /* sem animação: aberto pelo controle (fora do modo de toque), a animação
            de entrada parava no primeiro quadro no HyperOS e o menu ficava
            escondido na borda (vídeos da 0.38 e 0.39). Agora aparece direto. */
-        panel.animate().cancel();
-        panel.bringToFront();
-        panel.setTranslationX(0);
-        panel.setVisibility(View.VISIBLE);
-        panel.scrollTo(0, 0);
-        panel.requestLayout();
-        panel.invalidate();
+        side.onOpen();
+        side.root.bringToFront();
+        side.root.setVisibility(View.VISIBLE);
+        side.root.requestLayout();
+        side.root.invalidate();
         jlog("menu aberto");
-        if (menu.getChildCount() > 1) focusItem(1);
     }
 
     private void closeMenu() {
-        if (menu == null || !menuOpen) return;
+        if (side == null || !menuOpen) return;
         menuOpen = false;
         jlog("menu fechado");
-        panel.animate().cancel();
-        panel.setVisibility(View.GONE);
-        if (hud != null) hud.setVisibility(prefs.getBoolean("hud", true) ? View.VISIBLE : View.GONE);
+        side.root.setVisibility(View.GONE);
+        if (hud != null) hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
         try { nativeSetMenu(false); } catch (Throwable e) { }
         View s = getWindow().getDecorView().findFocus();
         if (s != null) s.clearFocus();
@@ -653,21 +626,7 @@ public class MainActivity extends SDLActivity {
         }
         if (menuOpen) {
             /* com o menu aberto, o controle navega nele: direcional move, A confirma, B fecha */
-            if (k == KeyEvent.KEYCODE_BUTTON_B) { if (down) closeMenu(); return true; }
-            if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_BUTTON_START || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
-                if (down && e.getRepeatCount() == 0) { View f = menu.getChildAt(sel); if (f != null) f.performClick(); }
-                return true;
-            }
-            if (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (down) {
-                    int i = sel + (k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
-                    if (i < 1) i = menu.getChildCount() - 1;
-                    if (i >= menu.getChildCount()) i = 1;
-                    focusItem(i);
-                }
-                return true;
-            }
-            return true;
+            return side.key(k, down, e.getRepeatCount());
         }
         return super.dispatchKeyEvent(e);
     }
@@ -685,31 +644,9 @@ public class MainActivity extends SDLActivity {
         long now = android.os.SystemClock.uptimeMillis();
         if (Math.abs(y) > 0.6f && now - lastNav > 220) {
             lastNav = now;
-            int i = sel + (y > 0 ? 1 : -1);
-            if (i < 1) i = menu.getChildCount() - 1;
-            if (i >= menu.getChildCount()) i = 1;
-            focusItem(i);
+            side.step(y > 0 ? 1 : -1);
         }
         return true;
-    }
-
-    /* foca a opção e rola o painel até ela ficar visível */
-    /* item marcado pelo controle; guardado aqui porque, depois de abrir o
-       menu pelo toque, o Android não dá foco a nenhuma linha (modo de toque) */
-    private int sel = 1;
-    private void focusItem(int i) {
-        View v = menu.getChildAt(i);
-        if (v == null) return;
-        sel = i;
-        for (int j = 0; j < menu.getChildCount(); j++) {
-            View c = menu.getChildAt(j);
-            if (c.getBackground() instanceof GradientDrawable)
-                ((GradientDrawable) c.getBackground()).setColor(j == i ? Color.argb(90, 120, 200, 255) : Color.TRANSPARENT);
-        }
-        if (v.isInTouchMode()) v.requestFocus();
-        int top = v.getTop(), bot = v.getBottom(), sy = panel.getScrollY(), h = panel.getHeight();
-        if (top < sy) panel.smoothScrollTo(0, top);
-        else if (bot > sy + h) panel.smoothScrollTo(0, bot - h);
     }
 
     @Override

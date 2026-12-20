@@ -214,15 +214,22 @@ public class HudOverlay extends View {
     private float rowH() { return 20 * dp; }
     private static final String[] TPL = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120" };
 
+    /* o que mostrar (menu lateral, 0.43): bits 0..6 = GPU, CPU, RAM, PWR,
+       CPU °C, BAT °C, FPS; bit 7 = gráfico do tempo de quadro (FT) */
+    private int mask = 0xFF;
+    public void setMask(int m) { mask = m; requestLayout(); invalidate(); }
+    private boolean on(int i) { return (mask & (1 << i)) != 0; }
+    private int nRows() { int n = 0; for (int i = 0; i < 7; i++) if (on(i)) n++; return n; }
+
     private float rowWidth() {
         String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
         float gap = 7 * dp, total = 0;
-        for (int i = 0; i < lab.length; i++) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
-        return total + 70 * dp + 16 * dp;
+        for (int i = 0; i < lab.length; i++) if (on(i)) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
+        return total + (on(7) ? 70 * dp : 0) + 16 * dp;
     }
 
     @Override protected void onMeasure(int w, int hs) {
-        if (column) setMeasuredDimension((int) (150 * dp), (int) (8 * rowH() + 14 * dp));
+        if (column) setMeasuredDimension((int) (150 * dp), (int) (nRows() * rowH() + (on(7) ? rowH() : 0) + 14 * dp));
         else setMeasuredDimension((int) rowWidth(), (int) (22 * dp));
     }
 
@@ -272,15 +279,16 @@ public class HudOverlay extends View {
     private void drawColumn(Canvas cv, String[] lab, String[] val, int[] col) {
         float W = getWidth(), H = getHeight(), pad = 10 * dp, rh = rowH();
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 9 * dp, 9 * dp, bg);
-        float y0 = 7 * dp;
+        float y0 = 7 * dp; int r = 0;
         for (int i = 0; i < lab.length; i++) {
-            float y = y0 + rh * i + rh / 2 - (txt.descent() + txt.ascent()) / 2;
+            if (!on(i)) continue;
+            float y = y0 + rh * r++ + rh / 2 - (txt.descent() + txt.ascent()) / 2;
             lbl.setColor(col[i]);
             cv.drawText(lab[i], pad, y, lbl);
             cv.drawText(val[i], pad + lbl.measureText(lab[i]), y, txt);
         }
-        float gt = y0 + rh * lab.length + 3 * dp, gb = H - 6 * dp, gx = pad, gw = W - 2 * pad;
-        if (nft > 1) {
+        float gt = y0 + rh * r + 3 * dp, gb = H - 6 * dp, gx = pad, gw = W - 2 * pad;
+        if (nft > 1 && on(7)) {
             Path p = new Path();
             for (int i = 0; i < nft; i++) {
                 float v = Math.min(ft[i], 50f);
@@ -305,6 +313,7 @@ public class HudOverlay extends View {
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 7 * dp, 7 * dp, bg);
         float y = H / 2 - (txt.descent() + txt.ascent()) / 2, x = x0;
         for (int i = 0; i < lab.length; i++) {
+            if (!on(i)) continue;
             lbl.setColor(col[i]);
             cv.drawText(lab[i], x, y, lbl); x += lbl.measureText(lab[i]);
             cv.drawText(val[i], x, y, txt); x += txt.measureText(val[i]) + gap;
@@ -312,7 +321,7 @@ public class HudOverlay extends View {
         }
         /* gráfico do tempo de quadro: escala 0..50 ms */
         float gx = x, gt = 5 * dp, gb = H - 5 * dp;
-        if (nft > 1) {
+        if (nft > 1 && on(7)) {
             Path p = new Path();
             for (int i = 0; i < nft; i++) {
                 float v = Math.min(ft[i], 50f);
