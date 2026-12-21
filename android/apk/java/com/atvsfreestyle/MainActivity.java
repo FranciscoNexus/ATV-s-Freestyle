@@ -57,6 +57,7 @@ public class MainActivity extends SDLActivity {
             if (prefs.getInt("pacing_ver", 0) < 31) prefs.edit().putBoolean("pacing", false).putInt("pacing_ver", 31).apply();
             android.system.Os.setenv("ATV_PACING", prefs.getBoolean("pacing", false) ? "1" : "0", true);
             android.system.Os.setenv("DXVK_ASYNC", prefs.getBoolean("dxvk_async", true) ? "1" : "0", true);
+            android.system.Os.setenv("ATV_UNLOCK_ALL", prefs.getBoolean("liberar_tudo", false) ? "1" : "0", true);
             /* pasta de efeitos escolhida no passo 3 (senão a DXVK usa a pasta interna do app) */
             File fx = Drivers.fxDir(this);
             if (fx != null && (fx.isDirectory() || fx.mkdirs()) && fx.canWrite()) android.system.Os.setenv("DXVK_STATE_CACHE_PATH", fx.getAbsolutePath(), true);

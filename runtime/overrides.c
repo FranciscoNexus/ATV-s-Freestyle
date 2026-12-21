@@ -494,3 +494,22 @@ void F_41ff60(CPU *c) {
     if (n++ < 200)
         diag("treino", "animação mostrada: %u (%s), flag %u, filme 0x%08x", i, train_anim_name(i), fl, mv);
 }
+
+/* "Liberar todas as pistas" (menu lateral, ATV_UNLOCK_ALL=1): liga as chaves
+   de teste do próprio jogo "Profile/Unlockables/Unlock_Everything" (byte em
+   0x8f7bd8) e "Unlock All Signature Tricks" (0x8f7bd0). O jogo só as consulta
+   na hora de perguntar "está trancado?" (0x42b9b0, 0x42ba10, 0x42c1f0...): o
+   que está trancado no save continua trancado no save, então desligar a
+   opção volta tudo ao normal. Reposto a cada quadro porque o menu interno de
+   testes do jogo (0x499030) também pode mexer nelas. */
+void rt_unlock_tick(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("ATV_UNLOCK_ALL");
+        on = e && *e == '1';
+        if (on) diag("estado", "todas as pistas e manobras liberadas (opção do menu; o save não é alterado)");
+    }
+    if (!on) return;
+    if (!RD8(0x8f7bd8)) WR8(0x8f7bd8, 1);
+    if (!RD8(0x8f7bd0)) WR8(0x8f7bd0, 1);
+}

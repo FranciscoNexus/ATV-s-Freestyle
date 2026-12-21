@@ -161,6 +161,7 @@ static TInfo *ti_get(int32_t t) {
 
 static int32_t g_main_tid;
 static int g_main_cpu = -1;
+static int g_aff_undone, g_aff_undone_main;
 static void aff_tick(int64_t t) {
     double dt = g_aff_last ? (t - g_aff_last) / 1e9 : 0;
     g_aff_last = t;
@@ -199,10 +200,18 @@ static void aff_tick(int64_t t) {
         if (tid == self) want = 1;
         else if (x->pct >= 8) want = 2;
         else continue;
-        if (x->where == want) continue;
         cpu_set_t *set = want == 1 ? &g_prime : &g_bigs;
+        /* confere de verdade a cada segundo: o HyperOS troca o cpuset do app
+           (primeiro/segundo plano, economia, temperatura) e isso apaga a
+           afinidade que demos; guardar "já fiz" não basta */
+        if (x->where == want) {
+            cpu_set_t cur; CPU_ZERO(&cur);
+            if (sched_getaffinity(tid, sizeof cur, &cur) == 0 && CPU_EQUAL(&cur, set)) continue;
+            g_aff_undone++;
+            if (tid == self) g_aff_undone_main++;
+        }
         if (sched_setaffinity(tid, sizeof *set, set) == 0) x->where = want;
-        else { x->where = want; diag("núcleos", "afinidade recusada para %s (%d)", x->comm, tid); }
+        else { if (x->where != want) diag("núcleos", "afinidade recusada para %s (%d)", x->comm, tid); x->where = want; }
     }
     closedir(d);
     /* tira da tabela quem sumiu */
@@ -210,7 +219,8 @@ static void aff_tick(int64_t t) {
     if (t - g_aff_diag >= 10000000000ll) {
         g_aff_diag = t;
         char s[400]; int k = 0;
-        k += snprintf(s + k, sizeof s - k, "principal na cpu%d | pesadas:", g_main_cpu);
+        k += snprintf(s + k, sizeof s - k, "principal na cpu%d | o sistema desfez a afinidade %d vez(es) em 10 s (%d da principal), refeita | pesadas:", g_main_cpu, g_aff_undone, g_aff_undone_main);
+        g_aff_undone = g_aff_undone_main = 0;
         /* as 6 que mais usaram CPU */
         int used[96] = {0};
         for (int j = 0; j < 6; j++) {

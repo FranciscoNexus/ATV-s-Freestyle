@@ -343,6 +343,11 @@ final class SideMenu {
             cell("dxvk_async", as ? "Ligado" : "Desligado", as, true, 1, v -> prefs.edit().putBoolean("dxvk_async", !prefs.getBoolean("dxvk_async", true)).apply());
             endGrid(1);
             note("menos engasgos com efeitos novos; vale ao reabrir o jogo", C_GRAY, 30);
+            sub("Liberar todas as pistas e eventos");
+            boolean ul = prefs.getBoolean("liberar_tudo", false);
+            cell("liberar_tudo", ul ? "Ligado" : "Desligado", ul, true, 1, v -> prefs.edit().putBoolean("liberar_tudo", !prefs.getBoolean("liberar_tudo", false)).apply());
+            endGrid(1);
+            note("para montar a pasta de efeitos; seu save não muda; vale ao reabrir o jogo", C_GRAY, 30);
         }
     }
 

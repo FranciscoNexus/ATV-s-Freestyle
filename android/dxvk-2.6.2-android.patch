@@ -178,10 +178,10 @@ index a18a5e7..877eb2a 100644
 +  return dxvk::atvGpuIdleTicks();
 +}
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
-index ba022f9..27681bd 100644
+index ba022f9..a608eaf 100644
 --- a/src/dxvk/dxvk_graphics.cpp
 +++ b/src/dxvk/dxvk_graphics.cpp
-@@ -7,6 +7,23 @@
+@@ -7,6 +7,25 @@
  #include "dxvk_pipemanager.h"
  #include "dxvk_state_cache.h"
  
@@ -190,22 +190,24 @@ index ba022f9..27681bd 100644
 +
 +/* ATV's Freestyle: contadores de pipelines para o diag (engasgos por montagem
 +   de efeito). 0 = montados na thread que desenha (trava o quadro), 1 = ns
-+   gastos nisso, 2 = mandados para montar em paralelo (async), 3 = montados
-+   no total (qualquer thread), 4 = ns no total, 5 = montados a partir do
-+   arquivo de efeitos guardados (state cache). */
-+static std::atomic<uint64_t> g_atvPipe[6];
++   gastos nisso, 2 = desenhos pulados esperando efeito ficar pronto (async),
++   3 = montados no total (qualquer thread), 4 = ns no total, 5 = montados em
++   segundo plano (async ou arquivo), 6 = pedidos a partir do arquivo de efeitos
++   guardados (state cache), 7 = receitas lidas do arquivo ao abrir. */
++static std::atomic<uint64_t> g_atvPipe[8];
++void atvPipeAdd(int i, uint64_t v) { g_atvPipe[i].fetch_add(v, std::memory_order_relaxed); }
 +static inline uint64_t atvNowNs() {
 +  return std::chrono::duration_cast<std::chrono::nanoseconds>(
 +    std::chrono::steady_clock::now().time_since_epoch()).count();
 +}
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_pipe_stats(uint64_t* out) {
-+  for (int i = 0; i < 6; i++) out[i] = g_atvPipe[i].load(std::memory_order_relaxed);
++  for (int i = 0; i < 8; i++) out[i] = g_atvPipe[i].load(std::memory_order_relaxed);
 +}
 +
  namespace dxvk {
  
    VkPrimitiveTopology determineGsInputTopology(
-@@ -1080,6 +1097,7 @@ namespace dxvk {
+@@ -1080,6 +1099,7 @@ namespace dxvk {
          lock.unlock();
  
          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
@@ -213,7 +215,7 @@ index ba022f9..27681bd 100644
  
          return DxvkGraphicsPipelineHandle();
        } else {
-@@ -1087,7 +1105,10 @@ namespace dxvk {
+@@ -1087,7 +1107,10 @@ namespace dxvk {
          // Keep pipeline object locked, at worst we're going to stall
          // a state cache worker and the current thread needs priority.
          bool canCreateBasePipeline = this->canCreateBasePipeline(state);
@@ -224,7 +226,7 @@ index ba022f9..27681bd 100644
  
          // Unlock here since we may dispatch the pipeline to a worker,
          // which will then acquire it to increment the use counter.
-@@ -1131,8 +1152,10 @@ namespace dxvk {
+@@ -1131,8 +1154,10 @@ namespace dxvk {
        std::unique_lock<dxvk::mutex> lock(m_mutex);
        instance = this->findInstance(state);
  
@@ -236,7 +238,7 @@ index ba022f9..27681bd 100644
      }
  
      // Exit if another thread is already compiling
-@@ -1409,6 +1432,9 @@ namespace dxvk {
+@@ -1409,6 +1434,9 @@ namespace dxvk {
  
    VkPipeline DxvkGraphicsPipeline::createOptimizedPipeline(
      const DxvkGraphicsPipelineFastInstanceKey& key) const {
@@ -290,6 +292,35 @@ index 45da633..9d4f61b 100644
      // If the desired format is supported natively, use it
      VkFormat fallback = VK_FORMAT_UNDEFINED;
  
+diff --git a/src/dxvk/dxvk_state_cache.cpp b/src/dxvk/dxvk_state_cache.cpp
+index bf669dc..bc15ae4 100644
+--- a/src/dxvk/dxvk_state_cache.cpp
++++ b/src/dxvk/dxvk_state_cache.cpp
+@@ -2,6 +2,8 @@
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_state_cache.h"
+ 
++void atvPipeAdd(int i, uint64_t v);
++
+ namespace dxvk {
+ 
+   static const Sha1Hash       g_nullHash      = Sha1Hash::compute(nullptr, 0);
+@@ -454,6 +456,7 @@ namespace dxvk {
+             pipeline = m_pipeManager->createGraphicsPipeline(item.gp);
+ 
+           m_pipeWorkers->compileGraphicsPipeline(pipeline, entry.gpState, DxvkPipelinePriority::Normal);
++          atvPipeAdd(6, 1);
+         } break;
+ 
+         case DxvkStateCacheEntryType::PipelineLibrary: {
+@@ -530,6 +533,7 @@ namespace dxvk {
+       }
+     }
+ 
++    atvPipeAdd(7, m_entries.size());
+     Logger::info(str::format(
+       "DXVK: Read ", m_entries.size(),
+       " valid state cache entries"));
 diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
 index 044c3ea..ebfca92 100644
 --- a/src/dxvk/dxvk_swapchain_blitter.cpp
