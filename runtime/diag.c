@@ -65,6 +65,7 @@ static void on_prof(int sig, siginfo_t *si, void *ucv) {
 #endif
     static __thread uint64_t tid;
     if (!tid) { int e = errno; tid = (uint64_t)syscall(SYS_gettid); errno = e; }
+    if (!prof_buf) return;
     uint32_t i = __atomic_fetch_add(&prof_n, 1, __ATOMIC_RELAXED);
     if (i < PROF_MAX / 3) { prof_buf[3 * i] = tid | ((uint64_t)rt_prof_tag << 32); prof_buf[3 * i + 1] = pc; prof_buf[3 * i + 2] = lr; }
 }
@@ -94,16 +95,29 @@ static void *prof_writer(void *u) {
     }
     return NULL;
 }
+static char diag_dir[1024] = ".";
 static void prof_start(const char *dir) {
-    prof_buf = calloc(PROF_MAX, 8);
+    if (!prof_buf) prof_buf = calloc(PROF_MAX, 8);
     snprintf(prof_path, sizeof prof_path, "%s/prof.bin", dir);
     struct sigaction sa; memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_prof; sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGPROF, &sa, NULL);
-    int us = atoi(getenv("ATV_PROF")); if (us < 250 || us > 100000) us = 1000;
+    const char *ev = getenv("ATV_PROF");
+    int us = ev ? atoi(ev) : 2000; if (us < 250 || us > 100000) us = 1000;
     struct itimerval it = { { 0, us }, { 0, us } };
     setitimer(ITIMER_PROF, &it, NULL);
-    pthread_t t; pthread_create(&t, NULL, prof_writer, NULL);
+    static int writer;
+    if (!writer) { writer = 1; pthread_t t; pthread_create(&t, NULL, prof_writer, NULL); }
+}
+/* "Medir uso do processador" trocado com o jogo aberto */
+void diag_prof(int on) {
+    static int cur = -1;
+    if (cur < 0) cur = getenv("ATV_PROF") != NULL;
+    if (on == cur) return;
+    cur = on;
+    if (on) prof_start(diag_dir);
+    else { struct itimerval it = { { 0, 0 }, { 0, 0 } }; setitimer(ITIMER_PROF, &it, NULL); }
+    diag("estado", "medição do processador %s", on ? "ligada" : "desligada");
 }
 
 void diag_open(const char *dir) {
@@ -114,6 +128,7 @@ void diag_open(const char *dir) {
     char p[1200];
     if (!dir || !*dir) dir = getenv("ATV_LOG_DIR");
     snprintf(p, sizeof p, "%s/diag.log", dir && *dir ? dir : ".");
+    snprintf(diag_dir, sizeof diag_dir, "%s", dir && *dir ? dir : ".");
     df = fopen(p, "w");
     if (!df) return;
     setvbuf(df, NULL, _IOLBF, 0);

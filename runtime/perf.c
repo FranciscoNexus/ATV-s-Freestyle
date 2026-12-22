@@ -5,7 +5,8 @@
       reagir tarde (o que faz o frametime oscilar).
    2) Afinidade: a thread do jogo e a thread de comandos da DXVK ficam só nos
       núcleos grandes; nos pequenos um quadro pode levar o dobro.
-   Só com ATV_PACING=1 (menu "Ritmo estável"); ATV_NOHINT=1 desliga. */
+   A dica de desempenho fica sempre ligada (ATV_NOHINT=1 desliga). Até a 0.46 ela
+   só valia com "Ritmo estável", junto da espera da DXVK que derrubava o FPS. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
@@ -97,7 +98,7 @@ static void start(double hz) {
     int nb = big_mask(&set);
     if (nb > 0 && nb < CPU_SETSIZE) {
         int ok1 = g_aff >= 0 ? 1 : sched_setaffinity(self, sizeof set, &set) == 0;
-        int ok2 = cs ? sched_setaffinity(cs, sizeof set, &set) == 0 : 0;
+        int ok2 = g_aff >= 0 ? 1 : cs ? sched_setaffinity(cs, sizeof set, &set) == 0 : 0;   /* quem cuida é aff_tick */
         diag("ritmo", "núcleos grandes: %d (jogo %s, dxvk-cs %s)", nb, ok1 ? "ok" : "recusado", ok2 ? "ok" : cs ? "recusado" : "não achada");
     }
     if (g_sess && ph_close) { ph_close(g_sess); g_sess = NULL; }
@@ -162,6 +163,7 @@ static TInfo *ti_get(int32_t t) {
 static int32_t g_main_tid;
 static int g_main_cpu = -1;
 static int g_aff_undone, g_aff_undone_main;
+static volatile int g_aff_undone_frame;   /* refeitas no próprio quadro */
 static void aff_tick(int64_t t) {
     double dt = g_aff_last ? (t - g_aff_last) / 1e9 : 0;
     g_aff_last = t;
@@ -219,8 +221,8 @@ static void aff_tick(int64_t t) {
     if (t - g_aff_diag >= 10000000000ll) {
         g_aff_diag = t;
         char s[400]; int k = 0;
-        k += snprintf(s + k, sizeof s - k, "principal na cpu%d | o sistema desfez a afinidade %d vez(es) em 10 s (%d da principal), refeita | pesadas:", g_main_cpu, g_aff_undone, g_aff_undone_main);
-        g_aff_undone = g_aff_undone_main = 0;
+        k += snprintf(s + k, sizeof s - k, "principal na cpu%d | o sistema desfez a afinidade %d vez(es) em 10 s (%d da principal, mais %d corrigidas no próprio quadro), refeita | pesadas:", g_main_cpu, g_aff_undone, g_aff_undone_main, g_aff_undone_frame);
+        g_aff_undone = g_aff_undone_main = 0; g_aff_undone_frame = 0;
         /* as 6 que mais usaram CPU */
         int used[96] = {0};
         for (int j = 0; j < 6; j++) {
@@ -254,14 +256,34 @@ static void aff_start(void) {
     if (pthread_create(&th, NULL, aff_thread, NULL) == 0) pthread_detach(th);
 }
 
+/* O HyperOS troca os núcleos permitidos do app a cada segundo e a thread
+   principal ia parar nos núcleos pequenos até a conferência seguinte. Ela mesma
+   confere a cada quadro (uma chamada curta) e volta para o núcleo mais forte. */
+static void aff_main_check(void) {
+    if (g_aff < 0) return;
+    cpu_set_t cur; CPU_ZERO(&cur);
+    if (sched_getaffinity(0, sizeof cur, &cur) != 0 || CPU_EQUAL(&cur, &g_prime)) return;
+    g_aff_undone_frame++;
+    /* que núcleos o sistema impôs (cada conjunto diferente uma vez) */
+    unsigned m = 0;
+    for (int i = 0; i < 32; i++) if (CPU_ISSET(i, &cur)) m |= 1u << i;
+    static unsigned seen[8]; static int ns;
+    int known = 0;
+    for (int i = 0; i < ns; i++) if (seen[i] == m) known = 1;
+    if (!known && ns < 8) { seen[ns++] = m; diag("núcleos", "o sistema impôs à thread principal os núcleos 0x%02x", m); }
+    if (sched_setaffinity(0, sizeof g_prime, &g_prime) != 0) {
+        static int once; if (!once) { once = 1; diag("núcleos", "o sistema recusou devolver a thread principal ao núcleo mais forte"); }
+    }
+}
+
 /* chamado logo antes do Present (fim do trabalho do quadro) */
 void perf_frame_end(double hz) {
     aff_start();
+    aff_main_check();
     if (g_state < 0) return;
     int64_t t = now_ns();
     if (g_state == 0) {
-        const char *pc = getenv("ATV_PACING");
-        if (getenv("ATV_NOHINT") || !(pc && *pc == '1')) { g_state = -1; return; }
+        if (getenv("ATV_NOHINT")) { g_state = -1; return; }
         void *h = dlopen("libandroid.so", RTLD_NOW);
         if (h) {
             ph_get = (getManager_t)dlsym(h, "APerformanceHint_getManager");

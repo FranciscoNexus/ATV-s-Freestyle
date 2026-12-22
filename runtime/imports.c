@@ -33,10 +33,36 @@ uint32_t imp_cur_data(void) { return cur_data; }
 /* tempo em que o jogo ficou congelado pelo Start (d3d9_dxvk.cpp): o relógio do
    jogo não anda enquanto a tela está congelada */
 volatile uint64_t g_pause_ns;
-static uint64_t now_ns(void) {
+/* Redesenho com o menu lateral aberto (d3d9_dxvk.cpp, start_freeze): o jogo é
+   solto por dois quadros para mostrar a opção trocada. Nesse tempo o relógio
+   dele anda a 1/8 da velocidade, para a corrida quase não sair do lugar.
+   g_slow_t0 = início do trecho lento (0 = velocidade normal); g_clk_seq fica
+   ímpar enquanto os dois valores mudam, para ninguém ler um par misturado. */
+static volatile uint64_t g_slow_t0;
+static volatile uint32_t g_clk_seq;
+static uint64_t mono_ns(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec - g_pause_ns;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+static uint64_t slow_extra(uint64_t real, uint64_t t0) { return t0 && real > t0 ? (real - t0) / 8 * 7 : 0; }
+/* tempo a descontar do relógio real no instante "real" */
+static uint64_t pause_at(uint64_t real) {
+    for (;;) {
+        uint32_t a = __atomic_load_n(&g_clk_seq, __ATOMIC_ACQUIRE);
+        uint64_t p = __atomic_load_n(&g_pause_ns, __ATOMIC_ACQUIRE), t0 = __atomic_load_n(&g_slow_t0, __ATOMIC_ACQUIRE);
+        if (!(a & 1) && a == __atomic_load_n(&g_clk_seq, __ATOMIC_ACQUIRE)) return p + slow_extra(real, t0);
+    }
+}
+/* fim do congelamento: desconta "add" ns e, com slow=1, começa o trecho lento;
+   slow=0 encerra o trecho lento que houver. Só a thread que desenha chama. */
+void rt_clock_resume(uint64_t add, int slow) {
+    uint64_t t = mono_ns();
+    __atomic_add_fetch(&g_clk_seq, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_pause_ns, g_pause_ns + add + slow_extra(t, g_slow_t0), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_slow_t0, slow ? t : 0, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&g_clk_seq, 1, __ATOMIC_SEQ_CST);
+}
+static uint64_t now_ns(void) { uint64_t r = mono_ns(); return r - pause_at(r); }
 static uint32_t guest_strdup(const char *s) {
     uint32_t n = (uint32_t)strlen(s) + 1, p = rt_malloc(n);
     memcpy(M + p, s, n);
@@ -286,7 +312,8 @@ static void w_timeGetTime(CPU *c) { RET_STD(0, (uint32_t)(now_ns() / 1000000ull)
 static uint64_t cnt_freq(void) { static uint64_t f; if (!f) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f; }
 static void k_QueryPerformanceCounter(CPU *c) {
     uint64_t v; __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
-    uint64_t p = g_pause_ns;   /* tempo congelado pelo menu não conta */
+    /* tempo congelado pelo menu não conta */
+    uint64_t p = g_slow_t0 ? pause_at(mono_ns()) : g_pause_ns;
     if (p) v -= (uint64_t)((unsigned __int128)p * cnt_freq() / 1000000000u);
     WR64(ARG(0), v); RET_STD(1, 1);
 }
@@ -933,6 +960,18 @@ static void u_DispatchMessageA(CPU *c) {
 int rt_text_active(void) {
     uint32_t o = RD32(0x8f70b4u);
     return o && RD32(o + 0x158cu) ? 1 : 0;
+}
+/* texto que já está na caixa: +0xc = quantas letras, +0x1b4 = as letras
+   (0x641610 escreve ali). Devolve o tamanho; 0 se algo não bater. */
+int rt_text_get(char *out, int n) {
+    out[0] = 0;
+    uint32_t o = RD32(0x8f70b4u), r = o ? RD32(o + 0x158cu) : 0;
+    if (r < 0x10000) return 0;
+    int len = (int)RD32(r + 0xc);
+    if (len <= 0 || len > 0x40 || len >= n) return 0;
+    for (int i = 0; i < len; i++) { uint8_t ch = RD8(r + 0x1b4 + (uint32_t)i); if (ch < 0x20) { out[0] = 0; return 0; } out[i] = (char)ch; }
+    out[len] = 0;
+    return len;
 }
 static void u_DefWindowProcA(CPU *c) { RET_STD(4, 0); }
 static void u_PostQuitMessage(CPU *c) { RET_STD(1, 0); }

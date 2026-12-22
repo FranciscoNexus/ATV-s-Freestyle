@@ -27,6 +27,7 @@ public class HudOverlay extends View {
     static native int nativeFrameStats(float[] out);
     static native int nativeGpuLoad();
     static native double nativeNow();
+    static native void nativeWarn(String t);   /* aviso no diag.log */
 
     /* ---------- gravador do painel (logs/hud.csv) ----------
        A cada leitura do painel (2 por segundo) grava uma linha com tudo o que
@@ -102,8 +103,20 @@ public class HudOverlay extends View {
     }
 
     private final Runnable tick = new Runnable() {
-        @Override public void run() { update(); record(); invalidate(); h.postDelayed(this, 500); }
+        @Override public void run() {
+            /* a tela do app parou por mais de 1 s: guarda quando foi e quanto durou */
+            long now = SystemClock.uptimeMillis(), late = lastTick == 0 ? 0 : now - lastTick - 500;
+            lastTick = now;
+            if (late > 1000 && warns++ < 100) try { nativeWarn(String.format(java.util.Locale.US, "AVISO: o painel ficou parado por %.1f s", (late + 500) / 1000.0)); } catch (Throwable e) { }
+            update(); record(); invalidate();
+            long took = SystemClock.uptimeMillis() - now;
+            if (took > 1000 && warns++ < 100) try { nativeWarn(String.format(java.util.Locale.US, "AVISO: ler os sensores do painel levou %.1f s", took / 1000.0)); } catch (Throwable e) { }
+            lastTick += took;
+            h.postDelayed(this, 500);
+        }
     };
+    private long lastTick;
+    private int warns;
 
     private void update() {
         Context c = getContext();
@@ -250,8 +263,20 @@ public class HudOverlay extends View {
         setY(Math.max(0, Math.min(y, mh)));
     }
 
+    /* com o menu lateral aberto o painel fica à direita dele, menor se não couber */
+    private boolean locked;
+    public void besideMenu(int menuW) {
+        View p = (View) getParent();
+        if (p == null || getWidth() == 0) return;
+        locked = true;
+        float room = p.getWidth() - menuW - 12 * dp, k = Math.min(1, room / getWidth());
+        setPivotX(0); setPivotY(0); setScaleX(k); setScaleY(k);
+        setX(menuW + (room - getWidth() * k) / 2); setY(6 * dp);
+    }
+    public void backTo(float x, float y) { locked = false; setScaleX(1); setScaleY(1); clampTo(x, y); }
+
     @Override public boolean onTouchEvent(android.view.MotionEvent e) {
-        if (listener == null) return false;
+        if (listener == null || locked) return false;
         switch (e.getActionMasked()) {
         case android.view.MotionEvent.ACTION_DOWN:
             downX = e.getRawX(); downY = e.getRawY(); startX = getX(); startY = getY();

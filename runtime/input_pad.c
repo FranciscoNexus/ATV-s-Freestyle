@@ -8,6 +8,7 @@
 #include <time.h>
 #include <SDL2/SDL.h>
 #include "rt.h"
+#include "diag.h"
 
 extern unsigned g_frame;
 
@@ -58,6 +59,10 @@ static void parse_script(void) {
 }
 
 static SDL_GameController *pad;
+/* 1 = quadros de redesenho com o menu lateral aberto: o controle está mexendo
+   no menu, então o jogo não pode ver nada apertado */
+extern volatile int g_menu_step __attribute__((weak));
+static int menu_step(void) { return &g_menu_step && g_menu_step; }
 
 /* controle de toque (app Android, TouchControls.java): botões no formato
    XInput (B_*), analógico esquerdo no sentido do SDL (y para baixo positivo)
@@ -104,11 +109,16 @@ JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeTouch(JNIEnv *
     t_btn = btn; t_lx = lx; t_ly = ly; t_lt = lt; t_rt = rt; t_rx = rx; t_ry = ry;
 }
 int rt_text_active(void);
+int rt_text_get(char *out, int n);
 /* o texto vai como WM_CHAR pela fila de mensagens da janela (o WndProc do
    jogo entrega à caixa de texto ativa); quando a fila esvazia, um Enter pelo
    teclado do DirectInput confirma a tela */
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeType(JNIEnv *e, jclass c, jstring js) {
     (void)c;
+    /* a caixa abre com o nome atual já escrito: apaga (caractere 8) antes de digitar */
+    char cur[72]; int have = rt_text_get(cur, sizeof cur);
+    for (int i = 0; i < have; i++) rt_post_message(0x102, 8, 1);
+    diag("texto", "nome trocado: %d letra(s) apagadas", have);
     const char *s = (*e)->GetStringUTFChars(e, js, NULL);
     const unsigned char *p = (const unsigned char *)s;
     while (p && *p) {
@@ -121,13 +131,33 @@ JNIEXPORT void JNICALL Java_com_atvsfreestyle_TouchControls_nativeType(JNIEnv *e
     (*e)->ReleaseStringUTFChars(e, js, s);
     rt_post_message(0x102, 13, 1);   /* Enter: a caixa de texto do jogo só fecha com o caractere 13 */
 }
+/* o que já está escrito na caixa de texto do jogo */
+JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_TouchControls_nativeTextGet(JNIEnv *e, jclass c) {
+    (void)c;
+    char cur[72]; rt_text_get(cur, sizeof cur);
+    char u[160]; int k = 0;   /* Latin-1 -> UTF-8 */
+    for (const unsigned char *q = (unsigned char *)cur; *q; q++)
+        if (*q < 0x80) u[k++] = (char)*q; else { u[k++] = (char)(0xC0 | *q >> 6); u[k++] = (char)(0x80 | (*q & 0x3F)); }
+    u[k] = 0;
+    return (*e)->NewStringUTF(e, u);
+}
+/* piloto do jogador no ar: milissegundos no ar, 0 no chão, -1 sem informação */
+int rt_air_ms(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeAirMs(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_air_ms(); }
+/* 1 = barra de adrenalina cheia, manobra especial disponível */
+int rt_special_ready(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeSpecialReady(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_special_ready(); }
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeTextActive(JNIEnv *e, jclass c) {
     (void)e; (void)c; return rt_text_active();
 }
-/* 1 = corrida em andamento (layout de corrida), 0 = menus ou corrida encerrada */
+/* 1 = corrida em andamento (layout de corrida), 0 = menus, pausa ou corrida encerrada */
 int rt_race_state(void);
+int rt_race_paused(void);
+int rt_race_state_raw(void);
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIEnv *e, jclass c) {
-    (void)e; (void)c; return rt_race_state();
+    (void)e; (void)c; 
+    /* apresentação da pista e do piloto (0 a 2): botões de menu, porque o A pula o vídeo */
+    return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused();
 }
 int rt_skip_prompt(void);
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeSkipPrompt(JNIEnv *e, jclass c) {
@@ -197,6 +227,7 @@ static void fill_state(uint32_t p) {
       rx = absmax(rx, t_rx); ry = absmax(ry, -t_ry);
       if (t_lt > lt) lt = (uint8_t)t_lt;
       if (t_rt > rt) rt = (uint8_t)t_rt; }
+    if (menu_step()) { btn = 0; lt = rt = 0; lx = ly = rx = ry = 0; }
     WR32(p, ++packet);
     WR16(p + 4, btn); WR8(p + 6, lt); WR8(p + 7, rt);
     WR16(p + 8, (uint16_t)clamp16(lx)); WR16(p + 10, (uint16_t)clamp16(ly));
@@ -321,6 +352,7 @@ static void pad_real_keys(uint8_t *keys) {
 /* estado atual das 256 teclas: teclado real + controle + roteiro (START/A = Enter, B = Esc, setas) */
 void pad_keyboard(uint8_t *keys) {
     memset(keys, 0, 256);
+    if (menu_step()) return;
     pad_real_keys(keys);
     if (t_btn & B_START) keys[0x01] = 0x80;  /* pausa do controle de toque */
     type_keys(keys);
@@ -419,6 +451,7 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
     rx = absmax(rx, t_rx); ry = absmax(ry, t_ry);
     if (t_lt > lt) lt = t_lt;
     if (t_rt > rt) rt = t_rt;
+    if (menu_step()) { b = 0; lx = ly = rx = ry = lt = rt = 0; }
     axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;
     axes[1] = ly + 32768 > 65535 ? 65535 : ly + 32768;
     axes[3] = rx + 32768 > 65535 ? 65535 : rx + 32768;

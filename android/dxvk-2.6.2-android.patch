@@ -1,13 +1,15 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..3635a70 100644
+index bbfaee0..2df63dd 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,8 @@
+@@ -1,5 +1,10 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
 +    atv_dxvk_gpu_idle_us;
 +    atv_dxvk_pipe_stats;
++    atv_dxvk_set_async;
++    atv_dxvk_set_pacing;
      Direct3DCreate9;
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
@@ -110,6 +112,41 @@ index 8732d7c..4ec07c0 100644
      }};
  
      template <D3D9SpecConstantId Id, typename T>
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index f58b2e6..7eee615 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -5,6 +5,8 @@
+ #include "d3d9_hud.h"
+ #include "d3d9_window.h"
+ 
++extern std::atomic<int> g_atvPacing;
++
+ namespace dxvk {
+ 
+   static uint16_t MapGammaControlPoint(float x) {
+@@ -910,6 +912,13 @@ namespace dxvk {
+ 
+     SyncFrameLatency();
+ 
++    // ATV's Freestyle: ritmo estável ligado ou desligado com o jogo aberto
++    int atvPacing = g_atvPacing.load(std::memory_order_relaxed);
++    if (atvPacing == 0 && m_latencyTracker)
++      DestroyLatencyTracker();
++    else if (atvPacing > 0 && !m_latencyTracker && m_latencyTracking)
++      m_latencyTracker = m_device->createLatencyTracker(m_wctx->presenter);
++
+     DxvkLatencyStats latencyStats = { };
+ 
+     if (m_latencyTracker && status == VK_SUCCESS) {
+@@ -1112,6 +1121,7 @@ namespace dxvk {
+ 
+     if (frameRateOption == 0.0 && SyncInterval) {
+       bool engageLimiter = SyncInterval > 1u || m_monitor ||
++        g_atvPacing.load(std::memory_order_relaxed) > 0 ||
+         m_device->config().latencySleep == Tristate::True;
+ 
+       if (engageLimiter)
 diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
 index 7c67eed..68fb33e 100644
 --- a/src/dxso/dxso_compiler.cpp
@@ -134,12 +171,15 @@ index 7c67eed..68fb33e 100644
        workingReg.type = indexVal.type;
  
 diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
-index a18a5e7..877eb2a 100644
+index a18a5e7..e8e47f0 100644
 --- a/src/dxvk/dxvk_device.cpp
 +++ b/src/dxvk/dxvk_device.cpp
-@@ -4,6 +4,17 @@
+@@ -3,7 +3,20 @@
+ #include "dxvk_latency_builtin.h"
  #include "dxvk_latency_reflex.h"
  
++extern std::atomic<int> g_atvPacing;
++
  namespace dxvk {
 +
 +  /* ATV's Freestyle: o painel do APK lê o tempo ocioso da GPU medido pelo
@@ -155,7 +195,7 @@ index a18a5e7..877eb2a 100644
    
    DxvkDevice::DxvkDevice(
      const Rc<DxvkInstance>&         instance,
-@@ -23,11 +34,12 @@ namespace dxvk {
+@@ -23,11 +36,12 @@ namespace dxvk {
      m_perfHints         (getPerfHints()),
      m_objects           (this),
      m_submissionQueue   (this, queueCallback) {
@@ -169,7 +209,21 @@ index a18a5e7..877eb2a 100644
      // If we are being destroyed during/after DLL process detachment
      // from TerminateProcess, etc, our CS threads are already destroyed
      // and we cannot synchronize against them.
-@@ -469,3 +481,7 @@ namespace dxvk {
+@@ -310,7 +324,12 @@ namespace dxvk {
+ 
+   Rc<DxvkLatencyTracker> DxvkDevice::createLatencyTracker(
+     const Rc<Presenter>&            presenter) {
+-    if (m_options.latencySleep == Tristate::False)
++    int atvPacing = g_atvPacing.load(std::memory_order_relaxed);
++    if (atvPacing > 0)
++      return new DxvkBuiltInLatencyTracker(presenter,
++        m_options.latencyTolerance, m_features.nvLowLatency2);
++
++    if (m_options.latencySleep == Tristate::False || atvPacing == 0)
+       return nullptr;
+ 
+     if (m_options.latencySleep == Tristate::Auto) {
+@@ -469,3 +488,7 @@ namespace dxvk {
    }
    
  }
@@ -178,10 +232,10 @@ index a18a5e7..877eb2a 100644
 +  return dxvk::atvGpuIdleTicks();
 +}
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
-index ba022f9..a608eaf 100644
+index ba022f9..f7c6ca8 100644
 --- a/src/dxvk/dxvk_graphics.cpp
 +++ b/src/dxvk/dxvk_graphics.cpp
-@@ -7,6 +7,25 @@
+@@ -7,6 +7,32 @@
  #include "dxvk_pipemanager.h"
  #include "dxvk_state_cache.h"
  
@@ -204,10 +258,27 @@ index ba022f9..a608eaf 100644
 +  for (int i = 0; i < 8; i++) out[i] = g_atvPipe[i].load(std::memory_order_relaxed);
 +}
 +
++/* opções trocadas com o jogo aberto (menu lateral): montagem assíncrona e
++   ritmo estável. -1 = vale a configuração lida ao abrir. */
++std::atomic<int> g_atvAsync{-1};
++std::atomic<int> g_atvPacing{-1};
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_async(int on)  { g_atvAsync.store(on ? 1 : 0); }
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_pacing(int on) { g_atvPacing.store(on ? 1 : 0); }
++
  namespace dxvk {
  
    VkPrimitiveTopology determineGsInputTopology(
-@@ -1080,6 +1099,7 @@ namespace dxvk {
+@@ -1068,7 +1094,8 @@ namespace dxvk {
+       if (!this->validatePipelineState(state, true))
+         return DxvkGraphicsPipelineHandle();
+ 
+-    bool useAsync = m_device->config().enableAsync && async;
++    int atvAsync = g_atvAsync.load(std::memory_order_relaxed);
++    bool useAsync = (atvAsync < 0 ? m_device->config().enableAsync : atvAsync != 0) && async;
+ 
+     // Prevent other threads from adding new instances and check again
+     std::unique_lock<dxvk::mutex> lock(useAsync ? m_asyncMutex : m_mutex);
+@@ -1080,6 +1107,7 @@ namespace dxvk {
          lock.unlock();
  
          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
@@ -215,7 +286,7 @@ index ba022f9..a608eaf 100644
  
          return DxvkGraphicsPipelineHandle();
        } else {
-@@ -1087,7 +1107,10 @@ namespace dxvk {
+@@ -1087,7 +1115,10 @@ namespace dxvk {
          // Keep pipeline object locked, at worst we're going to stall
          // a state cache worker and the current thread needs priority.
          bool canCreateBasePipeline = this->canCreateBasePipeline(state);
@@ -226,7 +297,7 @@ index ba022f9..a608eaf 100644
  
          // Unlock here since we may dispatch the pipeline to a worker,
          // which will then acquire it to increment the use counter.
-@@ -1131,8 +1154,10 @@ namespace dxvk {
+@@ -1131,8 +1162,15 @@ namespace dxvk {
        std::unique_lock<dxvk::mutex> lock(m_mutex);
        instance = this->findInstance(state);
  
@@ -234,11 +305,16 @@ index ba022f9..a608eaf 100644
 +      if (!instance) {
          instance = this->createInstance(state, false);
 +        g_atvPipe[5].fetch_add(1, std::memory_order_relaxed);
++
++        // createInstance already marks the instance as compiling, so the
++        // check below exits before the state gets written. Store it here.
++        if (gplAsyncCache)
++          this->writePipelineStateToCache(state);
 +      }
      }
  
      // Exit if another thread is already compiling
-@@ -1409,6 +1434,9 @@ namespace dxvk {
+@@ -1409,6 +1447,9 @@ namespace dxvk {
  
    VkPipeline DxvkGraphicsPipeline::createOptimizedPipeline(
      const DxvkGraphicsPipelineFastInstanceKey& key) const {

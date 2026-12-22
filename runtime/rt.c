@@ -585,10 +585,9 @@ int main(int argc, char **argv) {
     setenv("DXVK_STATE_CACHE_PATH", ext, 0);
     /* ritmo dos quadros (menu "Ritmo estável", desligado por padrão: na 0.29
        ligado derrubou o FPS): a DXVK segura o começo de cada quadro para que
-       eles saiam espaçados por igual; também liga a dica de desempenho do
-       Android e os núcleos grandes (perf.c) */
-    { const char *pc = getenv("ATV_PACING"); int on = pc && *pc == '1';
-      if (on) setenv("DXVK_CONFIG", "dxvk.latencySleep = True", 0);
+       eles saiam espaçados por igual. Pode ser trocado com o jogo aberto. */
+    { extern void atv_dxvk_set_pacing(int); const char *pc = getenv("ATV_PACING"); int on = pc && *pc == '1';
+      atv_dxvk_set_pacing(on);
       diag("ritmo", "ritmo estável: %s", on ? "ligado" : "desligado"); }
     /* pasta escolhida pelo usuário na LauncherActivity */
     const char *gd = getenv("ATV_GAME_DIR");

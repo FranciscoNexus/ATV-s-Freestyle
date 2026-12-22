@@ -300,6 +300,7 @@ static void note_d3d_thread(void) {
     if (p && cur_tid() != p) g_bg_d3d_ms.store(SDL_GetTicks64(), std::memory_order_relaxed);
 }
 static int g_loading_cap = -1;
+static bool g_is_loading;
 static void loading_throttle(void) {
     g_present_tid.store(cur_tid(), std::memory_order_relaxed);
     if (g_loading_cap < 0) { const char *e = getenv("ATV_LOAD_FPS"); g_loading_cap = e ? atoi(e) : 30; }
@@ -322,6 +323,7 @@ static void loading_throttle(void) {
             RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0);
         }
     }
+    g_is_loading = loading;
     static bool was;
     if (loading != was) {
         was = loading;
@@ -639,36 +641,90 @@ extern "C" void atv_dxvk_set_present_mode(int mode);
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetShadowBoost(JNIEnv *, jclass, jfloat v) { g_shadow_boost.store((float)v); }
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetPresentMode(JNIEnv *, jclass, jint mode) { atv_dxvk_set_present_mode((int)mode); }
 #endif
-static void start_freeze(void) {
-    static int prev;
+/* Redesenho com o menu aberto: ao trocar uma opção que muda a imagem, o Java
+   pede (nativeRedraw) e o jogo é solto por 2 quadros, com o relógio a 1/8, o
+   som parado e o controle ignorado, e congela de novo. Assim a opção aparece na
+   hora atrás do menu. */
+extern "C" { volatile int g_menu_step; }
+extern "C" void rt_clock_resume(uint64_t add, int slow);
+extern "C" void rt_race_hold(int on);
+extern "C" void rt_restyle_bars(CPU *c);
+static std::atomic<int> g_redraw_req{0}, g_restyle_req{0};
+static void start_freeze(CPU *c) {
+    static int prev, frozen, steps;
     int now = pad_start_held();
     int edge = now && !prev; prev = now;
 #ifdef __ANDROID__
     edge = g_menu_req;
 #endif
-    if (!edge) return;
-    fprintf(stderr, "[d3d] congelado\n");
-    g_frozen = 1;
-    if (ds_pause) ds_pause(1);
+    if (steps > 0) {                       /* estamos nos quadros de redesenho */
+        if (edge && --steps > 0) return;
+        steps = 0;
+        rt_clock_resume(0, 0);             /* fim do trecho lento */
+        g_menu_step = 0;
+        if (!edge) frozen = 2;             /* fechou o menu no meio: solta tudo abaixo */
+    }
+    if (!edge && !frozen) return;
+    if (!frozen) {
+        fprintf(stderr, "[d3d] congelado\n");
+        rt_race_hold(1);
+        g_frozen = 1;
+        if (ds_pause) ds_pause(1);
+    }
     Uint64 t0 = SDL_GetTicks64();
-    for (;;) {
-        SDL_Delay(16);
+    if (frozen != 2) for (;;) {
+        frozen = 1;
         SDL_Event ev;
         while (SDL_PollEvent(&ev))
             if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
 #ifdef __ANDROID__
         if (!g_menu_req) break;
+        if (g_restyle_req.exchange(0)) { rt_restyle_bars(c); g_redraw_req = 1; }
+        if (g_redraw_req.exchange(0)) {
+            steps = 3;                     /* este Present devolve; os 2 seguintes já saem com a opção nova */
+            g_menu_step = 1;
+            rt_clock_resume((SDL_GetTicks64() - t0) * 1000000ull, 1);
+            return;
+        }
 #else
         now = pad_start_held();
         if (now && !prev) { prev = now; break; }
         prev = now;
 #endif
+        SDL_Delay(8);
     }
-    g_pause_ns += (SDL_GetTicks64() - t0) * 1000000ull;
+    rt_clock_resume((SDL_GetTicks64() - t0) * 1000000ull, 0);
     if (ds_pause) ds_pause(0);
     fprintf(stderr, "[d3d] descongelado\n");
+    rt_race_hold(0);
     g_frozen = 0;
+    frozen = 0;
 }
+extern "C" float rt_screen_aspect(void) {
+    init_modes();
+    return NMODES ? (float)MODES[NMODES - 1][0] / (float)MODES[NMODES - 1][1] : 0.0f;
+}
+#ifdef __ANDROID__
+extern "C" void atv_dxvk_set_async(int on);
+extern "C" void atv_dxvk_set_pacing(int on);
+extern "C" void rt_set_unlock(int on);
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeRedraw(JNIEnv *, jclass) { g_redraw_req = 1; }
+/* opções trocadas com o jogo aberto: 0 = assíncrono, 1 = ritmo estável,
+   2 = pistas liberadas, 3 = medição do processador, 4 = estilo dos botões */
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetOption(JNIEnv *, jclass, jint what, jint v) {
+    switch (what) {
+    case 0: atv_dxvk_set_async(v); diag("efeitos", "assíncrono %s com o jogo aberto", v ? "ligado" : "desligado"); break;
+    case 1: atv_dxvk_set_pacing(v); diag("ritmo", "ritmo estável %s com o jogo aberto", v ? "ligado" : "desligado"); break;
+    case 2: rt_set_unlock(v); break;
+    case 3: diag_prof(v); break;
+    case 4: g_restyle_req = 1; break;
+    }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_HudOverlay_nativeWarn(JNIEnv *env, jclass, jstring js) {
+    const char *t = env->GetStringUTFChars(js, nullptr);
+    if (t) { diag("painel", "%s", t); env->ReleaseStringUTFChars(js, t); }
+}
+#endif
 /* tempos de quadro para o painel de desempenho do Android */
 #define FT_N 120
 static float g_ft[FT_N];
@@ -802,8 +858,27 @@ static void stutter_check(double ft_ms) {
         prev_racing = racing;
     }
 }
+/* Carregamento demorado: conta o tempo na tela de carregamento da corrida
+   (estado 1 sem vídeo de abertura) ou com a carga em outra thread. */
+extern "C" int rt_bink_open(void);
+static void loading_check(double ft_ms) {
+    static double acc; static bool warned; static double t0;
+    bool load = (rt_race_state_raw() == 1 && rt_bink_open() <= 0) || g_is_loading;
+    if (!load) {
+        if (warned) diag("carga", "carregamento demorado terminou: %.0f s no total", acc / 1000.0);
+        acc = 0; warned = false; return;
+    }
+    if (acc == 0) t0 = diag_now();
+    acc += ft_ms;
+    if (acc > 15000 && !warned) {
+        warned = true;
+        uint64_t p[8]; atv_dxvk_pipe_stats(p);
+        diag("carga", "AVISO: carregamento passou de 15 s (começou em %.1f s) | estado da corrida %d | efeitos montados até agora %llu, do arquivo %llu | disco %.0f ms no total",
+             t0, rt_race_state_raw(), (unsigned long long)p[3], (unsigned long long)p[6], __atomic_load_n(&rt_wait_ns[RT_W_DISK], __ATOMIC_RELAXED) / 1e6);
+    }
+}
 extern "C" void rt_unlock_tick(void);
-static void after_present(IDirect3DDevice9 *dev) {
+static void after_present(CPU *c, IDirect3DDevice9 *dev) {
     g_frame++;
     rt_unlock_tick();
     if (g_frame == 120) {   /* a DXVK já leu o arquivo de efeitos */
@@ -822,7 +897,7 @@ static void after_present(IDirect3DDevice9 *dev) {
             double ft = (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency();
             g_ft[g_ft_pos % FT_N] = (float)ft; g_ft_pos++;
             frame_log(ft);
-            stutter_check(ft);
+            if (!g_frozen) { stutter_check(ft); loading_check(ft); }
         }
         prev = now; g_ft_last_ms = SDL_GetTicks64();
     }
@@ -830,7 +905,8 @@ static void after_present(IDirect3DDevice9 *dev) {
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT) { fprintf(stderr, "[d3d] janela fechada\n"); exit(0); }
     }
-    start_freeze();
+    if (!g_frozen && g_restyle_req.exchange(0)) rt_restyle_bars(c);
+    start_freeze(c);
     /* estado a cada 5 s no diag.log */
     {
         static Uint64 last; static unsigned lastf;
@@ -917,9 +993,14 @@ static void fps_limiter(void) {
     }
     next += period;
 }
+/* meta da dica de desempenho: a taxa da tela ou o limite de FPS, o que for menor */
+static double target_hz(void) {
+    double hz = refresh_hz(); int L = g_fps_limit.load(std::memory_order_relaxed);
+    return L > 0 && L < hz ? L : hz;
+}
 static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
-    perf_frame_end(refresh_hz());
+    perf_frame_end(target_hz());
     loading_throttle();
     fps_limiter();
     rt_wait_main = 1;
@@ -929,12 +1010,12 @@ static void s_DevPresent(CPU *c, Obj *o) {
     RT_WAIT_ADD(RT_W_PRESENT, rt_mono_ns() - pt0);
     perf_frame_begin();
     if (FAILED(hr) && diag_once("present")) diag("d3d", "Present falhou: 0x%08x", (unsigned)hr);
-    after_present(dev);
+    after_present(c, dev);
     RET_STD(5, hr);
 }
 static void s_SwapPresent(CPU *c, Obj *o) {
     IDirect3DSwapChain9 *sc = (IDirect3DSwapChain9 *)o->host;
-    perf_frame_end(refresh_hz());
+    perf_frame_end(target_hz());
     loading_throttle();
     fps_limiter();
     rt_wait_main = 1;
@@ -944,7 +1025,7 @@ static void s_SwapPresent(CPU *c, Obj *o) {
     RT_WAIT_ADD(RT_W_PRESENT, rt_mono_ns() - pt0);
     perf_frame_begin();
     IDirect3DDevice9 *dev = nullptr; sc->GetDevice(&dev);
-    if (dev) { after_present(dev); dev->Release(); }
+    if (dev) { after_present(c, dev); dev->Release(); }
     RET_STD(6, hr);
 }
 static void s_GetPresentParameters(CPU *c, Obj *o) {

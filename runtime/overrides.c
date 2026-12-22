@@ -318,6 +318,7 @@ void F_42af80(CPU *c) {
 #include <time.h>
 static volatile int g_race_st = -1;
 static volatile double g_race_t;
+static volatile uint32_t g_pause_obj;
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 void F_4e17b0_gen(CPU *c);
 void F_4e17b0(CPU *c) {
@@ -326,18 +327,47 @@ void F_4e17b0(CPU *c) {
     if (!self) return;
     int st = (int)RD32(self + 8);
     if (st != g_race_st) diag("corrida", "estado da corrida: %d", st);
+    if (st < 5) g_pause_obj = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
     g_race_st = st;
     g_race_t = mono();
     { extern volatile int rt_prof_tag; rt_prof_tag = st >= 3 && st <= 6; }   /* perfil: amostras da corrida */
 }
-int rt_race_state_raw(void) { return (g_race_st < 0 || mono() - g_race_t > 1.5) ? -1 : g_race_st; }
+/* Com o menu lateral aberto o jogo não roda e a corrida "sumiria" depois de
+   1,5 s: enquanto durar o congelamento vale a resposta do começo dele. */
+static volatile int g_race_hold = -1;   /* -1 = sem congelamento, 0 = menu, 1 = corrida */
+static int race_live(void) { return g_race_hold >= 0 ? g_race_hold : g_race_st >= 0 && mono() - g_race_t <= 1.5; }
+void rt_race_hold(int on) {
+    if (on) { if (g_race_hold < 0) g_race_hold = race_live(); }
+    else { if (g_race_hold == 1) g_race_t = mono(); g_race_hold = -1; }
+}
+int rt_race_state_raw(void) { return race_live() ? g_race_st : -1; }
 /* aviso "Press     to skip" na tela: dicionário inglês com o vão, corrida no
    estado 1 (apresentação) e um vídeo Bink aberto */
 extern volatile int g_skip_gap;
 int rt_bink_open(void);
 int rt_skip_prompt(void) { return g_skip_gap && rt_race_state_raw() == 1 && rt_bink_open() > 0; }
+/* 0x423060 (thiscall; 2 args; ret 8): pausa da corrida. this+0xc: 0 = correndo,
+   1 = menu de pausa (tela 0x34), 3 e 4 = telas de fim. Serve para os botões de
+   corrida não ficarem na frente do menu de pausa. */
+void F_423060_gen(CPU *c);
+void F_423060(CPU *c) {
+    uint32_t self = c->ecx;
+    F_423060_gen(c);
+    if (self >= 0x10000 && RD32(self + 0xc) - 1 < 4) {
+        if (g_pause_obj != self) diag("corrida", "pausa: estado %u", RD32(self + 0xc));
+        g_pause_obj = self;
+    }
+}
+int rt_race_paused(void) {
+    uint32_t p = g_pause_obj;
+    if (!p) return 0;
+    if (!race_live()) { g_pause_obj = 0; return 0; }
+    if (RD32(p + 0xc) - 1 < 4) return 1;
+    g_pause_obj = 0;
+    return 0;
+}
 int rt_race_state(void) {
-    if (g_race_st < 0 || mono() - g_race_t > 1.5) return 0;
+    if (!race_live()) return 0;
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
 }
 
@@ -485,11 +515,50 @@ void F_420790(CPU *c) {
         c->eax = eax; c->ebx = ebx; c->esi = esi; c->edi = edi; c->ebp = ebp; c->edx = edx;
     }
 }
+/* A arte do controle é de uma tela 4:3 (1280x960) e o Scaleform a estica para
+   a tela toda: numa tela larga ela sai achatada. O jogo escreve uma escala e um
+   deslocamento no filme (+0x130/+0x134 e +0x138/+0x13c, em unidades de recorte:
+   1 = meia tela, para cima positivo) e os copia para o desenhista (+0x198 a
+   +0x1a4) antes de cada desenho, mas a versão de PC do desenhista nunca os usa;
+   só a dos consoles usava. Por isso o controle ficava no meio, na frente do
+   piloto. Aqui a escala horizontal compensa a proporção da tela, o desenho vai
+   para a esquerda, acima do analógico, e F_5f9930 aplica os valores. */
+#define TRAIN_SY 0.95f
+#define TRAIN_OFF_X (-0.528f)
+#define TRAIN_OFF_Y 0.341f
+static float g_train_sx;
+float rt_screen_aspect(void) __attribute__((weak));
+/* 0x5f9930 (thiscall; desenhista; ret 0x18): BeginDisplay do Scaleform. Deixa em
+   +0x1ac a matriz {a b tx; c d ty} do palco para a tela. Só o filme do treino
+   (reconhecido pelos valores gravados em F_41ff60) recebe a escala. */
+void F_5f9930_gen(CPU *c);
+void F_5f9930(CPU *c) {
+    uint32_t r = c->ecx;
+    F_5f9930_gen(c);
+    if (!g_train_sx || ldf(r + 0x198) != g_train_sx || ldf(r + 0x1a0) != TRAIN_OFF_X) return;
+    float sx = ldf(r + 0x198), sy = ldf(r + 0x19c), ox = ldf(r + 0x1a0), oy = ldf(r + 0x1a4);
+    for (int i = 0; i < 3; i++) {
+        stf(r + 0x1ac + 4u * i, ldf(r + 0x1ac + 4u * i) * sx);
+        stf(r + 0x1b8 + 4u * i, ldf(r + 0x1b8 + 4u * i) * sy);
+    }
+    stf(r + 0x1b4, ldf(r + 0x1b4) + ox);
+    stf(r + 0x1c0, ldf(r + 0x1c0) + oy);
+    if (diag_once("treino_escala"))
+        diag("treino", "controle desenhado na proporção certa: escala %.2f x %.2f, posição %.2f, %.2f", sx, sy, ox, oy);
+}
 void F_41ff60_gen(CPU *c);
 void F_41ff60(CPU *c) {
     uint32_t self = c->ecx, i = RD32(c->esp + 4), fl = RD8(c->esp + 8);
     uint32_t mv = self ? RD32(self) : 0;
     F_41ff60_gen(c);
+    if (mv && !getenv("ATV_TRAIN_ORIG")) {
+        float asp = rt_screen_aspect ? rt_screen_aspect() : 0;
+        if (asp > 1.4f) {
+            g_train_sx = TRAIN_SY * (4.0f / 3.0f) / asp;
+            stf(mv + 0x130, g_train_sx); stf(mv + 0x134, TRAIN_SY);
+            stf(mv + 0x138, TRAIN_OFF_X); stf(mv + 0x13c, TRAIN_OFF_Y);
+        }
+    }
     static unsigned n;
     if (n++ < 200)
         diag("treino", "animação mostrada: %u (%s), flag %u, filme 0x%08x", i, train_anim_name(i), fl, mv);
@@ -502,14 +571,159 @@ void F_41ff60(CPU *c) {
    que está trancado no save continua trancado no save, então desligar a
    opção volta tudo ao normal. Reposto a cada quadro porque o menu interno de
    testes do jogo (0x499030) também pode mexer nelas. */
-void rt_unlock_tick(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("ATV_UNLOCK_ALL");
-        on = e && *e == '1';
-        if (on) diag("estado", "todas as pistas e manobras liberadas (opção do menu; o save não é alterado)");
+static volatile int g_unlock = -1;
+void rt_set_unlock(int on) {
+    int old = g_unlock;
+    g_unlock = on;
+    if (on && old != 1) diag("estado", "todas as pistas e manobras liberadas (opção do menu; o save não é alterado)");
+    if (!on && old == 1) {
+        WR8(0x8f7bd8, 0); WR8(0x8f7bd0, 0);
+        diag("estado", "pistas e manobras de volta ao que está no save");
     }
-    if (!on) return;
+}
+void rt_unlock_tick(void) {
+    if (g_unlock < 0) { const char *e = getenv("ATV_UNLOCK_ALL"); rt_set_unlock(e && *e == '1'); }
+    if (!g_unlock) return;
     if (!RD8(0x8f7bd8)) WR8(0x8f7bd8, 1);
     if (!RD8(0x8f7bd0)) WR8(0x8f7bd0, 1);
 }
+
+/* ---------- reserva de memória do jogo (pool) ----------
+   0x629740 (thiscall pool; bloco, tamanho; ret 8) devolve um bloco à lista de
+   livres e pinta o conteúdo com 0xFEEDFEED (chave 0x97fc6a). Na 0.46 parte da
+   imagem da fmodex.dll apareceu pintada com esse valor depois de uma corrida, e
+   o jogo fechou no som: alguém devolveu um bloco que não era do pool, com um
+   "tamanho" qualquer no lugar do cabeçalho. Aqui o bloco só entra se estiver
+   inteiro dentro de um dos pedaços do pool ([pool] = lista; pedaço: +8 =
+   tamanho total, +0xc = próximo) e sem cobrir um bloco já livre. Senão a
+   devolução é recusada (perde-se só aquele bloco) e o diag guarda quem pediu.
+   0x59f880 (cdecl; destino, valor, bytes) é a pintura, usada só pelo pool. */
+static void pool_stack(CPU *c, char *out, size_t n) {
+    size_t k = 0; out[0] = 0;
+    int f = 0;
+    for (uint32_t a = c->esp; a < c->esp + 0x400 && f < 10 && k + 12 < n; a += 4) {
+        uint32_t v = RD32(a);
+        if (v < 0x401005 || v >= 0x7e0000 || RD8(v - 5) != 0xe8) continue;   /* só retornos de call */
+        k += (size_t)snprintf(out + k, n - k, " %x", v); f++;
+    }
+}
+static void pool_refuse(CPU *c, const char *why, uint32_t pool, uint32_t b, uint32_t sz) {
+    static unsigned n;
+    if (n < 20 || (n & (n - 1)) == 0) {
+        char st[160]; pool_stack(c, st, sizeof st);
+        diag("memória", "devolução recusada (%s): pool 0x%08x, bloco 0x%08x, tamanho %u, vez %u; pilha:%s", why, pool, b, sz, n + 1, st);
+    }
+    n++;
+}
+static void pool_paint(uint32_t a, uint32_t v, uint32_t n) {
+    while (n && (a & 3)) { WR8(a, (uint8_t)(v >> (8 * (a & 3)))); a++; n--; }
+    for (; n >= 4; n -= 4, a += 4) WR32(a, v);
+    while (n) { WR8(a, (uint8_t)(v >> (8 * (a & 3)))); a++; n--; }
+}
+void F_59f880_gen(CPU *c);
+void F_59f880(CPU *c) {
+    uint32_t a = RD32(c->esp + 4), v = RD32(c->esp + 8), n = RD32(c->esp + 12);
+    if (n && (a < 0x10000 || n > 0x7fffffffu - a || (a < HEAP_BASE && a + n > 0x03000000u))) pool_refuse(c, "pintura fora do pool", 0, a, n);
+    else pool_paint(a, v, n);
+    c->eax = a;
+    c->esp += 4;
+}
+void F_629740_gen(CPU *c);
+void F_629740(CPU *c) {
+    uint32_t pool = c->ecx, b = RD32(c->esp + 4), sz = RD32(c->esp + 8);
+    int inside = 0;
+    if (sz >= 0x10 && b + sz > b)
+        for (uint32_t k = RD32(pool), i = 0; k && i < 4096; k = RD32(k + 0xc), i++)
+            if (b >= k + 0x10 && b + sz <= k + RD32(k + 8)) { inside = 1; break; }
+    if (!inside) { pool_refuse(c, "fora dos pedaços do pool", pool, b, sz); c->esp += 12; return; }
+    /* lista de livres em ordem de endereço: prev < b < next */
+    uint32_t prev = 0, next = RD32(pool + 4);
+    while (next && b > next) { prev = next; next = RD32(next + 4); }
+    if (next == b || (prev && prev + RD32(prev) > b) || (next && b + sz > next)) {
+        pool_refuse(c, "bloco já livre", pool, b, sz); c->esp += 12; return;
+    }
+    int paint = RD8(0x97fc6a) != 0; uint32_t v = RD32(0x8dbf84);
+    WR32(b, sz);
+    if (paint) pool_paint(b + 0x10, v, sz - 0x10);
+    if (next && b + sz == next) {                 /* junta com o de cima */
+        uint32_t nn = RD32(next + 4);
+        sz += RD32(next); WR32(b, sz);
+        if (paint) pool_paint(next, v, 0x10);
+        next = nn;
+    }
+    if (prev && prev + RD32(prev) == b) {         /* junta com o de baixo */
+        WR32(prev, RD32(prev) + sz); WR32(prev + 4, next);
+        if (paint) pool_paint(b, v, 0x10);
+    } else {
+        WR32(b + 4, next);
+        if (prev) WR32(prev + 4, b); else WR32(pool + 4, b);
+    }
+    c->esp += 12;
+}
+
+/* ---------- barra de botões do jogo (A B X Y no rodapé) ----------
+   0x497a40 (thiscall; 2 args; ret 8) monta a barra e chama InitPC no filme dela;
+   0x497df0 desmonta. Guardamos as barras vivas para repetir o Init com o
+   desenho novo quando o estilo muda no menu lateral: o filme só troca o quadro
+   dos quatro ícones. Filme = [[barra+0x10]+4], Invoke = vtable+0x44. */
+static uint32_t g_bars[8];
+void F_497a40_gen(CPU *c);
+void F_497a40(CPU *c) {
+    uint32_t self = c->ecx;
+    F_497a40_gen(c);
+    for (int i = 0; i < 8; i++) if (!g_bars[i] || g_bars[i] == self) { g_bars[i] = self; break; }
+}
+void F_497df0_gen(CPU *c);
+void F_497df0(CPU *c) {
+    for (int i = 0; i < 8; i++) if (g_bars[i] == c->ecx) g_bars[i] = 0;
+    F_497df0_gen(c);
+}
+/* só na thread que desenha, entre dois quadros */
+void rt_restyle_bars(CPU *c) {
+    int st = rt_pad_style(), n = 0;
+    static uint32_t s_name[3], s_res;
+    if (st < 1 || st > 2) return;   /* o desenho de PC só volta quando a tela recarrega */
+    if (!s_name[st]) s_name[st] = gstr(st == 1 ? "InitXenon" : "InitPS3");
+    if (!s_res) s_res = rt_malloc(32);
+    for (int i = 0; i < 8; i++) {
+        uint32_t b = g_bars[i], h = b ? RD32(b + 0x10) : 0, mv = h ? RD32(h + 4) : 0, vt = mv ? RD32(mv) : 0, fn = vt ? RD32(vt + 0x44) : 0;
+        if (!fn) continue;
+        memset(M + s_res, 0, 32);
+        uint32_t args[4] = { mv, s_name[st], s_res, 0 };
+        uint32_t esp = c->esp;
+        rt_guest_call(c, fn, 4, args);
+        c->esp = esp;               /* função cdecl: quem chama limpa a pilha */
+        n++;
+    }
+    diag("estado", "estilo dos botões trocado para %s com o jogo aberto; %d barra(s) atualizada(s)", st == 1 ? "Xbox" : "PlayStation", n);
+}
+
+/* ---------- sinais para os controles de toque ----------
+   0x46ab10 (thiscall; veículo, ?, dt): o som do quadriciclo do jogador lê o
+   estado dele a cada quadro; [veículo+0x6e8] = segundos no ar.
+   0x4f7b40 (thiscall; disponível): a barra de adrenalina recebe a cada quadro
+   se a manobra especial está liberada. */
+static volatile int g_air_ms = -1, g_special;
+static volatile double g_air_t, g_special_t;
+void F_46ab10_gen(CPU *c);
+void F_46ab10(CPU *c) {
+    uint32_t v = RD32(c->esp + 4);
+    if (v >= 0x10000) {
+        float s = ldf(v + 0x6e8);
+        int ms = s > 0 && s < 60 ? (int)(s * 1000) + 1 : 0, old = g_air_ms;
+        static unsigned n;
+        if (old > 400 && !ms && n++ < 200) diag("toque", "salto terminou: %.2f s no ar", old / 1000.0);
+        g_air_ms = ms; g_air_t = mono();
+    }
+    F_46ab10_gen(c);
+}
+int rt_air_ms(void) { return g_race_hold < 0 && mono() - g_air_t > 0.7 ? -1 : g_air_ms; }
+void F_4f7b40_gen(CPU *c);
+void F_4f7b40(CPU *c) {
+    int on = RD32(c->esp + 4) != 0;
+    static unsigned n;
+    if (on != g_special && n++ < 100) diag("toque", "manobra especial %s", on ? "disponível" : "indisponível");
+    g_special = on; g_special_t = mono();
+    F_4f7b40_gen(c);
+}
+int rt_special_ready(void) { return g_special && (g_race_hold >= 0 || mono() - g_special_t < 0.7); }
