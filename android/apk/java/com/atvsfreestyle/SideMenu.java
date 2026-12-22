@@ -1,0 +1,646 @@
+package com.atvsfreestyle;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.ArrayList;
+
+/* Menu lateral (visual da 0.47): fundo de lama, título numa linha com as cores
+   do logotipo do jogo, faixa de pneu no item escolhido e seções que abrem e
+   fecham, uma por vez. Tudo tem uma linha de explicação e nada passa da borda
+   da terra (EDGE). As medidas são de uma tela de 1220 px de altura.
+   Controle: ▲▼ muda de linha e fica na mesma coluna; ▶ no título abre a seção
+   e entra nela, nas opções vai para a coluna da direita; ◀ vai para a esquerda,
+   depois para o título, e no título fecha a seção; LB e RB pulam de seção em
+   seção; A escolhe; B fecha a seção e depois o menu. */
+final class SideMenu {
+    interface Host {
+        void close();
+        void quit();
+        void editTouch();
+        void changed(String key);     /* uma opção mudou: a atividade aplica na hora */
+        void extra(String what);      /* update, bug, credits, driver_import */
+        void section(String key);     /* seção aberta agora, ou null */
+        void confirm(String title, String msg, String yes, String no, Runnable r);
+        void restart();
+    }
+
+    static final int C_CREAM = Color.rgb(240, 228, 206), C_AMBER = Color.rgb(236, 184, 104);
+    static final int C_ON = Color.rgb(95, 203, 58), C_OFF = Color.rgb(92, 82, 72);
+    private static final int C_HDESC = Color.rgb(214, 200, 178), C_DESC = Color.rgb(201, 186, 163);
+    private static final int EDGE = 862;   /* a terra é mais estreita em 865 px */
+
+    private final Context ctx;
+    private final SharedPreferences prefs;
+    private final Host host;
+    private final float s;                 /* escala: altura da tela / 1220 */
+    final FrameLayout root;
+    private final ScrollView scroll;
+    private final LinearLayout list;
+    private final Bitmap strip;
+    private final int bgW;
+    /* linhas por onde o foco anda; cada linha tem uma ou mais colunas */
+    private final ArrayList<ArrayList<View>> nav = new ArrayList<>();
+    private int row, col, wantCol;
+    private String open;                    /* seção aberta, ou null */
+    private String focusKey = "Continuar";  /* para manter o foco ao reconstruir */
+
+    /* nome, chave da seção (null = ação direta) e explicação */
+    private static final String[][] ROWS = {
+        { "Continuar", null, "Fecha o menu e volta para o jogo" },
+        { "Painel de desempenho", "painel", "Medidor de FPS, temperatura e consumo" },
+        { "Controles", "ctrl", "Botões na tela: estilo, posição e vibração" },
+        { "Gráficos", "gfx", "Limite de FPS e realce na sombra" },
+        { "Driver", "drv", "Troca o driver da placa de vídeo" },
+        { "Avançado", "adv", "Ajustes técnicos e testes" },
+        { "Extras", "extras", "Atualização, relato de erros e créditos" },
+        { "Sair do jogo", null, "Fecha o jogo; a corrida atual é perdida" } };
+
+    SideMenu(Context c, SharedPreferences p, int screenH, Host h) {
+        ctx = c; prefs = p; host = h;
+        s = screenH / 1220f;
+        strip = bmp("menu_strip");
+        root = new FrameLayout(c);
+        root.setClickable(true);   /* toques no menu não chegam ao jogo */
+        Bitmap bg = bmp("menu_bg");
+        bgW = bg != null ? (int) (bg.getWidth() * s) : px(1016);
+        ImageView iv = new ImageView(c);
+        iv.setImageBitmap(bg);
+        iv.setScaleType(ImageView.ScaleType.FIT_XY);
+        root.addView(iv, new FrameLayout.LayoutParams(bgW, ViewGroup.LayoutParams.MATCH_PARENT));
+        scroll = new ScrollView(c);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        list = new LinearLayout(c);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, 0, px(30));
+        scroll.addView(list, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new FrameLayout.LayoutParams(bgW, ViewGroup.LayoutParams.MATCH_PARENT));
+        rebuild();
+    }
+
+    int width() { return bgW; }
+    int px(float v) { return Math.round(v * s); }
+
+    private Bitmap bmp(String name) { return bmp(ctx, name); }
+    static Bitmap bmp(Context ctx, String name) {
+        int id = ctx.getResources().getIdentifier(name, "drawable", ctx.getPackageName());
+        if (id == 0) return null;
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inScaled = false;
+        return BitmapFactory.decodeResource(ctx.getResources(), id, o);
+    }
+
+    /* ---------- ao abrir ---------- */
+    void onOpen() {
+        open = null; focusKey = "Continuar";
+        rebuild();
+        scroll.scrollTo(0, 0);
+    }
+    void refresh() { rebuild(); }
+
+    private void setOpen(String key) {
+        open = key;
+        rebuild();
+        host.section(key);
+        /* a seção aberta sobe até o título dela ficar no alto da tela */
+        if (key != null) {
+            View h = byTag(headerOf(key));
+            if (h != null) scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, h.getTop() - px(20))));
+        }
+    }
+    private View byTag(String t) {
+        for (ArrayList<View> r : nav) for (View v : r) if (t.equals(v.getTag())) return v;
+        return null;
+    }
+
+    /* ---------- construção ---------- */
+    private void rebuild() {
+        list.removeAllViews();
+        nav.clear();
+        Bitmap tb = bmp("menu_title");
+        if (tb != null) {
+            ImageView t = new ImageView(ctx);
+            t.setImageBitmap(tb);
+            t.setScaleType(ImageView.ScaleType.FIT_XY);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(tb.getWidth()), px(tb.getHeight()));
+            lp.leftMargin = px(30); lp.topMargin = px(20); lp.bottomMargin = px(14);
+            list.addView(t, lp);
+        }
+        for (String[] r : ROWS) {
+            header(r[0], r[1], r[2]);
+            if (r[1] != null && r[1].equals(open)) section(r[1]);
+        }
+        int fr = 0, fc = 0;
+        for (int i = 0; i < nav.size(); i++) for (int j = 0; j < nav.get(i).size(); j++)
+            if (focusKey.equals(nav.get(i).get(j).getTag())) { fr = i; fc = j; }
+        focus(fr, fc, false);
+    }
+    private void addRow(View v) { ArrayList<View> r = new ArrayList<>(); r.add(v); nav.add(r); }
+
+    private void header(String label, String key, String desc) {
+        LinearLayout h = new LinearLayout(ctx);
+        h.setOrientation(LinearLayout.HORIZONTAL);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setTag(label);
+        TextView mark = text("❯", 60, C_CREAM, true);
+        mark.setVisibility(View.INVISIBLE);
+        h.addView(mark, new LinearLayout.LayoutParams(px(58), ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout t = new LinearLayout(ctx);
+        t.setOrientation(LinearLayout.VERTICAL);
+        int max = (key != null ? 735 : EDGE) - 78;
+        t.addView(fit(text(label, 60, C_CREAM, true), 60, max));
+        TextView d = fit(text(desc, 34, C_HDESC, false), 34, EDGE - 78 - (key != null ? 72 : 0));
+        d.setPadding(0, px(4), 0, 0);
+        t.addView(d);
+        h.addView(t, new LinearLayout.LayoutParams(px((key != null ? 750 : EDGE) - 78), ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (key != null) h.addView(new Arrow(ctx, key.equals(open)), new LinearLayout.LayoutParams(px(50), px(50)));
+        h.setPadding(px(20), 0, 0, 0);
+        h.setClickable(true);
+        h.setOnClickListener(v -> {
+            focusKey = label;
+            if (key == null) { if (label.equals("Continuar")) host.close(); else host.quit(); return; }
+            setOpen(key.equals(open) ? null : key);
+        });
+        list.addView(h, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(130)));
+        addRow(h);
+    }
+
+    private void sub(String t) {
+        TextView v = fit(text(t, 42, C_AMBER, true), 42, EDGE - 90);
+        v.setPadding(px(90), px(4), 0, px(8));
+        list.addView(v);
+    }
+    private void note(String t) {
+        TextView v = text(t, 34, C_DESC, false);
+        v.setPadding(px(93), 0, 0, px(10));
+        v.setLineSpacing(px(4), 1);
+        list.addView(v, new LinearLayout.LayoutParams(px(EDGE), ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+    private void gap(int h) { list.addView(new View(ctx), new LinearLayout.LayoutParams(1, px(h))); }
+
+    /* uma opção com o interruptor logo ao lado do nome */
+    private final class Opt {
+        final String id, label; final boolean on; final int min; final View.OnClickListener l; String desc; View art;
+        Opt(String id, String label, int min, boolean on, View.OnClickListener l) { this.id = id; this.label = label; this.min = min; this.on = on; this.l = l; }
+        Opt desc(String d) { desc = d; return this; }
+        Opt art(View a) { art = a; return this; }
+    }
+    private void row(Opt... os) {
+        LinearLayout r = new LinearLayout(ctx);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setPadding(px(80), 0, 0, 0);
+        ArrayList<View> cols = new ArrayList<>();
+        float used = 80;
+        for (Opt o : os) {
+            LinearLayout c = new LinearLayout(ctx);
+            c.setOrientation(LinearLayout.HORIZONTAL);
+            c.setGravity(Gravity.CENTER_VERTICAL);
+            c.setPadding(px(13), 0, px(12), 0);
+            c.setTag(o.id);
+            TextView t = text(o.label, 45, C_CREAM, false);
+            t.setMinWidth(px(o.min));
+            c.addView(t);
+            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(px(110), px(66));
+            sl.leftMargin = px(22);
+            c.addView(new Switch(ctx, o.on), sl);
+            if (o.desc != null) {
+                float w = 13 + Math.max(o.min, t.getPaint().measureText(o.label) / s) + 22 + 110 + 20 + 14;
+                TextView d = fit(text(o.desc, 34, C_DESC, false), 34, EDGE - 80 - w);
+                d.setPadding(px(20), 0, 0, 0);
+                c.addView(d);
+            }
+            if (o.art != null) {
+                LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(px(280), px(66));
+                al.leftMargin = px(20);
+                c.addView(o.art, al);
+            }
+            c.setClickable(true);
+            c.setOnClickListener(v -> { focusKey = o.id; o.l.onClick(v); rebuild(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            if (!cols.isEmpty()) lp.leftMargin = px(44);
+            r.addView(c, lp);
+            cols.add(c);
+        }
+        /* letra do sistema mais larga que a Roboto: encolhe a linha para caber na terra */
+        r.measure(0, 0);
+        float w = r.getMeasuredWidth() / s;
+        if (w > EDGE) {
+            float k = (EDGE - 80) / (w - 80);
+            for (View v : cols) for (int i = 0; i < ((LinearLayout) v).getChildCount(); i++) {
+                View q = ((LinearLayout) v).getChildAt(i);
+                if (q instanceof TextView) { TextView t = (TextView) q; t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, t.getTextSize() * k * 0.97f); t.setMinWidth(0); }
+            }
+        }
+        list.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(88)));
+        nav.add(cols);
+    }
+
+    /* linha de um driver: nome (rola se for comprido), interruptor e lixeira */
+    private void driverRow(Drivers.Info d, boolean on) {
+        LinearLayout r = new LinearLayout(ctx);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setPadding(px(80), 0, 0, 0);
+        LinearLayout sw = new LinearLayout(ctx);
+        sw.setGravity(Gravity.CENTER_VERTICAL);
+        sw.setPadding(px(13), 0, px(12), 0);
+        sw.setTag("drv:" + d.id);
+        TextView n = text(Drivers.label(d), 45, C_CREAM, false);
+        n.setSingleLine(true);
+        n.setMaxWidth(px(EDGE - 80 - 13 - 22 - 110 - 12 - 8 - 86));
+        n.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        n.setMarqueeRepeatLimit(-1);
+        n.setHorizontallyScrolling(true);
+        n.setSelected(true);
+        sw.addView(n);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(px(110), px(66));
+        sl.leftMargin = px(22);
+        sw.addView(new Switch(ctx, on), sl);
+        sw.setClickable(true);
+        sw.setOnClickListener(v -> { focusKey = "drv:" + d.id; Drivers.setActive(ctx, on ? null : d.id); host.changed("driver"); rebuild(); });
+        r.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View t = new Trash(ctx);
+        t.setTag("drvdel:" + d.id);
+        t.setClickable(true);
+        t.setOnClickListener(v -> {
+            focusKey = "drvdel:" + d.id;
+            host.confirm("Remover driver?", Drivers.label(d) + " sai do app. O arquivo .zip original não é apagado.", "Sim", "Não",
+                () -> { Drivers.remove(ctx, d.id); focusKey = "Driver"; host.changed("driver"); rebuild(); });
+        });
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(px(86), ViewGroup.LayoutParams.MATCH_PARENT);
+        tl.leftMargin = px(8);
+        r.addView(t, tl);
+        list.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(88)));
+        ArrayList<View> cols = new ArrayList<>(); cols.add(sw); cols.add(t);
+        nav.add(cols);
+    }
+
+    private void link(String id, String t, String desc, View.OnClickListener l) {
+        LinearLayout v = new LinearLayout(ctx);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(px(13), px(8), px(16), px(10));
+        v.setTag(id);
+        v.addView(fit(text(t + "  ›", 42, C_CREAM, false), 42, EDGE - 110));
+        TextView d = fit(text(desc, 34, C_DESC, false), 34, EDGE - 110);
+        d.setPadding(0, px(6), 0, 0);
+        v.addView(d);
+        v.setClickable(true);
+        v.setOnClickListener(x -> { focusKey = id; focusTag(id); l.onClick(x); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = px(80); lp.bottomMargin = px(8);
+        list.addView(v, lp);
+        addRow(v);
+    }
+    private void button(String id, String t, View.OnClickListener l) {
+        FrameLayout f = new FrameLayout(ctx);
+        f.setPadding(px(6), px(6), px(6), px(6));
+        f.setTag(id);
+        TextView v = text(t, 44, Color.rgb(20, 33, 13), true);
+        v.setShadowLayer(0, 0, 0, 0);
+        v.setPadding(px(34), px(14), px(34), px(14));
+        GradientDrawable g = new GradientDrawable(); g.setColor(C_ON); g.setCornerRadius(px(14));
+        v.setBackground(g);
+        f.addView(v);
+        f.setClickable(true);
+        f.setOnClickListener(x -> { focusTag(id); l.onClick(x); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = px(84); lp.topMargin = px(4); lp.bottomMargin = px(8);
+        list.addView(f, lp);
+        addRow(f);
+    }
+
+    private Opt choice(String id, String label, int min, String key, int val, int cur) {
+        return new Opt(id, label, min, cur == val, v -> { prefs.edit().putInt(key, val).apply(); host.changed(key); });
+    }
+    private void toggle(String key, boolean def, String label) {
+        boolean on = prefs.getBoolean(key, def);
+        row(new Opt(key, label != null ? label : on ? "Ligado" : "Desligado", 0, on, v -> {
+            prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); host.changed(key); }));
+        gap(12);
+    }
+
+    private void section(String key) {
+        switch (key) {
+            case "painel": {
+                sub("O que mostrar");
+                String[] n = { "GPU", "CPU", "RAM", "PWR", "CPU °C", "BAT °C", "FPS", "FT" },
+                    d = { "uso da placa de vídeo", "uso do processador", "memória ocupada", "consumo em watts", "calor do processador", "calor da bateria", "quadros por segundo", "tempo de cada quadro" };
+                int m = prefs.getInt("hud_mask", 0xFF);
+                for (int i = 0; i < n.length; i++) {
+                    final int bit = 1 << i;
+                    row(new Opt("hud" + i, n[i], 150, (m & bit) != 0, v -> {
+                        prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) ^ bit).apply(); host.changed("hud"); }).desc(d[i]));
+                }
+                gap(12);
+                sub("Formato");
+                note("Linha: medidor deitado. Coluna: medidor em pé.");
+                boolean c = prefs.getBoolean("hud_col", false);
+                row(new Opt("hudlin", "Linha", 0, !c, v -> { prefs.edit().putBoolean("hud_col", false).apply(); host.changed("hud"); }),
+                    new Opt("hudcol", "Coluna", 0, c, v -> { prefs.edit().putBoolean("hud_col", true).apply(); host.changed("hud"); }));
+                gap(12);
+                break; }
+            case "ctrl": {
+                sub("Controles de toque");
+                note("Botões na tela. Somem quando você usa um controle.");
+                toggle("tc_on", true, "Mostrar na tela");
+                sub("Botões na corrida");
+                note("Automático troca entre chão e ar. Fixo deixa todos os botões sempre na tela.");
+                boolean f = prefs.getBoolean("tc_fixed", false);
+                row(new Opt("fixoff", "Automático", 0, !f, v -> { prefs.edit().putBoolean("tc_fixed", false).apply(); host.changed("tc_fixed"); }),
+                    new Opt("fixon", "Fixo", 0, f, v -> { prefs.edit().putBoolean("tc_fixed", true).apply(); host.changed("tc_fixed"); }));
+                gap(12);
+                sub("Estilo dos botões");
+                note("Desenho dos botões na tela e nos menus do jogo.");
+                String cur = prefs.getString("pad_style", "auto");
+                String[] v0 = { "xbox", "ps", "pc", "auto" }, n = { "XBX", "PS", "PC", "AUTO" };
+                for (int i = 0; i < 4; i++) {
+                    final String val = v0[i];
+                    Opt o = new Opt("pad" + val, n[i], 120, cur.equals(val), v -> { prefs.edit().putString("pad_style", val).apply(); host.changed("pad_style"); });
+                    row(i < 3 ? o.art(new Art(ctx, i)) : o.desc("escolhe pelo controle conectado"));
+                }
+                gap(12);
+                sub("Editar controles");
+                link("edit", "Mudar posição e tamanho", "Arraste cada botão para onde quiser na tela.", v -> host.editTouch());
+                sub("Retorno tátil");
+                note("Vibração curta a cada toque nos botões.");
+                toggle("tc_haptic", true, "Vibrar ao tocar");
+                break; }
+            case "gfx": {
+                sub("Limite de FPS");
+                note("24 tem ar de cinema. 30 e 60 poupam bateria. 120 é o mais fluido. Sem limite vai ao máximo.");
+                int f = prefs.getInt("fps_lim", 120);
+                row(choice("fps24", "24 FPS", 146, "fps_lim", 24, f), choice("fps60", "60 FPS", 172, "fps_lim", 60, f));
+                row(choice("fps30", "30 FPS", 146, "fps_lim", 30, f), choice("fps120", "120 FPS", 172, "fps_lim", 120, f));
+                row(choice("fps0", "Sem limite", 146, "fps_lim", 0, f));
+                gap(12);
+                sub("Realce na sombra");
+                note("Clareia o piloto e o quadriciclo quando estão contra o sol.");
+                int k = prefs.getInt("sombra", 0);
+                row(choice("sombra0", "Desligado", 200, "sombra", 0, k), choice("sombra1", "Leve", 0, "sombra", 1, k));
+                row(choice("sombra2", "Forte", 200, "sombra", 2, k));
+                gap(12);
+                sub("Filtro de cor");
+                note("Em breve: muda as cores da imagem.");
+                break; }
+            case "drv": {
+                sub("Drivers importados");
+                note("Todos desligados: usa o driver do celular.\nSó um pode ficar ligado.");
+                Drivers.Info act = Drivers.active(ctx);
+                for (Drivers.Info d : Drivers.list(ctx)) driverRow(d, act != null && act.id.equals(d.id));
+                gap(12);
+                link("drvadd", "+  Importar driver", "Escolha o arquivo .zip do driver no celular.", v -> host.extra("driver_import"));
+                sub("Aplicar o driver");
+                note("O driver só troca quando o jogo abre. Toque para reabrir agora, ou jogue e ele vale na próxima vez.");
+                button("reabrir", "Reabrir agora", v -> host.confirm("Reiniciar?", "O jogo fecha e abre de novo com o driver escolhido. A corrida em andamento é perdida.", "Sim", "Não", host::restart));
+                note("A corrida em andamento é perdida.");
+                break; }
+            case "adv":
+                sub("Medir uso do processador");
+                note("Grava nos logs onde o jogo gasta tempo, para achar lentidão. Deixa o jogo mais lento.");
+                toggle("prof", false, null);
+                sub("Ritmo estável dos quadros");
+                note("Tenta manter o mesmo tempo entre os quadros.");
+                toggle("pacing", false, null);
+                sub("DXVK assíncrono (gplasync)");
+                note("Menos engasgos com efeitos novos, mas eles podem aparecer com atraso.");
+                toggle("dxvk_async", false, null);
+                sub("Liberar todas as pistas e eventos");
+                note("Abre tudo para jogar. Seu save não muda.");
+                toggle("liberar_tudo", false, null);
+                break;
+            case "extras":
+                link("upd", "Procurar atualização", "Verifica se saiu uma versão nova do jogo.", v -> host.extra("update"));
+                link("bug", "Enviar logs e reportar um bug", "Junta os registros e abre a página de relato.", v -> host.extra("bug"));
+                link("cred", "Créditos", "Quem fez e o que foi usado no projeto.", v -> host.extra("credits"));
+                gap(12);
+                break;
+        }
+    }
+
+    private TextView text(String t, int size, int color, boolean bold) { return text(ctx, s, t, size, color, bold); }
+    static TextView text(Context ctx, float s, String t, int size, int color, boolean bold) {
+        TextView v = new TextView(ctx);
+        v.setText(t);
+        v.setTextColor(color);
+        v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size * s);
+        v.setTypeface(Typeface.create(bold ? "sans-serif" : "sans-serif-medium", bold ? Typeface.BOLD : Typeface.NORMAL));
+        v.setShadowLayer(3 * s, 3 * s, 3 * s, Color.argb(200, 0, 0, 0));
+        v.setIncludeFontPadding(false);
+        return v;
+    }
+    /* uma linha só: se a letra do sistema for larga demais, diminui até caber */
+    private TextView fit(TextView v, int size, float max) {
+        v.setSingleLine(true);
+        float w = v.getPaint().measureText(v.getText().toString()) / s;
+        if (w > max) v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size * s * max / w * 0.99f);
+        return v;
+    }
+
+    /* ---------- foco ---------- */
+    private void focusTag(String t) {
+        for (int i = 0; i < nav.size(); i++) for (int j = 0; j < nav.get(i).size(); j++)
+            if (t.equals(nav.get(i).get(j).getTag())) { wantCol = j; focus(i, j, false); return; }
+    }
+    private void focus(int r, int c, boolean scrollTo) {
+        if (nav.isEmpty()) return;
+        row = (r + nav.size()) % nav.size();
+        col = Math.max(0, Math.min(c, nav.get(row).size() - 1));
+        for (int i = 0; i < nav.size(); i++) for (int j = 0; j < nav.get(i).size(); j++) mark(nav.get(i).get(j), i == row && j == col);
+        View v = nav.get(row).get(col);
+        focusKey = String.valueOf(v.getTag());
+        if (scrollTo) ensureVisible(v);
+    }
+    private static boolean isHeader(View v) {
+        if (!(v instanceof LinearLayout) || ((LinearLayout) v).getChildCount() == 0) return false;
+        View k = ((LinearLayout) v).getChildAt(0);
+        return k instanceof TextView && "❯".contentEquals(((TextView) k).getText());
+    }
+    private void mark(View v, boolean on) {
+        if (isHeader(v)) {
+            ((LinearLayout) v).getChildAt(0).setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+            v.setBackground(on && strip != null ? new StripDrawable(strip) : null);
+        } else if (on) {
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(px(14));
+            g.setColor(Color.argb(60, 240, 228, 206));
+            g.setStroke(Math.max(2, px(3)), C_AMBER);
+            v.setBackground(g);
+        } else v.setBackground(null);
+    }
+
+    private void ensureVisible(View v) {
+        scroll.post(() -> {
+            int top = 0; View p = v;
+            while (p != null && p != list) { top += p.getTop(); p = (View) p.getParent(); }
+            if (p == null) return;   /* o menu foi refeito neste meio tempo */
+            int m = px(110), bot = top + v.getHeight(), sy = scroll.getScrollY(), h = scroll.getHeight();   /* margem: mostra também o título e a explicação */
+            if (top < sy + m) scroll.smoothScrollTo(0, Math.max(0, top - m));
+            else if (bot > sy + h - m) scroll.smoothScrollTo(0, bot - h + m);
+        });
+    }
+
+    /* direcional: dx, dy = -1, 0 ou 1 */
+    void step(int dx, int dy) {
+        if (nav.isEmpty()) return;
+        View cur = nav.get(row).get(col);
+        boolean head = isHeader(cur);
+        if (dy != 0) { if (head) wantCol = 0; focus(row + dy, wantCol, true); return; }
+        String key = head ? keyOf(focusKey) : null;
+        if (dx > 0) {
+            if (head) {
+                if (key == null) return;
+                if (!key.equals(open)) setOpen(key);
+                wantCol = 0;
+                focusTag(headerOf(key));
+                focus(row + 1, 0, false);   /* setOpen já rolou até o título da seção */
+            } else if (col + 1 < nav.get(row).size()) { wantCol = col + 1; focus(row, wantCol, true); }
+        } else {
+            if (head) { if (key != null && key.equals(open)) setOpen(null); }
+            else if (col > 0) { wantCol = col - 1; focus(row, wantCol, true); }
+            else { wantCol = 0; focusTag(headerOf(open)); ensureVisible(nav.get(row).get(0)); }
+        }
+    }
+    /* LB e RB: título anterior ou seguinte */
+    private void jump(int d) {
+        int i = row;
+        do i = (i + d + nav.size()) % nav.size(); while (!isHeader(nav.get(i).get(0)));
+        wantCol = 0;
+        focus(i, 0, true);
+    }
+
+    /* teclas do controle com o menu aberto */
+    boolean key(int k, boolean down, int rep) {
+        switch (k) {
+            case KeyEvent.KEYCODE_BUTTON_B:
+                if (down && rep == 0) {
+                    if (open != null) { focusKey = headerOf(open); setOpen(null); }
+                    else host.close();
+                }
+                break;
+            case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER:
+                if (down && rep == 0 && row < nav.size()) nav.get(row).get(col).performClick();
+                break;
+            case KeyEvent.KEYCODE_DPAD_UP: if (down) step(0, -1); break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: if (down) step(0, 1); break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: if (down) step(-1, 0); break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: if (down) step(1, 0); break;
+            case KeyEvent.KEYCODE_BUTTON_L1: if (down) jump(-1); break;
+            case KeyEvent.KEYCODE_BUTTON_R1: if (down) jump(1); break;
+        }
+        return true;
+    }
+
+    private static String headerOf(String key) { for (String[] r : ROWS) if (key.equals(r[1])) return r[0]; return "Continuar"; }
+    private static String keyOf(String label) { for (String[] r : ROWS) if (r[0].equals(label)) return r[1]; return null; }
+
+    /* ---------- desenhos ---------- */
+    private static void shadow(Paint p, float s) { p.setShadowLayer(3 * s, 3 * s, 3 * s, Color.argb(200, 0, 0, 0)); }
+
+    /* seta do título: direita = fechada, baixo = aberta */
+    private final class Arrow extends View {
+        private final boolean down; private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Arrow(Context c, boolean down) { super(c); this.down = down; pt.setColor(C_AMBER); shadow(pt, s); }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), r = w * 0.36f, m = w / 2;
+            Path q = new Path();
+            if (down) { q.moveTo(m - r, m - r * .8f); q.lineTo(m + r, m - r * .8f); q.lineTo(m, m + r * .8f); }
+            else { q.moveTo(m - r * .8f, m - r); q.lineTo(m - r * .8f, m + r); q.lineTo(m + r * .8f, m); }
+            q.close();
+            c.drawPath(q, pt);
+        }
+    }
+    private final class Trash extends View {
+        private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Trash(Context c) { super(c); }
+        @Override protected void onDraw(Canvas c) {
+            c.translate((getWidth() - 46 * s) / 2, (getHeight() - 52 * s) / 2); c.scale(s, s);
+            pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(5); pt.setStrokeCap(Paint.Cap.ROUND); pt.setStrokeJoin(Paint.Join.ROUND); pt.setColor(C_CREAM); shadow(pt, 1);
+            Path q = new Path();
+            q.moveTo(4, 12); q.lineTo(42, 12); q.moveTo(16, 12); q.lineTo(16, 5); q.lineTo(30, 5); q.lineTo(30, 12);
+            q.moveTo(9, 12); q.lineTo(12, 47); q.lineTo(34, 47); q.lineTo(37, 12); q.moveTo(18, 21); q.lineTo(18, 38); q.moveTo(28, 21); q.lineTo(28, 38);
+            c.drawPath(q, pt);
+        }
+    }
+    /* amostra do estilo: 0 = XBX, 1 = PS, 2 = teclas do PC */
+    private final class Art extends View {
+        private final int kind; private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG); private final Path q = new Path();
+        Art(Context c, int kind) { super(c); this.kind = kind; pt.setTypeface(Typeface.create("sans-serif", Typeface.BOLD)); }
+        @Override protected void onDraw(Canvas c) {
+            c.scale(s, s);
+            if (kind < 2) {
+                int[] m = { TouchControls.B_A, TouchControls.B_B, TouchControls.B_X, TouchControls.B_Y };
+                for (int i = 0; i < 4; i++) {
+                    float x = 33 + i * 70, y = 33; int col = TouchControls.faceColor(m[i], kind == 1);
+                    pt.setStyle(Paint.Style.FILL); pt.setColor(Color.argb(230, 11, 13, 16)); c.drawCircle(x, y, 29, pt);
+                    pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(4); pt.setColor(col); c.drawCircle(x, y, 29, pt);
+                    TouchControls.glyph(c, pt, q, m[i], kind == 1, x, y, 29, col, 1);
+                }
+                return;
+            }
+            String[] k = { "Enter", "Esc", "↑" }; float[] w = { 112, 84, 58 }; float x = 0;
+            for (int i = 0; i < 3; i++) {
+                pt.setStyle(Paint.Style.FILL);
+                pt.setColor(Color.rgb(30, 22, 16)); c.drawRoundRect(x, 4, x + w[i], 62, 10, 10, pt);
+                pt.setShader(new android.graphics.LinearGradient(0, 6, 0, 55, Color.rgb(244, 241, 234), Color.rgb(207, 200, 186), android.graphics.Shader.TileMode.CLAMP));
+                c.drawRoundRect(x + 2, 6, x + w[i] - 2, 55, 8, 8, pt);
+                pt.setShader(null);
+                pt.setColor(Color.rgb(36, 28, 20)); pt.setTextAlign(Paint.Align.CENTER); pt.setTextSize(28);
+                Paint.FontMetrics fm = pt.getFontMetrics();
+                c.drawText(k[i], x + w[i] / 2, 30.5f - (fm.ascent + fm.descent) / 2, pt);
+                x += w[i] + 12;
+            }
+        }
+    }
+
+    /* faixa de pneu: escala pela altura, presa à esquerda, cortada na largura */
+    private static final class StripDrawable extends Drawable {
+        private final Bitmap b; private final Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+        StripDrawable(Bitmap b) { this.b = b; }
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect r = getBounds();
+            float k = r.height() / (float) b.getHeight();
+            c.drawBitmap(b, null, new RectF(r.left, r.top, r.left + b.getWidth() * k, r.bottom), p);
+        }
+        @Override public void setAlpha(int a) { p.setAlpha(a); }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { p.setColorFilter(f); }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    /* interruptor desenhado (verde ligado, marrom desligado) */
+    private final class Switch extends View {
+        private final boolean on;
+        private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Switch(Context c, boolean on) { super(c); this.on = on; }
+        @Override protected void onDraw(Canvas c) {
+            c.scale(s, s);
+            float w = 108, h = 58, y = 3;
+            pt.setStyle(Paint.Style.FILL);
+            pt.setColor(Color.argb(110, 0, 0, 0)); c.drawRoundRect(2, y + 4, w + 2, y + h + 4, h / 2, h / 2, pt);
+            pt.setColor(on ? C_ON : C_OFF); c.drawRoundRect(0, y, w, y + h, h / 2, h / 2, pt);
+            pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(2); pt.setColor(Color.rgb(30, 22, 16));
+            c.drawRoundRect(1, y + 1, w - 1, y + h - 1, h / 2, h / 2, pt);
+            pt.setStyle(Paint.Style.FILL);
+            float cx = on ? w - h / 2 : h / 2, cy = y + h / 2;
+            pt.setColor(Color.argb(90, 0, 0, 0)); c.drawCircle(cx + 1, cy + 3, 23, pt);
+            pt.setColor(Color.rgb(250, 248, 242)); c.drawCircle(cx, cy, 23, pt);
+        }
+    }
+}

@@ -1,0 +1,767 @@
+package com.atvsfreestyle;
+
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Environment;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.io.File;
+
+import org.libsdl.app.SDLActivity;
+
+/* Atividade do jogo: o SDL cria a superfície, lê toque e controles e chama
+   SDL_main (o main do runtime) na libmain.so. A pasta do jogo vem da
+   LauncherActivity (ATV_GAME_DIR); save e logs nas pastas escolhidas no passo a passo.
+
+   Menu lateral do app: Select no controle, botão voltar do Android ou arrastar
+   o dedo a partir da borda esquerda congelam o jogo e abrem o menu (painel de
+   desempenho, medição, sair; atalho e troca de pasta ficam
+   no toque longo do ícone). Start fica com o jogo (Esc). */
+public class MainActivity extends SDLActivity {
+    static native void nativeSetMenu(boolean open);
+    static native void nativeRedraw();                    /* redesenha o quadro congelado com a opção nova */
+    static native void nativeSetOption(int what, int v);
+    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4;
+
+    private HudOverlay hud;
+    private TouchControls touch;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean menuOpen;
+    private float dp;
+    private SharedPreferences prefs;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        /* 0.43: a tela nunca apaga com o jogo aberto */
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        prefs = getSharedPreferences(LauncherActivity.PREFS, MODE_PRIVATE);
+        String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
+        File logs = LauncherActivity.logsDir(this);
+        logs.mkdirs();
+        keepOldLogs(logs);
+        File save = LauncherActivity.saveDir(this);
+        save.mkdirs();
+        try {
+            android.system.Os.setenv("ATV_GAME_DIR", dir, true);
+            if (logs.isDirectory() && logs.canWrite()) { android.system.Os.setenv("ATV_LOG_DIR", logs.getAbsolutePath(), true); HudOverlay.logDir = logs.getAbsolutePath(); }
+            if (save.isDirectory() && save.canWrite()) android.system.Os.setenv("ATV_SAVE_DIR", save.getAbsolutePath(), true);
+            if (prefs.getBoolean("prof", false)) android.system.Os.setenv("ATV_PROF", "2000", true);
+            /* 0.29 deixou "Ritmo estável" salvo como ligado; a partir da 0.31 começa desligado */
+            if (prefs.getInt("pacing_ver", 0) < 31) prefs.edit().putBoolean("pacing", false).putInt("pacing_ver", 31).apply();
+            android.system.Os.setenv("ATV_PACING", prefs.getBoolean("pacing", false) ? "1" : "0", true);
+            /* 0.47: o assíncrono passa a começar desligado, também para quem tinha a opção salva */
+            if (prefs.getInt("async_ver", 0) < 47) prefs.edit().putBoolean("dxvk_async", false).putInt("async_ver", 47).apply();
+            android.system.Os.setenv("DXVK_ASYNC", prefs.getBoolean("dxvk_async", false) ? "1" : "0", true);
+            android.system.Os.setenv("ATV_UNLOCK_ALL", prefs.getBoolean("liberar_tudo", false) ? "1" : "0", true);
+            /* pasta de efeitos escolhida no passo 3 (senão a DXVK usa a pasta interna do app) */
+            File fx = Drivers.fxDir(this);
+            if (fx != null && (fx.isDirectory() || fx.mkdirs()) && fx.canWrite()) android.system.Os.setenv("DXVK_STATE_CACHE_PATH", fx.getAbsolutePath(), true);
+            /* driver de vídeo importado (libadrenotools) */
+            Drivers.Info drv = Drivers.active(this);
+            android.system.Os.setenv("ATV_NATIVE_LIB_DIR", getApplicationInfo().nativeLibraryDir, true);
+            if (drv != null) {
+                android.system.Os.setenv("ATV_DRIVER_DIR", new File(Drivers.root(this), drv.id).getAbsolutePath(), true);
+                android.system.Os.setenv("ATV_DRIVER_NAME", drv.lib, true);
+                android.system.Os.setenv("ATV_DRIVER_LABEL", Drivers.label(drv), true);
+                android.system.Os.setenv("ATV_DRIVER_OKFILE", Drivers.okFile(this).getAbsolutePath(), true);
+                Drivers.markTry(this, drv);
+            } else { android.system.Os.unsetenv("ATV_DRIVER_DIR"); android.system.Os.unsetenv("ATV_DRIVER_NAME"); }
+            android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
+            int tier = Hardware.tier(this, prefs);
+            android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
+            if (Recomp.available(this)) {   /* versão final: código traduzido no aparelho */
+                String xd = Recomp.dir(this).getAbsolutePath();
+                android.system.Os.setenv("ATV_XL_ANALYSIS", xd, true);
+                android.system.Os.setenv("ATV_XL_CACHE", xd, true);
+            }
+            try {   /* tamanho real da tela (o SDL ainda não sabe quando o jogo pede a lista de resoluções) */
+                android.graphics.Point sz = new android.graphics.Point();
+                getWindowManager().getDefaultDisplay().getRealSize(sz);
+                if (sz.x > 0 && sz.y > 0) android.system.Os.setenv("ATV_SCREEN", sz.x + "x" + sz.y, true);
+            } catch (Throwable e) { }
+            android.system.Os.setenv("ATV_GPU_NAME", prefs.getString("gpu", "") + " | RAM " + prefs.getLong("ram_gb", 0) + " GB", true);
+        } catch (Throwable e) { }
+        super.onCreate(savedInstanceState);
+        dp = getResources().getDisplayMetrics().density;
+        /* usa também a área do furo da câmera: imagem na tela inteira */
+        try {
+            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        } catch (Throwable e) { }
+        try {
+            touch = new TouchControls(this, prefs);
+            touch.setHost(new TouchControls.Host() {
+                @Override public void onEditDone() { onTouchEditDone(); }
+                @Override public void onKeyboard() { showTextEntry(); }
+                @Override public void onFixedChanged(boolean fixed) { if (side != null) side.refresh(); }
+            });
+            touch.setStyle(padStyleEffective());
+            addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            touch.setVisibility(touchWanted() && !controllerConnected() ? View.VISIBLE : View.GONE);
+            ui.postDelayed(textPoll, 500);
+        } catch (Throwable e) { touch = null; }
+        try {
+            hud = new HudOverlay(this);
+            hud.setMask(prefs.getInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0));
+            hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
+            addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+            hud.setColumn(prefs.getBoolean("hud_col", false));
+            hud.setListener((col, x, y) -> prefs.edit().putBoolean("hud_col", col)
+                .putFloat("hud_x", x).putFloat("hud_y", y).apply());
+            /* posição salva; na primeira vez, centralizado no topo */
+            hud.post(() -> {
+                View p = (View) hud.getParent();
+                float dx = p != null ? (p.getWidth() - hud.getWidth()) / 2f : 0;
+                hud.clampTo(prefs.getFloat("hud_x", dx), prefs.getFloat("hud_y", 0));
+            });
+            addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+            skipIcon = new SkipView(this);
+            skipIcon.setVisibility(View.GONE);
+            addContentView(skipIcon, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ui.postDelayed(skipPoll, 1000);
+            buildMenu();
+        } catch (Exception e) { }
+    }
+
+    @Override
+    protected String[] getLibraries() {
+        return new String[] { "SDL2", "dxvk_d3d9", "main" };
+    }
+
+    /* faixa invisível na borda esquerda: arrastar para a direita abre o menu */
+    private View edgeStrip() {
+        View v = new View(this);
+        v.setOnTouchListener(new View.OnTouchListener() {
+            float x0;
+            @Override public boolean onTouch(View view, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { x0 = e.getRawX(); return true; }
+                if (e.getActionMasked() == MotionEvent.ACTION_MOVE && !menuOpen && e.getRawX() - x0 > 40 * dp) { openMenu(); return true; }
+                return true;
+            }
+        });
+        return v;
+    }
+
+    /* 0.43: abrir o jogo não apaga mais o teste anterior. Os arquivos da
+       abertura anterior vão para Logs/Anteriores/<data e hora>; ficam as 3
+       últimas. A abertura atual continua gravando direto em Logs. */
+    private static void keepOldLogs(File logs) {
+        try {
+            File[] fs = logs.listFiles(File::isFile);
+            if (fs == null || fs.length == 0) return;
+            long newest = 0;
+            for (File f : fs) newest = Math.max(newest, f.lastModified());
+            File old = new File(logs, "Anteriores");
+            String name = new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", java.util.Locale.ROOT).format(new java.util.Date(newest));
+            File dst = new File(old, name);
+            dst.mkdirs();
+            for (File f : fs) if (!f.renameTo(new File(dst, f.getName()))) f.delete();
+            File[] ds = old.listFiles(File::isDirectory);
+            if (ds != null && ds.length > 3) {
+                java.util.Arrays.sort(ds, (x, y) -> x.getName().compareTo(y.getName()));
+                for (int i = 0; i < ds.length - 3; i++) deleteTree(ds[i]);
+            }
+        } catch (Throwable e) { }
+    }
+    private static void deleteTree(File f) {
+        File[] c = f.listFiles();
+        if (c != null) for (File x : c) deleteTree(x);
+        f.delete();
+    }
+
+    /* menu lateral novo (0.43): ver SideMenu */
+    private SideMenu side;
+    private int hudMask() { return prefs.getInt("hud_mask", 0xFF); }
+    private boolean hudVisible() { return hudMask() != 0; }
+    private void buildMenu() {
+        SharedPreferences.Editor ed = prefs.edit();
+        /* 0.43: o painel de desempenho passa a ter "o que mostrar"; desligado antes = nada marcado */
+        if (!prefs.contains("hud_mask")) ed.putInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0);
+        /* o limite de 45 saiu do menu */
+        if (prefs.getInt("fps_lim", 120) == 45) ed.putInt("fps_lim", 60);
+        /* filtro de cor: fora do menu por enquanto, imagem sempre original */
+        ed.putInt("grade", 0);
+        ed.apply();
+        applyGrade();
+        applyShadow();
+        applyFps();
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        try { if (android.os.Build.VERSION.SDK_INT >= 30) sh = getWindowManager().getCurrentWindowMetrics().getBounds().height(); } catch (Throwable e) { }
+        side = new SideMenu(this, prefs, sh, new SideMenu.Host() {
+            @Override public void close() { closeMenu(); }
+            @Override public void quit() { MainActivity.this.quit(); }
+            @Override public void editTouch() { MainActivity.this.editTouch(); }
+            @Override public void changed(String key) { optionChanged(key); }
+            @Override public void extra(String what) { extraAction(what); }
+            @Override public void section(String key) { showSection(key); }
+            @Override public void confirm(String title, String msg, String yes, String no, Runnable r) {
+                if (dialog != null) return;
+                dialog = new DirtDialog(MainActivity.this, side.px(1000) / 1000f, title, msg, yes, no, r, () -> dialog = null);
+            }
+            @Override public void restart() { MainActivity.this.restart(); }
+        });
+        side.root.setVisibility(View.GONE);
+        addContentView(side.root, new FrameLayout.LayoutParams(side.width(), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+    }
+
+    /* ---------- Extras (0.43) ---------- */
+    static final String REPO = "https://github.com/FranciscoNexus/ATV-s-Freestyle";
+    private void toast(String t) { android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_LONG).show(); }
+    private void openUrl(String u) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (Exception e) { toast("Não achei um navegador para abrir a página"); }
+    }
+    private void extraAction(String what) {
+        jlog("menu: extras " + what);
+        if (what.equals("update")) {
+            toast("Procurando atualização…");
+            Updater.check(this, (code, v) -> {
+                if (code == 0) toast("Você já está na versão mais nova (" + Updater.installedVersion(this) + ")");
+                else if (code == 1) { toast("Versão " + v + " baixada. Instalando…"); Updater.install(this, true); }
+                else toast("Não deu para procurar agora. Confira a internet e tente de novo.");
+            });
+        } else if (what.equals("bug")) {
+            String zip = zipLogs();
+            String body = "**O que aconteceu:**\n\n\n**Como repetir:**\n\n\n---\n"
+                + "Versão: " + Updater.installedVersion(this) + "\nAparelho: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                + "\nAndroid: " + android.os.Build.VERSION.RELEASE + "\n\n"
+                + (zip != null ? "Logs: anexe o arquivo **" + zip + "** (pasta Download do celular) arrastando ou tocando em \"Paste, drop, or click to add files\"." : "Logs: anexe os arquivos da pasta Logs do app.");
+            try {
+                openUrl(REPO + "/issues/new?title=" + java.net.URLEncoder.encode("Problema: ", "UTF-8")
+                    + "&body=" + java.net.URLEncoder.encode(body, "UTF-8"));
+            } catch (Exception e) { openUrl(REPO + "/issues/new"); }
+            if (zip != null) toast("Logs juntados em Download/" + zip + " para anexar");
+        } else if (what.equals("credits")) {
+            openUrl(REPO + "#readme");
+        } else if (what.equals("driver_import")) {
+            LauncherActivity.pickDriver(this, REQ_DRIVER);
+        }
+    }
+    static final int REQ_DRIVER = 77;
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_DRIVER && res == RESULT_OK && data != null && data.getData() != null)
+            LauncherActivity.importDriver(this, data.getData(), () -> { if (side != null) side.refresh(); toast("Driver importado. Ele vale quando o jogo reabrir"); });
+    }
+    /* junta a pasta Logs (atual e anteriores) num .zip em Download */
+    private String zipLogs() {
+        try {
+            File logs = LauncherActivity.logsDir(this);
+            String name = "ATVsFreestyle-logs-" + new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.ROOT).format(new java.util.Date()) + ".zip";
+            File out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name);
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
+                addZip(z, logs, "");
+            }
+            return name;
+        } catch (Throwable e) { jlog("logs: zip falhou " + e); return null; }
+    }
+    private static void addZip(java.util.zip.ZipOutputStream z, File dir, String pre) throws java.io.IOException {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.isDirectory()) { addZip(z, f, pre + f.getName() + "/"); continue; }
+            z.putNextEntry(new java.util.zip.ZipEntry(pre + f.getName()));
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) > 0) z.write(b, 0, n);
+            }
+            z.closeEntry();
+        }
+    }
+
+    private void optionChanged(String key) {
+        jlog("menu: " + key);
+        switch (key) {
+            case "hud":
+                if (hud != null) {
+                    hud.setMask(hudMask());
+                    boolean col = prefs.getBoolean("hud_col", false);
+                    if (hud.isColumn() != col) hud.setColumn(col);
+                    showSection("painel");
+                }
+                break;
+            case "tc_on":
+                if (touch != null) touch.releaseAll();
+                applyPadStyle();   /* no automático o desenho depende de haver botões na tela */
+                showSection("ctrl");
+                break;
+            case "pad_style":
+                applyPadStyle();
+                if (touch != null) touch.showPreview("pad_style");
+                break;
+            case "tc_fixed":
+                if (touch != null) { touch.setFixed(prefs.getBoolean("tc_fixed", false)); touch.showPreview("tc_fixed"); }
+                break;
+            case "tc_haptic":
+                if (touch != null) touch.setHaptic(prefs.getBoolean("tc_haptic", true));
+                break;
+            case "fps_lim": applyFps(); break;
+            case "sombra": applyShadow(); redraw(); break;
+            case "prof": option(OPT_PROF, prefs.getBoolean("prof", false)); break;
+            case "pacing": option(OPT_PACING, prefs.getBoolean("pacing", false)); break;
+            case "dxvk_async": option(OPT_ASYNC, prefs.getBoolean("dxvk_async", false)); break;
+            case "liberar_tudo": option(OPT_UNLOCK, prefs.getBoolean("liberar_tudo", false)); break;
+        }
+    }
+    private void option(int what, boolean on) { try { nativeSetOption(what, on ? 1 : 0); } catch (Throwable e) { } }
+    private void redraw() { try { nativeRedraw(); } catch (Throwable e) { } }
+    private void applyPadStyle() {
+        String st = padStyleEffective();
+        try { android.system.Os.setenv("ATV_PAD_STYLE", st, true); nativeSetOption(OPT_PAD_STYLE, 0); } catch (Throwable e) { }
+        if (touch != null) touch.setStyle(st);
+        redraw();
+    }
+
+    /* com o menu aberto, os botões de toque e o painel de desempenho aparecem ao
+       lado dele só enquanto a seção deles está aberta */
+    private boolean touchBefore;   /* os botões estavam na tela quando o menu abriu */
+    private void showSection(String key) {
+        if (!menuOpen) return;
+        if (touch != null) touch.setVisibility("ctrl".equals(key) && touchWanted() ? View.VISIBLE : View.GONE);
+        if (hud != null) {
+            boolean on = "painel".equals(key) && hudVisible();
+            hud.setVisibility(on ? View.VISIBLE : View.GONE);
+            if (on) hud.post(() -> { if (menuOpen) hud.besideMenu(side.width()); });
+        }
+    }
+    private void hudBack() {
+        if (hud == null) return;
+        hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
+        hud.post(() -> { if (!menuOpen) hud.backTo(prefs.getFloat("hud_x", (((View) hud.getParent()).getWidth() - hud.getWidth()) / 2f), prefs.getFloat("hud_y", 0)); });
+    }
+    private DirtDialog dialog;
+    private void restart() {
+        jlog("reabrindo o app");
+        try { RestartActivity.go(this); } catch (Throwable e) { toast("Não deu para reabrir. Feche e abra o jogo."); return; }
+        try { finishAndRemoveTask(); } catch (Throwable e) { }
+    }
+
+
+    /* ---------- controles de toque ---------- */
+    private boolean touchWanted() { return prefs.getBoolean("tc_on", true); }
+    /* caixa de texto acima do teclado do celular; OK ou Enter manda o texto
+       para o jogo como teclas (apaga o que havia, digita e confirma com Enter) */
+    private LinearLayout textBox;
+    private void showTextEntry() {
+        if (textBox != null) return;
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setSingleLine(true);
+        et.setTextColor(Color.BLACK);
+        et.setTextSize(18);
+        et.setHint("Digite e toque em OK");
+        /* começa com o nome que já está no jogo, todo selecionado: dá para apagar ou mudar só um pedaço */
+        try { String now = TouchControls.nativeTextGet(); if (now != null && now.length() > 0) { et.setText(now); et.setSelectAllOnFocus(true); } } catch (Throwable e) { }
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(24) });
+        GradientDrawable eb = new GradientDrawable(); eb.setColor(Color.WHITE); eb.setCornerRadius(8 * dp);
+        et.setBackground(eb);
+        int pp = (int) (10 * dp); et.setPadding(pp, pp, pp, pp);
+        textBox = new LinearLayout(this);
+        textBox.setOrientation(LinearLayout.HORIZONTAL);
+        textBox.setPadding(pp, pp, pp, pp);
+        GradientDrawable bb = new GradientDrawable(); bb.setColor(Color.argb(235, 20, 22, 26));
+        textBox.setBackground(bb);
+        textBox.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView ok = new TextView(this); ok.setText("OK"); ok.setTextColor(Color.WHITE); ok.setTextSize(18);
+        ok.setPadding(2 * pp, pp, 2 * pp, pp);
+        TextView cancel = new TextView(this); cancel.setText("Cancelar"); cancel.setTextColor(Color.rgb(180, 180, 190)); cancel.setTextSize(16);
+        cancel.setPadding(pp, pp, pp, pp);
+        textBox.addView(ok); textBox.addView(cancel);
+        addContentView(textBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        final Runnable done = () -> {
+            String t = et.getText().toString();
+            closeTextEntry(et);
+            if (t.length() > 0) try { TouchControls.nativeType(t); } catch (Throwable e) { }
+        };
+        ok.setOnClickListener(v -> done.run());
+        cancel.setOnClickListener(v -> closeTextEntry(et));
+        et.setOnEditorActionListener((v, id, ev) -> { done.run(); return true; });
+        et.requestFocus();
+        et.postDelayed(() -> {
+            android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            et.requestFocus();
+            boolean shown = false;
+            if (android.os.Build.VERSION.SDK_INT >= 30) try {
+                android.view.WindowInsetsController wc = et.getWindowInsetsController();
+                if (wc != null) { wc.show(android.view.WindowInsets.Type.ime()); shown = true; }
+            } catch (Throwable e) { }
+            if (im != null) shown |= im.showSoftInput(et, 0);
+            jlog("teclado pedido: " + (shown ? "ok" : "falhou"));
+        }, 150);
+    }
+    private void closeTextEntry(View et) {
+        android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (im != null) im.hideSoftInputFromWindow(et.getWindowToken(), 0);
+        if (textBox != null) { ((ViewGroup) textBox.getParent()).removeView(textBox); textBox = null; }
+        if (mSurface != null) mSurface.requestFocus();
+    }
+
+    /* Aviso "Press ESC to skip" dos vídeos antes da corrida: o runtime tira o
+       texto do dicionário inglês e diz quando há vídeo na apresentação da
+       corrida; aqui desenhamos "Press (A) to skip" inteiro, texto e botão
+       juntos, com o botão do controle (A verde ou ✕) recortado da imagem
+       circle_buttons do próprio jogo (Common.textures, 128x64, 32 bits). */
+    private SkipView skipIcon;
+    private String skipStyle;
+    private boolean skipShown;
+    static final float SKIP_X0 = 0.106f, SKIP_W = 0.1105f, SKIP_Y = 0.873f, SKIP_D = 0.0135f;
+    static final class SkipView extends View {
+        android.graphics.Bitmap btn;
+        final android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                                     bp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+        SkipView(android.content.Context c) {
+            super(c);
+            tp.setColor(Color.WHITE);
+            tp.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD_ITALIC));
+        }
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            int w = getWidth(), h = getHeight();
+            if (btn == null || w <= 0) return;
+            float d = w * SKIP_D, gapW = d * 0.35f;
+            /* tamanho do texto para o conjunto ocupar a mesma largura do aviso original */
+            tp.setTextSize(100f);
+            float a = tp.measureText("Press"), b = tp.measureText("to skip");
+            float ts = 100f * (w * SKIP_W - d - 2 * gapW) / (a + b);
+            tp.setTextSize(ts);
+            tp.setShadowLayer(ts * 0.12f, ts * 0.05f, ts * 0.07f, Color.argb(220, 0, 0, 0));
+            float cy = h * SKIP_Y, base = cy - (tp.ascent() + tp.descent()) / 2f;
+            float x = w * SKIP_X0;
+            cv.drawText("Press", x, base, tp);
+            x += tp.measureText("Press") + gapW;
+            cv.drawBitmap(btn, null, new android.graphics.RectF(x, cy - d / 2f, x + d, cy + d / 2f), bp);
+            x += d + gapW;
+            cv.drawText("to skip", x, base, tp);
+        }
+    }
+    private android.graphics.Bitmap loadButton(String style) {
+        String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
+        File f = new File(dir, "Data/UI/Common/Textures/Common.textures");
+        if (!f.isFile()) {   /* nomes de pasta com outra caixa */
+            File cur = new File(dir);
+            for (String part : new String[] {"Data", "UI", "Common", "Textures", "Common.textures"}) {
+                File nx = null; String[] ls = cur.list();
+                if (ls != null) for (String n : ls) if (n.equalsIgnoreCase(part)) { nx = new File(cur, n); break; }
+                if (nx == null) return null;
+                cur = nx;
+            }
+            f = cur;
+        }
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            int n = (int) Math.min(r.length(), 4 << 20);
+            byte[] b = new byte[n]; r.readFully(b);
+            for (int i = 0; i + 128 + 128 * 64 * 4 <= n; i++) {
+                if (b[i] != 'D' || b[i + 1] != 'D' || b[i + 2] != 'S' || b[i + 3] != ' ') continue;
+                java.nio.ByteBuffer h = java.nio.ByteBuffer.wrap(b, i, 128).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                int hh = h.getInt(i + 12), ww = h.getInt(i + 16), pf = h.getInt(i + 80), bits = h.getInt(i + 88);
+                if (ww != 128 || hh != 64 || (pf & 0x40) == 0 || bits != 32) continue;
+                /* linha 0: Y B A X; linha 1: ○ □ △ ✕ (células de 32 px) */
+                int cx = style.equals("ps") ? 3 : 2, cy = style.equals("ps") ? 1 : 0;
+                int[] px = new int[32 * 32];
+                for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
+                    int o = i + 128 + ((cy * 32 + y) * 128 + cx * 32 + x) * 4;
+                    px[y * 32 + x] = (b[o] & 255) | (b[o + 1] & 255) << 8 | (b[o + 2] & 255) << 16 | (b[o + 3] & 255) << 24;
+                }
+                jlog("aviso de pular vídeo: botão " + style + " tirado de " + f.getName());
+                return android.graphics.Bitmap.createBitmap(px, 32, 32, android.graphics.Bitmap.Config.ARGB_8888);
+            }
+        } catch (Throwable e) { jlog("aviso de pular vídeo: falha lendo Common.textures: " + e); }
+        return null;
+    }
+    private final Runnable skipPoll = new Runnable() {
+        @Override public void run() {
+            try {
+                String st = padStyleEffective();
+                boolean want = !st.equals("pc") && !menuOpen && TouchControls.nativeSkipPrompt() != 0;
+                if (want && !st.equals(skipStyle)) {
+                    skipIcon.btn = loadButton(st);
+                    skipStyle = st;
+                    skipIcon.invalidate();
+                }
+                if (want && skipIcon.btn == null) want = false;
+                if (want != skipShown) {
+                    skipIcon.setVisibility(want ? View.VISIBLE : View.GONE);
+                    skipShown = want;
+                    jlog("aviso de pular vídeo: " + (want ? "mostrado" : "escondido"));
+                }
+            } catch (Throwable e) { }
+            ui.postDelayed(this, 100);
+        }
+    };
+
+    /* caixa de texto do jogo; a troca corrida/menus é do TouchControls */
+    private boolean lastTextActive;
+    private final Runnable textPoll = new Runnable() {
+        @Override public void run() {
+            try {
+                boolean ta = TouchControls.nativeTextActive() != 0;
+                if (touch != null) touch.setTextActive(ta);
+                /* caixa de texto do jogo abriu (nome do quadriciclo etc.): abre o
+                   teclado sozinho, também com controle conectado */
+                if (ta && !lastTextActive && !menuOpen && (touch == null || !touch.isEditing())) {
+                    jlog("caixa de texto do jogo aberta: abrindo o teclado");
+                    showTextEntry();
+                }
+                if (!ta && lastTextActive && textBox != null) { jlog("caixa de texto do jogo fechada: fechando o teclado"); closeTextEntry(textBox); }
+                lastTextActive = ta;
+            } catch (Throwable e) { }
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    /* edição: fecha o painel mas mantém o jogo congelado até Salvar */
+    private void editTouch() {
+        if (touch == null) return;
+        menuOpen = false;
+        side.root.setVisibility(View.GONE);
+        if (hud != null) hud.setVisibility(View.GONE);
+        touch.setVisibility(View.VISIBLE);
+        touch.startEdit();
+    }
+    private void onTouchEditDone() {
+        try { nativeSetMenu(false); } catch (Throwable e) { }
+        hudBack();
+        if (touch != null) { touch.setFrozen(false); touch.setVisibility(touchWanted() ? View.VISIBLE : View.GONE); }
+    }
+
+    /* controle físico em uso: os botões de toque somem; voltam ao tocar na tela */
+    private static boolean fromPad(android.view.InputEvent e) {
+        android.view.InputDevice d = e.getDevice();
+        if (d == null || d.isVirtual()) return false;
+        int s = e.getSource();
+        return (s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+            || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK
+            || (s & android.view.InputDevice.SOURCE_DPAD) == android.view.InputDevice.SOURCE_DPAD && e instanceof KeyEvent
+               && KeyEvent.isGamepadButton(((KeyEvent) e).getKeyCode());
+    }
+    private void padUsed(android.view.InputEvent e) {
+        if (touch != null && !menuOpen && touch.getVisibility() == View.VISIBLE && !touch.isEditing() && fromPad(e)) {
+            touch.releaseAll();
+            touch.setVisibility(View.GONE);
+        }
+    }
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        if (touch != null && touchWanted() && touch.getVisibility() != View.VISIBLE
+            && e.getActionMasked() == MotionEvent.ACTION_DOWN && !menuOpen) touch.setVisibility(View.VISIBLE);
+        return super.dispatchTouchEvent(e);
+    }
+    static native void nativeSetShadowBoost(float k);
+    /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
+    private void applyShadow() {
+        int k = prefs.getInt("sombra", 0);
+        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.5f : 1.2f); } catch (Throwable e) { }
+    }
+    static native void nativeSetPresentMode(int mode);
+
+    /* ---------- limite de FPS ----------
+       O jogo espera até a hora certa de cada quadro (frametime fixo) e a tela
+       do celular é pedida na taxa que combina: 24, 30, 60 e 120 numa tela de
+       120 Hz; 45 numa de 90 Hz. Quando a tela fica exatamente na taxa do
+       limite, quem segura o ritmo é a própria tela (vsync), sem espera extra. */
+    private static final int[] FPS_OPTS = { 120, 60, 45, 30, 24, 0 };
+    static native void nativeSetFpsLimit(int fps);
+    static native void nativeSetPanelHz(float hz);
+    private void applyFps() {
+        final int f = prefs.getInt("fps_lim", 120);
+        try { nativeSetFpsLimit(f); } catch (Throwable e) { }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30 && mSurface != null) {
+                android.view.Surface sf = mSurface.getHolder().getSurface();
+                float rate = f == 0 ? 0f : f == 45 ? 90f : (float) f;
+                if (sf != null && sf.isValid())
+                    sf.setFrameRate(rate, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+        } catch (Throwable e) { }
+        /* a tela leva um tempo para trocar de taxa: confere depois */
+        if (ui != null) {
+            ui.postDelayed(this::reportPanelHz, 700);
+            ui.postDelayed(this::reportPanelHz, 2500);
+        }
+    }
+    @Override
+    protected void onResume() {
+        super.onResume();
+        /* a superfície é recriada ao voltar ao app: pede a taxa da tela de novo */
+        ui.postDelayed(() -> { if (prefs != null) applyFps(); }, 1500);
+    }
+    private void reportPanelHz() {
+        try {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            nativeSetPanelHz(d.getRefreshRate());
+        } catch (Throwable e) { }
+    }
+
+    /* chamado pelo nativo: a superfície do jogo passa a ter o tamanho da
+       resolução escolhida e o compositor do Android amplia para a tela.
+       0x0 volta ao tamanho da tela. */
+    public void setGameSurfaceSize(final int w, final int h) {
+        runOnUiThread(() -> {
+            try {
+                if (mSurface == null) return;
+                if (w > 0 && h > 0) mSurface.getHolder().setFixedSize(w, h);
+                else mSurface.getHolder().setSizeFromLayout();
+                ui.postDelayed(this::applyFps, 600);
+            } catch (Throwable e) { }
+        });
+    }
+    /* 0 = original, 1 = vivo (cor), 2 = vivo + nitidez */
+    private void applyGrade() {
+        int g = prefs.getInt("grade", 0);
+        try { nativeSetPresentMode(g == 0 ? 0 : g == 1 ? 1 : 3); } catch (Throwable e) { }
+    }
+    /* desenho dos botões nas telas do jogo: PC (teclas), Xbox ou PlayStation.
+       Automático: Xbox se houver um controle conectado ao abrir, senão PC. */
+    private boolean controllerConnected() {
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) continue;
+            int s = d.getSources();
+            if ((s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+                || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK) return true;
+        }
+        return false;
+    }
+    private Boolean padAtStart;
+    private String padStyleEffective() {
+        String p = prefs.getString("pad_style", "auto");
+        if (!p.equals("auto")) return p;
+        if (padAtStart == null) padAtStart = controllerConnected();
+        /* com os controles de toque (A, B, X, Y na tela) os desenhos de Xbox combinam */
+        return padAtStart || touchWanted() ? "xbox" : "pc";
+    }
+    private void openMenu() {
+        if (side == null || menuOpen || (touch != null && touch.isEditing())) return;
+        menuOpen = true;
+        if (touch != null) { touchBefore = touch.getVisibility() == View.VISIBLE; touch.setFrozen(true); touch.setVisibility(View.GONE); }
+        try { nativeSetMenu(true); } catch (Throwable e) { }
+        /* o painel de desempenho some enquanto o menu está aberto (por cima
+           dele o menu aparecia cortado) */
+        if (hud != null) hud.setVisibility(View.GONE);
+        /* sem animação: aberto pelo controle (fora do modo de toque), a animação
+           de entrada parava no primeiro quadro no HyperOS e o menu ficava
+           escondido na borda (vídeos da 0.38 e 0.39). Agora aparece direto. */
+        side.onOpen();
+        side.root.bringToFront();
+        side.root.setVisibility(View.VISIBLE);
+        side.root.requestLayout();
+        side.root.invalidate();
+        jlog("menu aberto");
+    }
+
+    private void closeMenu() {
+        if (side == null || !menuOpen) return;
+        menuOpen = false;
+        jlog("menu fechado");
+        side.root.setVisibility(View.GONE);
+        if (dialog != null) dialog.close(false);
+        hudBack();
+        if (touch != null) { touch.setFrozen(false); touch.setVisibility(touchBefore && touchWanted() ? View.VISIBLE : View.GONE); }
+        try { nativeSetMenu(false); } catch (Throwable e) { }
+        View s = getWindow().getDecorView().findFocus();
+        if (s != null) s.clearFocus();
+        if (mSurface != null) mSurface.requestFocus();
+    }
+
+    /* sai e tira o app da lista de recentes: o pedido de remover a tarefa vai
+       ao sistema antes de o processo morrer (antes o card branco ficava) */
+    private void quit() {
+        jlog("saindo: removendo da lista de recentes");
+        /* 0.43: atualização baixada em segundo plano instala ao sair do jogo */
+        boolean upd = false;
+        try { upd = Updater.ready(this) != null && Updater.install(this, false); } catch (Throwable e) { }
+        try { finishAndRemoveTask(); } catch (Throwable e) { }
+        ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), upd ? 2500 : 400);
+    }
+    /* chamado pelo jogo (Quit do menu do jogo), de outra thread */
+    public void quitFromNative() { runOnUiThread(this::quit); }
+
+    /* registro do lado Java (logs/java.log): teclas do menu, teclado, saída */
+    private static java.io.Writer jl;
+    static synchronized void jlog(String m) {
+        try {
+            if (jl == null) {
+                if (HudOverlay.logDir == null) return;
+                jl = new java.io.FileWriter(new java.io.File(HudOverlay.logDir, "java.log"), false);
+            }
+            jl.write(String.format(java.util.Locale.ROOT, "%9.2f %s%n", android.os.SystemClock.uptimeMillis() / 1000.0, m));
+            jl.flush();
+        } catch (Throwable e) { }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        padUsed(e);
+        if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
+        if (dialog != null) { dialog.key(k, down, e.getRepeatCount()); return true; }
+        if (k == KeyEvent.KEYCODE_BUTTON_SELECT || k == KeyEvent.KEYCODE_BACK) {
+            android.view.InputDevice d = e.getDevice();
+            boolean pad = k == KeyEvent.KEYCODE_BUTTON_SELECT;
+            jlog("tecla " + KeyEvent.keyCodeToString(k) + (down ? " desce" : " sobe") + " rep " + e.getRepeatCount()
+                + " scan " + e.getScanCode() + " de " + (d != null ? d.getName() : "?") + " (" + e.getDeviceId() + ")"
+                + " t " + e.getEventTime() + " aperto " + e.getDownTime());
+            if (down && e.getRepeatCount() == 0) {
+                /* 0.38: o GameSir G8 mandou um segundo "Select desce" ao soltar o
+                   botão (~0,5 s depois), e o menu abria e fechava. No controle o
+                   Select agora só abre; fecha com B ou "Continuar". O voltar do
+                   Android continua abrindo e fechando. */
+                if (!menuOpen) openMenu();
+                else if (!pad) closeMenu();
+            }
+            return true;
+        }
+        if (menuOpen) {
+            /* com o menu aberto, o controle navega nele: direcional move, A confirma, B fecha */
+            return side.key(k, down, e.getRepeatCount());
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    /* direcional "hat" e analógico também navegam no menu */
+    private int navDx, navDy;
+    private void nav() { if (dialog != null) dialog.step(navDx); else side.step(navDx, navDy); }
+    private final Runnable navRepeat = new Runnable() {
+        @Override public void run() {
+            if (!menuOpen || navDx == 0 && navDy == 0) { navDx = navDy = 0; return; }
+            /* segurar só repete para cima e para baixo: ◀ ▶ abre e fecha seções */
+            if (navDy != 0) nav();
+            ui.postDelayed(this, 130);
+        }
+    };
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (Math.abs(e.getAxisValue(MotionEvent.AXIS_X)) > 0.3f || Math.abs(e.getAxisValue(MotionEvent.AXIS_Y)) > 0.3f
+            || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_X)) > 0.5f || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_Y)) > 0.5f
+            || e.getAxisValue(MotionEvent.AXIS_RTRIGGER) > 0.3f || e.getAxisValue(MotionEvent.AXIS_LTRIGGER) > 0.3f) padUsed(e);
+        if (!menuOpen) return super.dispatchGenericMotionEvent(e);
+        float x = e.getAxisValue(MotionEvent.AXIS_HAT_X), y = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (Math.abs(x) < 0.5f && Math.abs(y) < 0.5f) { x = e.getAxisValue(MotionEvent.AXIS_X); y = e.getAxisValue(MotionEvent.AXIS_Y); }
+        /* o eixo mais forte vale; segurar repete, com uma espera maior no começo */
+        int dx = 0, dy = 0;
+        if (Math.abs(x) > Math.abs(y)) { if (Math.abs(x) > 0.6f) dx = x > 0 ? 1 : -1; } else if (Math.abs(y) > 0.6f) dy = y > 0 ? 1 : -1;
+        if (dx != navDx || dy != navDy) { navDx = dx; navDy = dy; ui.removeCallbacks(navRepeat); if (dx != 0 || dy != 0) { nav(); ui.postDelayed(navRepeat, 400); } }
+        return true;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (touch != null && touch.isEditing()) return;
+        if (dialog != null) { dialog.close(false); return; }
+        if (menuOpen) closeMenu(); else openMenu();
+    }
+}

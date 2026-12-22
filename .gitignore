@@ -1,0 +1,7 @@
+# Nada do jogo original entra no repositório
+Pure/
+*.exe
+*.dll
+build/
+userdata/
+__pycache__/
