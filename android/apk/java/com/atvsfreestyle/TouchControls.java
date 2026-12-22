@@ -30,8 +30,9 @@ import java.util.List;
      manobras: A, B, Y e a estrela (especial = LB + RB), de baixo para cima
    Um dedo só passa de uma barra para a outra sem levantar: do acelerador para a
    manobra (solta o acelerador e começa a manobra), e de volta (solta a manobra e
-   acelera). Com o dedo na manobra, arrastar para fora do anel soma o LB
-   (variação); voltar para dentro desfaz.
+   acelera). Variação da manobra (soma o LB): tocando direto, um arrasto de ~2 mm
+   para qualquer lado; vindo do acelerador, quando o dedo sai de cima do botão.
+   Voltar o dedo desfaz.
    Nos menus: direcional e os botões A/B/X/Y que o rodapé do jogo mostra.
    Na corrida o analógico nasce onde o polegar encostar, no lado esquerdo.
    Arrastar um espaço vazio do lado direito gira a câmera.
@@ -110,7 +111,7 @@ public class TouchControls extends View {
     /* barra de manobras: A, B, Y e estrela, em u a partir do centro da barra */
     private static final int[] T_MASK = { B_A, B_B, B_Y, B_LB | B_RB };
     private static final float[] T_Y = { 128.5f, 44.5f, -39.5f, -125.5f };
-    private static final float T_R = 36, RING = 2.09f;
+    private static final float T_R = 36, T_VAR = 18;   /* raio do botão; arrasto que ativa a variação (~2 mm) */
     private static final int STAR = 3;
     /* barra de pedais: limites entre as zonas, em u a partir do centro */
     private static final float P_NITRO = -76.5f, P_BRAKE = 71.5f, P_AUTO = -29.5f;
@@ -415,13 +416,13 @@ public class TouchControls extends View {
                 if (style == PC) tag(c, "Q", x + 30 * k, y + 28 * k, 15 * k, 14 * k, 18 * k, special || editing ? a : Math.min(a, 0.55f));
                 continue;
             }
-            if (on) {   /* anel da variação: fora dele = +LB */
-                boolean v = variationOn(i); int col = style == PC ? KEY : faceColor(T_MASK[i], style == PS);
-                p.setStyle(Paint.Style.FILL); p.setColor(al(col, op(v ? 0.28f : 0.12f))); c.drawCircle(x, y, r * RING, p);
-                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((v ? 5 : 3) * u()); p.setColor(al(col, op(1)));
-                p.setPathEffect(v ? null : new DashPathEffect(new float[] { 8 * u(), 7 * u() }, 0));
-                c.drawCircle(x, y, r * RING, p);
-                p.setPathEffect(null); p.setStyle(Paint.Style.FILL);
+            if (on && variationOn(i)) {   /* variação ativa: botão cheio e com brilho em volta */
+                int col = style == PC ? KEY : faceColor(T_MASK[i], style == PS);
+                float w = 8 * k, g = r + w / 2, q = style == PC ? r * 0.38f : g;
+                rf.set(x - g, y - g, x + g, y + g);
+                p.setStyle(Paint.Style.FILL); p.setColor(al(col, op(0.6f))); c.drawRoundRect(rf, q, q, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(w); p.setColor(al(col, op(0.45f))); c.drawRoundRect(rf, q, q, p);
+                p.setStyle(Paint.Style.FILL);
             }
             if (style == PC) key(c, String.valueOf(i + 1), x, y, 35 * k, 35 * k, 36 * k, on, a);
             else face(c, T_MASK[i], x, y, r, on, a);
@@ -535,7 +536,9 @@ public class TouchControls extends View {
     /* o que cada dedo faz nas barras: um pedal ou uma manobra (Z_TRICK + índice) */
     private static final int Z_NONE = 0, Z_GAS = 1, Z_NITRO = 2, Z_BRAKE = 3, Z_TRICK = 4;
     private final int[] zone = new int[10];
-    private final boolean[] variation = new boolean[10];   /* manobra com o dedo fora do anel */
+    private final boolean[] variation = new boolean[10];   /* manobra com o dedo arrastado */
+    private final boolean[] slid = new boolean[10];        /* chegou à manobra deslizando do pedal */
+    private final float[] tx0 = new float[10], ty0 = new float[10];   /* de onde se mede o arrasto da variação */
     private final boolean[] back = new boolean[10];        /* voltou da manobra: acelera até passar pelo acelerador */
     private final float[] px0 = new float[10], py0 = new float[10];   /* última posição do dedo */
     private boolean zoneOn(int z) { for (int q : zone) if (q == z) return true; return false; }
@@ -622,7 +625,7 @@ public class TouchControls extends View {
             case TRICKS: {   /* a manobra mais perto do dedo */
                 int best = 0;
                 for (int i = 1; i < 4; i++) if (Math.abs(y - trickY(i)) < Math.abs(y - trickY(best))) best = i;
-                startTrick(id, best);
+                startTrick(id, best); slid[id] = false; tx0[id] = x; ty0[id] = y;
                 break; }
             case DPAD: drag(b, id, x, y); break;
             case AUTO:
@@ -664,7 +667,7 @@ public class TouchControls extends View {
                 float d = (float) Math.hypot(x - tricks.cx, y - trickY(i));
                 if (d < bd) { bd = d; hit = i; }
             }
-            if (hit >= 0) { startTrick(id, hit); n = zone[id]; }
+            if (hit >= 0) { startTrick(id, hit); slid[id] = true; tx0[id] = tricks.cx; ty0[id] = trickY(hit); n = zone[id]; }
             else {
                 n = pedalAt(y, z);
                 /* quem volta do A chega na altura do freio: acelera até o dedo passar pelo acelerador */
@@ -673,11 +676,15 @@ public class TouchControls extends View {
             }
         }
         if (n >= Z_TRICK) {
-            /* com AUTO não há acelerador para onde voltar: tudo fora do anel é variação */
+            /* com AUTO não há acelerador para onde voltar: o arrasto é sempre variação */
             if (z >= Z_TRICK && !autoOn && Math.abs(x - pedals.cx) <= hw(pedals) && Math.abs(y - pedals.cy) <= hh(pedals)) {
                 zone[id] = n = Z_GAS; variation[id] = false; back[id] = true;
             } else if (n != Z_TRICK + STAR) {
-                boolean v = Math.hypot(x - tricks.cx, y - trickY(n - Z_TRICK)) > T_R * RING * k(tricks);
+                /* a volta tem folga, para não ficar trocando na divisa */
+                float dx = x - tx0[id], dy = y - ty0[id], r = slid[id] ? T_R * k(tricks) : T_VAR * u();
+                boolean v = Math.hypot(dx, dy) > r * (variation[id] ? 0.7f : 1);
+                /* quem veio do acelerador e está voltando para ele não quer a variação */
+                if (v && slid[id] && !autoOn && !variation[id] && dx * (pedals.cx - tricks.cx) > 0 && Math.abs(dx) > Math.abs(dy)) v = false;
                 if (v != variation[id]) { variation[id] = v; if (n == z) buzz(); }
             }
         }
