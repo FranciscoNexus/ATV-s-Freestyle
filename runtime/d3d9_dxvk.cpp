@@ -878,9 +878,11 @@ static void loading_check(double ft_ms) {
     }
 }
 extern "C" void rt_unlock_tick(void);
+extern "C" void rt_bars_tick(void);
 static void after_present(CPU *c, IDirect3DDevice9 *dev) {
     g_frame++;
     rt_unlock_tick();
+    rt_bars_tick();
     if (g_frame == 120) {   /* a DXVK já leu o arquivo de efeitos */
         uint64_t ps[8]; atv_dxvk_pipe_stats(ps);
         const char *dir = getenv("DXVK_STATE_CACHE_PATH");

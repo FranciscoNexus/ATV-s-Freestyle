@@ -84,14 +84,29 @@ static void tag_str(Buf *o, int code, const char *str) { Buf s = {0}; bput(&s, s
 /* DoAction da barra: a tabela de textos (0x88) ganha "art_mc" e "PC" no fim;
    InitXenon e InitPS3 trocam icon_mc por art_mc; InitPC (sem código no original)
    recebe uma cópia de InitXenon com todos os rótulos trocados por "PC". */
-static int fn_head(const uint8_t *b, size_t p, size_t end, const char **name, size_t *cs, size_t *body) {
+static int fn_head(const uint8_t *b, size_t p, size_t end, size_t *cs, size_t *body) {
     if (p + 3 > end || (b[p] != 0x9b && b[p] != 0x8e)) return 0;
     size_t l = b[p + 1] | b[p + 2] << 8;
     if (p + 3 + l > end || l < 5 || !memchr(b + p + 3, 0, l)) return 0;
-    *name = (const char *)b + p + 3;
     *cs = p + 3 + l - 2;            /* os 2 últimos bytes do cabeçalho: tamanho do código */
     *body = p + 3 + l;
     return *body + (b[*cs] | b[*cs + 1] << 8) <= end;
+}
+/* as funções da barra não têm nome no cabeçalho: ele vem no push logo antes
+   (push "InitPC"; function() {...}). Devolve o último texto de um push, ou "" */
+static const char *push_last(const uint8_t *b, size_t p, char *const *pool, int np) {
+    if (b[p] != 0x96) return "";
+    size_t q = p + 3, e = q + (b[p + 1] | b[p + 2] << 8); const char *r = "";
+    while (q < e) {
+        int t = b[q++]; r = "";
+        if (t == 8) { r = b[q] < np ? pool[b[q]] : ""; q++; }
+        else if (t == 0) { r = (const char *)b + q; q += strlen(r) + 1; }
+        else if (t == 1 || t == 7) q += 4;
+        else if (t == 4 || t == 5) q += 1;
+        else if (t == 6) q += 8;
+        else if (t == 9) q += 2;
+    }
+    return r;
 }
 /* copia um trecho de código trocando índices da tabela (push tipo 8): devolve as trocas */
 static int copy_code(const uint8_t *b, size_t p, size_t end, Buf *o, int from, int to, const uint8_t *lbl, int lblto) {
@@ -123,10 +138,11 @@ static int patch_prompt_actions(const uint8_t *b, size_t len, Buf *out) {
     if (len < 5 || b[0] != 0x88) return 0;
     size_t pl = b[1] | b[2] << 8, q = 5, pe = 3 + pl; int np = b[3] | b[4] << 8, icon = -1;
     if (pe > len || np > 253) return 0;
-    uint8_t xen[256] = {0};
+    uint8_t xen[256] = {0}; char *pool[256];
     for (int i = 0; i < np; i++) {
         size_t sl = strnlen((const char *)b + q, pe - q);
         if (q + sl >= pe) return 0;
+        pool[i] = (char *)b + q;
         if (!strcmp((const char *)b + q, "icon_mc")) icon = i;
         if (!strncmp((const char *)b + q, "Xenon_", 6)) xen[i] = 1;
         q += sl + 1;
@@ -134,22 +150,25 @@ static int patch_prompt_actions(const uint8_t *b, size_t len, Buf *out) {
     if (icon < 0 || q != pe) return 0;
     int art = np, pc = np + 1;
     size_t xb = 0, xe = 0;              /* corpo de InitXenon */
+    const char *nm = "";
     for (size_t p = pe; p < len && b[p]; ) {
-        const char *nm; size_t cs, body;
-        if (fn_head(b, p, len, &nm, &cs, &body)) {
+        size_t cs, body;
+        if (fn_head(b, p, len, &cs, &body)) {
             size_t e = body + (b[cs] | b[cs + 1] << 8);
             if (!strcmp(nm, "InitXenon")) { xb = body; xe = e; }
-            p = e; continue;
+            p = e; nm = ""; continue;
         }
+        nm = push_last(b, p, pool, np);
         p += b[p] >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
     }
     if (xe <= xb) return 0;
     b8(out, 0x88); b16(out, pl + 10); b16(out, np + 2);
     bput(out, b + 5, pe - 5); bput(out, "art_mc\0PC", 10);
     int seen = 0;
+    nm = "";
     for (size_t p = pe; p < len; ) {
-        const char *nm; size_t cs, body;
-        if (b[p] && fn_head(b, p, len, &nm, &cs, &body)) {
+        size_t cs, body;
+        if (b[p] && fn_head(b, p, len, &cs, &body)) {
             size_t e = body + (b[cs] | b[cs + 1] << 8);
             if (!strcmp(nm, "InitPC") && e == body) {
                 bput(out, b + p, cs - p); b16(out, xe - xb);
@@ -164,8 +183,9 @@ static int patch_prompt_actions(const uint8_t *b, size_t len, Buf *out) {
                 if (copy_code(b, body, e, out, icon, art, NULL, 0) < 4) return 0;
                 seen |= 4;
             } else bput(out, b + p, e - p);
-            p = e; continue;
+            p = e; nm = ""; continue;
         }
+        nm = push_last(b, p, pool, np);
         size_t l = b[p] >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
         if (p + l > len) return 0;
         bput(out, b + p, l); p += l;

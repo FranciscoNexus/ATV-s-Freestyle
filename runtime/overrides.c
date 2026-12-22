@@ -673,27 +673,16 @@ void F_497a40(CPU *c) {
     F_497a40_gen(c);
     for (int i = 0; i < 8; i++) if (!g_bars[i] || g_bars[i] == self) { g_bars[i] = self; break; }
 }
-/* Textos da barra. 0x496ef0 (thiscall; ecx = campo, 0x1c bytes; const char*;
-   ret 4) escreve um campo no filme; os campos são fixos no exe:
-   - 0x8bb6c8 + 0x1c*i: texto de A, B, X, Y ("Continue"). Vazio = a tela não usa
-     o botão: é o sinal para os botões de toque dos menus.
-   - 0x8bb7a8 + 0x1c*i: nome da tecla de A, B, X, Y. Com o desenho de Xbox ou PS o
-     campo fica escondido atrás do ícone, mas o jogo ainda usa a largura dele no
-     espaçamento da barra; "ESC" tem mais ou menos a largura de um ícone. */
-static volatile int g_btn_on, g_btn_seen;   /* bits 0 a 3: A, B, X, Y */
+/* 0x496ef0 (thiscall; ecx = campo, 0x1c bytes; const char*; ret 4) escreve um
+   campo de texto no filme. Os campos 0x8bb7a8 + 0x1c*i são o nome da tecla de A,
+   B, X e Y. Com o desenho de Xbox ou PS eles ficam escondidos atrás do ícone, mas
+   o jogo ainda usa a largura deles no espaçamento da barra; "ESC" tem mais ou
+   menos a largura de um ícone. */
 void F_496ef0_gen(CPU *c);
 void F_496ef0(CPU *c) {
     static uint32_t s_esc;
-    uint32_t f = c->ecx, i = (f - 0x8bb6c8u) / 0x1c, k = (f - 0x8bb7a8u) / 0x1c;
-    if (i < 4 && f == 0x8bb6c8u + 0x1c * i) {
-        uint32_t t = RD32(c->esp + 4);
-        while (t && RD8(t) == ' ') t++;
-        int bit = 1 << i, on = t && RD8(t) ? bit : 0;
-        static unsigned n;
-        if ((!(g_btn_seen & bit) || (g_btn_on & bit) != on) && n++ < 200)
-            diag("toque", "rodapé: %c %s \"%.40s\"", "ABXY"[i], on ? "=" : "sem texto", on ? (const char *)(M + t) : "");
-        g_btn_on = (g_btn_on & ~bit) | on; g_btn_seen |= bit;
-    } else if (k < 4 && f == 0x8bb7a8u + 0x1c * k && rt_pad_style()) {
+    uint32_t k = (c->ecx - 0x8bb7a8u) / 0x1c;
+    if (k < 4 && c->ecx == 0x8bb7a8u + 0x1c * k && rt_pad_style()) {
         if (!s_esc) s_esc = gstr("ESC");
         WR32(c->esp + 4, s_esc);
     }
@@ -701,16 +690,28 @@ void F_496ef0(CPU *c) {
 }
 void F_497df0_gen(CPU *c);
 void F_497df0(CPU *c) {
-    int left = 0;
-    for (int i = 0; i < 8; i++) { if (g_bars[i] == c->ecx) g_bars[i] = 0; left |= g_bars[i] != 0; }
-    if (!left) g_btn_seen = g_btn_on = 0;
+    for (int i = 0; i < 8; i++) if (g_bars[i] == c->ecx) g_bars[i] = 0;
     F_497df0_gen(c);
 }
-/* botões que o rodapé da tela atual mostra, no formato XInput; -1 = não se sabe */
-int rt_menu_buttons(void) {
-    if (g_btn_seen != 15) return -1;
-    return g_btn_on << 12;
+/* Botões que o rodapé mostra: o próprio jogo guarda a máscara em barra+0x1ac
+   (1 = A, 2 = B, 4 = X, 8 = Y), calculada pelos textos da tela e zerada quando a
+   barra some. Chamada a cada quadro, na thread que desenha. */
+static volatile int g_menu_btn = -1;
+void rt_bars_tick(void) {
+    static double t0; static int last = -1; static unsigned n;
+    int live = 0, m = 0;
+    for (int i = 0; i < 8; i++) if (g_bars[i]) { live = 1; m |= (int)(RD32(g_bars[i] + 0x1ac) & 15); }
+    if (!live) m = -1;
+    double t = mono();
+    if (m != last) { last = m; t0 = t; }
+    /* ao trocar de tela a barra some e volta: só vale "sem botões" depois de 0,4 s */
+    if (m == g_menu_btn || (m <= 0 && t - t0 < 0.4)) return;
+    g_menu_btn = m;
+    if (n++ < 200) diag("toque", "rodapé do jogo: %s%s%s%s%s", m < 0 ? "sem barra" : m ? "" : "sem botões", m > 0 && m & 1 ? "A " : "", m > 0 && m & 2 ? "B " : "", m > 0 && m & 4 ? "X " : "", m > 0 && m & 8 ? "Y" : "");
 }
+/* no formato XInput; -1 = não se sabe. Barra sem nenhum botão (título, avisos): só
+   o A, que confirma ou pula */
+int rt_menu_buttons(void) { int m = g_menu_btn; return m < 0 ? -1 : m ? m << 12 : 0x1000; }
 /* só na thread que desenha, entre dois quadros */
 void rt_restyle_bars(CPU *c) {
     static const char *const fn_name[3] = { "InitPC", "InitXenon", "InitPS3" }, *const st_name[3] = { "PC", "Xbox", "PlayStation" };
