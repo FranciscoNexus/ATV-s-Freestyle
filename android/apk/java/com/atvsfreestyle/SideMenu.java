@@ -361,12 +361,6 @@ final class SideMenu {
                 sub("Controles de toque");
                 note("Botões na tela. Somem quando você usa um controle.");
                 toggle("tc_on", true, "Mostrar na tela");
-                sub("Botões na corrida");
-                note("Automático troca entre chão e ar. Fixo deixa todos os botões sempre na tela.");
-                boolean f = prefs.getBoolean("tc_fixed", false);
-                row(new Opt("fixoff", "Automático", 0, !f, v -> { prefs.edit().putBoolean("tc_fixed", false).apply(); host.changed("tc_fixed"); }),
-                    new Opt("fixon", "Fixo", 0, f, v -> { prefs.edit().putBoolean("tc_fixed", true).apply(); host.changed("tc_fixed"); }));
-                gap(12);
                 sub("Estilo dos botões");
                 note("Desenho dos botões na tela e nos menus do jogo.");
                 String cur = prefs.getString("pad_style", "auto");

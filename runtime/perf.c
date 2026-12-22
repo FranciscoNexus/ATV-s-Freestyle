@@ -18,6 +18,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include "diag.h"
 
 typedef void *(*getManager_t)(void);
@@ -163,7 +165,10 @@ static TInfo *ti_get(int32_t t) {
 static int32_t g_main_tid;
 static int g_main_cpu = -1;
 static int g_aff_undone, g_aff_undone_main;
-static volatile int g_aff_undone_frame;   /* refeitas no próprio quadro */
+/* refeitas no próprio quadro, pelo trecho em que o sistema desfez */
+enum { AF_SET, AF_PRESENT, AF_GAME, AF_HINT, AF_N };
+static volatile int g_aff_where[AF_N];
+static volatile int g_fr_n, g_fr_prime;   /* quadros medidos e quadros que terminaram no núcleo mais forte */
 static void aff_tick(int64_t t) {
     double dt = g_aff_last ? (t - g_aff_last) / 1e9 : 0;
     g_aff_last = t;
@@ -220,9 +225,12 @@ static void aff_tick(int64_t t) {
     for (int i = 0; i < g_nti; ) if (g_ti[i].pct < 0) g_ti[i] = g_ti[--g_nti]; else i++;
     if (t - g_aff_diag >= 10000000000ll) {
         g_aff_diag = t;
-        char s[400]; int k = 0;
-        k += snprintf(s + k, sizeof s - k, "principal na cpu%d | o sistema desfez a afinidade %d vez(es) em 10 s (%d da principal, mais %d corrigidas no próprio quadro), refeita | pesadas:", g_main_cpu, g_aff_undone, g_aff_undone_main, g_aff_undone_frame);
-        g_aff_undone = g_aff_undone_main = 0; g_aff_undone_frame = 0;
+        char s[640]; int k = 0;
+        k += snprintf(s + k, sizeof s - k, "principal na cpu%d | o sistema desfez a afinidade %d vez(es) em 10 s (%d da principal, mais %d corrigidas no próprio quadro), refeita | desfeita: logo após pedir %d, na entrega à tela %d, no quadro do jogo %d, na dica %d | quadros no núcleo mais forte %d%% de %d | pesadas:", g_main_cpu, g_aff_undone, g_aff_undone_main,
+            g_aff_where[AF_SET] + g_aff_where[AF_PRESENT] + g_aff_where[AF_GAME] + g_aff_where[AF_HINT],
+            g_aff_where[AF_SET], g_aff_where[AF_PRESENT], g_aff_where[AF_GAME], g_aff_where[AF_HINT], g_fr_n ? g_fr_prime * 100 / g_fr_n : 0, g_fr_n);
+        g_aff_undone = g_aff_undone_main = 0; g_fr_n = g_fr_prime = 0;
+        for (int i = 0; i < AF_N; i++) g_aff_where[i] = 0;
         /* as 6 que mais usaram CPU */
         int used[96] = {0};
         for (int j = 0; j < 6; j++) {
@@ -256,14 +264,15 @@ static void aff_start(void) {
     if (pthread_create(&th, NULL, aff_thread, NULL) == 0) pthread_detach(th);
 }
 
-/* O HyperOS troca os núcleos permitidos do app a cada segundo e a thread
-   principal ia parar nos núcleos pequenos até a conferência seguinte. Ela mesma
-   confere a cada quadro (uma chamada curta) e volta para o núcleo mais forte. */
-static void aff_main_check(void) {
+/* O sistema devolve à thread principal todos os núcleos quase a cada quadro.
+   Ela confere a própria máscara em quatro pontos do quadro (uma chamada curta em
+   cada), volta para o núcleo mais forte e conta em que trecho a perdeu. */
+static int g_undo_total;
+static void aff_main_check(int where) {
     if (g_aff < 0) return;
     cpu_set_t cur; CPU_ZERO(&cur);
     if (sched_getaffinity(0, sizeof cur, &cur) != 0 || CPU_EQUAL(&cur, &g_prime)) return;
-    g_aff_undone_frame++;
+    g_aff_where[where]++; g_undo_total++;
     /* que núcleos o sistema impôs (cada conjunto diferente uma vez) */
     unsigned m = 0;
     for (int i = 0; i < 32; i++) if (CPU_ISSET(i, &cur)) m |= 1u << i;
@@ -273,13 +282,98 @@ static void aff_main_check(void) {
     if (!known && ns < 8) { seen[ns++] = m; diag("núcleos", "o sistema impôs à thread principal os núcleos 0x%02x", m); }
     if (sched_setaffinity(0, sizeof g_prime, &g_prime) != 0) {
         static int once; if (!once) { once = 1; diag("núcleos", "o sistema recusou devolver a thread principal ao núcleo mais forte"); }
+        return;
     }
+    if (sched_getaffinity(0, sizeof cur, &cur) == 0 && !CPU_EQUAL(&cur, &g_prime)) g_aff_where[AF_SET]++;
+}
+
+/* ---- Piso de desempenho da thread principal (uclamp) ----
+   Outro jeito de pedir o núcleo forte e o clock alto, que não depende da máscara
+   de núcleos: diz ao escalonador que a thread precisa de capacidade máxima. Vale
+   só durante a corrida, para não esquentar nos menus. ATV_NOUCLAMP=1 desliga. */
+struct sattr { uint32_t size, policy; uint64_t flags; int32_t nice; uint32_t prio; uint64_t runtime, deadline, period; uint32_t umin, umax; };
+#ifndef SYS_sched_setattr
+#define SYS_sched_setattr 274
+#endif
+static int uclamp_set(uint32_t mn) {
+    struct sattr a; memset(&a, 0, sizeof a);
+    a.size = sizeof a; a.umin = mn;
+    a.flags = 0x08 | 0x10 | 0x20;   /* KEEP_POLICY | KEEP_PARAMS | UTIL_CLAMP_MIN */
+    return (int)syscall(SYS_sched_setattr, 0, &a, 0);
+}
+int rt_race_state_raw(void);
+/* da contagem da largada até o fim da corrida; saindo pela pausa, volta a 0 em 1,5 s */
+static int racing(void) { int st = rt_race_state_raw(); return st >= 3 && st <= 6; }
+static void uclamp_tick(void) {
+    static int st, cur;             /* st: 0 = não testado, 1 = funciona, -1 = desligado */
+    int want = racing();
+    if (st < 0 || cur == want) return;
+    if (st == 0) {
+        if (getenv("ATV_NOUCLAMP")) { st = -1; return; }
+        /* o filtro de chamadas do Android pode matar o processo que usa uma
+           chamada proibida: quem experimenta é um processo filho */
+        pid_t pid = fork();
+        if (pid == 0) {
+            signal(SIGSYS, SIG_DFL);
+            _exit(uclamp_set(1024) == 0 ? 0 : 1);
+        }
+        int w = -1;
+        if (pid < 0 || waitpid(pid, &w, 0) != pid || !WIFEXITED(w) || WEXITSTATUS(w) != 0) {
+            st = -1;
+            diag("ritmo", "piso de desempenho da thread principal: indisponível (%s)", pid > 0 && WIFSIGNALED(w) ? "bloqueado pelo Android" : "recusado");
+            return;
+        }
+        st = 1;
+    }
+    cur = want;
+    int r = uclamp_set(cur ? 1024 : 0);
+    static unsigned n;
+    if (n++ < 20) diag("ritmo", "piso de desempenho da thread principal: %s%s", cur ? "máximo (corrida)" : "normal", r ? " (recusado)" : "");
+    if (r) st = -1;
+}
+
+/* ---- A dica de desempenho é quem desfaz os núcleos? ----
+   Na 0.47 a dica ficou sempre ligada, e quem devolve todos os núcleos à thread
+   principal não foi identificado. Uma vez por abertura, se numa corrida a máscara
+   se perde em mais da metade dos quadros, a dica é fechada por 10 s: se as perdas
+   caem a menos de um quinto, a culpa é dela e ela fica fechada; senão volta. */
+static int g_hint_off;
+static void hint_trial(int64_t t, double hz) {
+    static int st, n0, u0; static int64_t t0; static double before;
+    static int frames; frames++;
+    if (st == 3 || g_aff < 0 || (st == 0 && !g_sess)) return;
+    if (!racing()) {              /* saiu da corrida no meio: recomeça na próxima */
+        if (st == 2) { g_hint_off = 0; start(hz); }
+        st = 0; return;
+    }
+    if (st == 0) { st = 1; t0 = t; n0 = frames; u0 = g_undo_total; return; }
+    if (t - t0 < 10000000000ll) return;
+    double rate = (double)(g_undo_total - u0) / (frames - n0 > 0 ? frames - n0 : 1);
+    if (st == 1) {
+        if (rate < 0.5) { st = 3; diag("núcleos", "núcleos desfeitos em %.0f%% dos quadros da corrida; teste da dica dispensado", rate * 100); return; }
+        before = rate;
+        if (g_sess && ph_close) ph_close(g_sess);
+        g_sess = NULL; g_hint_off = 1;
+        st = 2; t0 = t; n0 = frames; u0 = g_undo_total;
+        return;
+    }
+    int guilty = rate < before / 5;
+    diag("núcleos", "teste da dica de desempenho: núcleos desfeitos em %.0f%% dos quadros com ela e %.0f%% sem ela; %s", before * 100, rate * 100,
+         guilty ? "é ela que desfaz, fica desligada" : "não é ela, volta a ficar ligada");
+    st = 3;
+    if (!guilty) { g_hint_off = 0; start(hz); }
 }
 
 /* chamado logo antes do Present (fim do trabalho do quadro) */
 void perf_frame_end(double hz) {
     aff_start();
-    aff_main_check();
+    if (g_aff >= 0) {   /* antes de conferir a máscara: onde o quadro terminou de verdade */
+        int cpu = sched_getcpu();
+        g_fr_n++;
+        if (cpu >= 0 && CPU_ISSET(cpu, &g_prime)) g_fr_prime++;
+    }
+    aff_main_check(AF_GAME);
+    uclamp_tick();
     if (g_state < 0) return;
     int64_t t = now_ns();
     if (g_state == 0) {
@@ -296,15 +390,20 @@ void perf_frame_end(double hz) {
     }
     /* espera as threads da DXVK existirem; refaz aos 3 s e aos 30 s */
     if ((g_scans == 0 && t - g_t0 > 3000000000ll) || (g_scans == 1 && t - g_t0 > 30000000000ll)) {
-        g_scans++; start(hz); g_state = 2;
+        g_scans++; if (!g_hint_off) start(hz); g_state = 2;
     }
+    if (g_state == 2) hint_trial(t, hz);
     if (g_state == 2 && g_sess && g_work0) {
         int64_t w = t - g_work0;
         if (w > 0 && w < 1000000000ll) ph_report(g_sess, w);
         int64_t tg = (int64_t)(1e9 / (hz > 20 ? hz : 60));
         if (tg != g_target && ph_update) { g_target = tg; ph_update(g_sess, tg); }
+        aff_main_check(AF_HINT);
     }
 }
 
 /* chamado logo depois do Present (começo do próximo quadro) */
-void perf_frame_begin(void) { if (g_state > 0) g_work0 = now_ns(); }
+void perf_frame_begin(void) {
+    aff_main_check(AF_PRESENT);
+    if (g_state > 0) g_work0 = now_ns();
+}

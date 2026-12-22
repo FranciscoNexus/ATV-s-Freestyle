@@ -104,7 +104,6 @@ public class MainActivity extends SDLActivity {
             touch.setHost(new TouchControls.Host() {
                 @Override public void onEditDone() { onTouchEditDone(); }
                 @Override public void onKeyboard() { showTextEntry(); }
-                @Override public void onFixedChanged(boolean fixed) { if (side != null) side.refresh(); }
             });
             touch.setStyle(padStyleEffective());
             addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -300,10 +299,7 @@ public class MainActivity extends SDLActivity {
                 break;
             case "pad_style":
                 applyPadStyle();
-                if (touch != null) touch.showPreview("pad_style");
-                break;
-            case "tc_fixed":
-                if (touch != null) { touch.setFixed(prefs.getBoolean("tc_fixed", false)); touch.showPreview("tc_fixed"); }
+                if (touch != null) touch.showPreview();
                 break;
             case "tc_haptic":
                 if (touch != null) touch.setHaptic(prefs.getBoolean("tc_haptic", true));
@@ -563,7 +559,7 @@ public class MainActivity extends SDLActivity {
     /* clareia o lado na sombra de pilotos e quadriciclos: 0 desligado, 1 leve, 2 forte */
     private void applyShadow() {
         int k = prefs.getInt("sombra", 0);
-        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.5f : 1.2f); } catch (Throwable e) { }
+        try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.2f : 0.4f); } catch (Throwable e) { }
     }
     static native void nativeSetPresentMode(int mode);
 

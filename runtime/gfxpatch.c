@@ -4,10 +4,12 @@
 
    Prompt_Bar.gfx: a versão de PC mostra o nome da tecla ("Enter") num campo
    de texto icon_mc. O mesmo arquivo traz a imagem "circle_buttons" (os botões
-   A/B/X/Y e ✕/○/□/△ originais) que o PC não usa. Aqui criamos um clipe com um
-   quadro para cada botão, rotulado Xenon_A.. / PS3_Cross.., e colocamos esse
-   clipe no lugar do campo de texto. As funções InitXenon / InitPS3 que já
-   existem no arquivo escolhem o quadro certo. */
+   A/B/X/Y e ✕/○/□/△ originais) que o PC não usa. Aqui criamos um clipe, art_mc,
+   com um quadro vazio ("PC") e um para cada botão, rotulado Xenon_A.. /
+   PS3_Cross.., colocado no mesmo lugar do campo de texto, que continua lá. Cada
+   quadro mostra ou esconde o campo. As funções InitXenon / InitPS3 do arquivo
+   passam a escolher o quadro de art_mc, e InitPC, vazia no original, a mandar
+   para o quadro "PC": assim o estilo troca nos três sentidos com a barra aberta. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +81,98 @@ static void shape_cell(Buf *o, int id, int bmp, int cx, int cy) {
 
 static void tag_str(Buf *o, int code, const char *str) { Buf s = {0}; bput(&s, str, strlen(str) + 1); btag(o, code, &s); free(s.b); }
 
+/* DoAction da barra: a tabela de textos (0x88) ganha "art_mc" e "PC" no fim;
+   InitXenon e InitPS3 trocam icon_mc por art_mc; InitPC (sem código no original)
+   recebe uma cópia de InitXenon com todos os rótulos trocados por "PC". */
+static int fn_head(const uint8_t *b, size_t p, size_t end, const char **name, size_t *cs, size_t *body) {
+    if (p + 3 > end || (b[p] != 0x9b && b[p] != 0x8e)) return 0;
+    size_t l = b[p + 1] | b[p + 2] << 8;
+    if (p + 3 + l > end || l < 5 || !memchr(b + p + 3, 0, l)) return 0;
+    *name = (const char *)b + p + 3;
+    *cs = p + 3 + l - 2;            /* os 2 últimos bytes do cabeçalho: tamanho do código */
+    *body = p + 3 + l;
+    return *body + (b[*cs] | b[*cs + 1] << 8) <= end;
+}
+/* copia um trecho de código trocando índices da tabela (push tipo 8): devolve as trocas */
+static int copy_code(const uint8_t *b, size_t p, size_t end, Buf *o, int from, int to, const uint8_t *lbl, int lblto) {
+    int hits = 0; size_t base = o->n, p0 = p;
+    bput(o, b + p, end - p);
+    while (p < end) {
+        int op = b[p]; size_t l = op >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
+        if (p + l > end) return -1;
+        if (op == 0x96) for (size_t q = p + 3; q < p + l; ) {
+            int t = b[q++];
+            if (t == 8) {
+                uint8_t *d = o->b + base + (q - p0);
+                if (b[q] == from) { *d = to; hits++; }
+                else if (lbl && lbl[b[q]]) *d = lblto;
+                q++;
+            }
+            else if (t == 0) q += strlen((const char *)b + q) + 1;
+            else if (t == 1 || t == 7) q += 4;
+            else if (t == 4 || t == 5) q += 1;
+            else if (t == 6) q += 8;
+            else if (t == 9) q += 2;
+            else if (t != 2 && t != 3) return -1;
+        }
+        p += l;
+    }
+    return hits;
+}
+static int patch_prompt_actions(const uint8_t *b, size_t len, Buf *out) {
+    if (len < 5 || b[0] != 0x88) return 0;
+    size_t pl = b[1] | b[2] << 8, q = 5, pe = 3 + pl; int np = b[3] | b[4] << 8, icon = -1;
+    if (pe > len || np > 253) return 0;
+    uint8_t xen[256] = {0};
+    for (int i = 0; i < np; i++) {
+        size_t sl = strnlen((const char *)b + q, pe - q);
+        if (q + sl >= pe) return 0;
+        if (!strcmp((const char *)b + q, "icon_mc")) icon = i;
+        if (!strncmp((const char *)b + q, "Xenon_", 6)) xen[i] = 1;
+        q += sl + 1;
+    }
+    if (icon < 0 || q != pe) return 0;
+    int art = np, pc = np + 1;
+    size_t xb = 0, xe = 0;              /* corpo de InitXenon */
+    for (size_t p = pe; p < len && b[p]; ) {
+        const char *nm; size_t cs, body;
+        if (fn_head(b, p, len, &nm, &cs, &body)) {
+            size_t e = body + (b[cs] | b[cs + 1] << 8);
+            if (!strcmp(nm, "InitXenon")) { xb = body; xe = e; }
+            p = e; continue;
+        }
+        p += b[p] >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
+    }
+    if (xe <= xb) return 0;
+    b8(out, 0x88); b16(out, pl + 10); b16(out, np + 2);
+    bput(out, b + 5, pe - 5); bput(out, "art_mc\0PC", 10);
+    int seen = 0;
+    for (size_t p = pe; p < len; ) {
+        const char *nm; size_t cs, body;
+        if (b[p] && fn_head(b, p, len, &nm, &cs, &body)) {
+            size_t e = body + (b[cs] | b[cs + 1] << 8);
+            if (!strcmp(nm, "InitPC") && e == body) {
+                bput(out, b + p, cs - p); b16(out, xe - xb);
+                if (copy_code(b, xb, xe, out, icon, art, xen, pc) != 4) return 0;
+                seen |= 1;
+            } else if (!strcmp(nm, "InitXenon")) {
+                bput(out, b + p, body - p);
+                if (copy_code(b, body, e, out, icon, art, NULL, 0) != 4) return 0;
+                seen |= 2;
+            } else if (!strcmp(nm, "InitPS3")) {
+                bput(out, b + p, body - p);
+                if (copy_code(b, body, e, out, icon, art, NULL, 0) < 4) return 0;
+                seen |= 4;
+            } else bput(out, b + p, e - p);
+            p = e; continue;
+        }
+        size_t l = b[p] >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
+        if (p + l > len) return 0;
+        bput(out, b + p, l); p += l;
+    }
+    return seen == 7;
+}
+
 static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
     /* posições na imagem: linha 0 = Y B A X, linha 1 = ○ □ △ ✕ */
     static const struct { const char *lbl; int cx, cy; } cells[8] = {
@@ -91,7 +185,7 @@ static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
     if (n < 30 || memcmp(in + 1, "FX", 2) || in[0] != 'G') return 0;
     int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
     /* acha a imagem circle_buttons (DefineExternalImage, tag 1001) */
-    int bmp = -1, done = 0;
+    int bmp = -1, done = 0, acts = 0;
     Tag t = { in, hdr, n };
     while (next_tag(&t)) {
         if (t.code == 1001 && t.len > 24 && memmem(in + t.body, t.len, "circle_buttons", 14))
@@ -102,53 +196,72 @@ static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
     bput(out, in, hdr);
     t = (Tag){ in, hdr, n };
     while (next_tag(&t)) {
-        if (t.code == 39 && t.len > 4) {
-            /* sprite que tem o PlaceObject3 de "icon_mc" campo de texto */
-            const uint8_t *sb = in + t.body;
-            Tag u = { in, t.body + 4, t.body + t.len };
-            size_t ipo = 0;
-            while (next_tag(&u))
-                if (u.code == 70 && u.len > 12 && memmem(in + u.body, u.len, "icon_mc\0", 8)) ipo = u.body;
-            if (ipo && !done) {
+        if (t.code == 39 && t.len > 4 && !done) {
+            /* sprite que tem o PlaceObject3 de "icon_mc" (campo de texto) */
+            Tag u = { in, t.body + 4, t.body + t.len }, ic = {0};
+            int maxd = 0;
+            while (next_tag(&u)) {
+                if ((u.code == 26 || u.code == 70) && u.len > 6) {
+                    const uint8_t *d = in + u.body + (u.code == 70 ? 2 : 1);
+                    if ((d[0] | d[1] << 8) > maxd) maxd = d[0] | d[1] << 8;
+                }
+                if (u.code == 70 && u.len > 12 && (in[u.body] & 0x22) == 0x22 && memmem(in + u.body, u.len, "icon_mc\0", 8)) ic = u;
+            }
+            if (ic.b) {
                 for (int i = 0; i < 8; i++) shape_cell(out, SH + i, bmp, cells[i].cx, cells[i].cy);
                 Buf s = {0};
-                b16(&s, SP); b16(&s, 8);
-                for (int i = 0; i < 8; i++) {
-                    if (i == 0) {
-                        static const uint8_t act[] = { 0x07, 0x96, 16, 0, 0, 't','e','x','t','W','i','d','t','h', 0, 7, 34, 0, 0, 0, 0x1d, 0x00 };
-                        Buf a = {0}; bput(&a, act, sizeof act); btag(&s, 12, &a); free(a.b);
-                    } else { Buf r = {0}; b16(&r, 1); btag(&s, 28, &r); free(r.b); }
-                    Buf p = {0}; b8(&p, 0x06); b16(&p, 1); b16(&p, SH + i);
-                    { BW m = { &p, 0, 0 }; bw(&m, 0, 1); bw(&m, 0, 1); bw(&m, 13, 5); bw(&m, ICON_X * 20, 13); bw(&m, 0, 13); bwflush(&m); }
-                    btag(&s, 26, &p); free(p.b);
-                    tag_str(&s, 43, cells[i].lbl);
+                b16(&s, SP); b16(&s, 9);
+                for (int i = -1; i < 8; i++) {
+                    /* stop() no primeiro; _parent.icon_mc._visible = (quadro PC) */
+                    Buf a = {0};
+                    if (i < 0) b8(&a, 0x07);
+                    static const uint8_t vis[] = { 0x96, 9, 0, 0, '_','p','a','r','e','n','t', 0, 0x1c, 0x96, 9, 0, 0, 'i','c','o','n','_','m','c', 0, 0x4e,
+                        0x96, 12, 0, 0, '_','v','i','s','i','b','l','e', 0, 5 };
+                    bput(&a, vis, sizeof vis); b8(&a, i < 0); b8(&a, 0x4f); b8(&a, 0);
+                    btag(&s, 12, &a); free(a.b);
+                    if (i > 0) { Buf r = {0}; b16(&r, 1); btag(&s, 28, &r); free(r.b); }
+                    if (i >= 0) {
+                        Buf p = {0}; b8(&p, 0x06); b16(&p, 1); b16(&p, SH + i);
+                        { BW m = { &p, 0, 0 }; bw(&m, 0, 1); bw(&m, 0, 1); bw(&m, 13, 5); bw(&m, ICON_X * 20, 13); bw(&m, 0, 13); bwflush(&m); }
+                        btag(&s, 26, &p); free(p.b);
+                    }
+                    tag_str(&s, 43, i < 0 ? "PC" : cells[i].lbl);
                     Buf e = {0}; btag(&s, 1, &e);
                 }
                 Buf e = {0}; btag(&s, 0, &e);
                 btag(out, 39, &s); free(s.b);
-                /* copia o sprite trocando o personagem do icon_mc */
-                Buf c = {0}; bput(&c, sb, t.len);
-                size_t off = ipo - t.body;
-                if (in[ipo] & 0x02) { c.b[off + 4] = SP & 255; c.b[off + 5] = SP >> 8; }
+                /* o sprite do botão com art_mc logo depois de icon_mc: mesma
+                   posição e filtro, outra profundidade, outro personagem e nome */
+                Buf c = {0}, a = {0};
+                size_t cut = ic.pos, nm = (const uint8_t *)memmem(in + ic.body, ic.len, "icon_mc\0", 8) - in;
+                bput(&c, in + t.body, cut - t.body);
+                b8(&a, in[ic.body]); b8(&a, in[ic.body + 1]); b16(&a, maxd + 1); b16(&a, SP);
+                bput(&a, in + ic.body + 6, nm - ic.body - 6); bput(&a, "art_mc", 7);
+                bput(&a, in + nm + 8, ic.body + ic.len - nm - 8);
+                btag(&c, 70, &a); free(a.b);
+                bput(&c, in + cut, t.body + t.len - cut);
                 btag(out, 39, &c); free(c.b);
                 done = 1;
                 continue;
             }
         }
         if (t.code == 12 && memmem(in + t.body, t.len, "zCrossToConfirm", 16)) {
+            uint8_t *cp = malloc(t.len); memcpy(cp, in + t.body, t.len);
             /* InitPS3(zCrossToConfirm): o jogo chama sem argumento, o que daria
                ○ para confirmar (padrão japonês). Troca "push r1" por "push true". */
-            uint8_t *cp = malloc(t.len); memcpy(cp, in + t.body, t.len);
             uint8_t *f = memmem(cp, t.len, "zCrossToConfirm", 16), *e = cp + t.len;
             for (uint8_t *q = f; q + 7 <= e && q < f + 64; q++)
                 if (q[0] == 0x96 && q[1] == 2 && q[2] == 0 && q[3] == 4 && q[4] == 1 && q[5] == 0x12) { q[3] = 5; q[4] = 1; break; }
-            Buf body = {0}; bput(&body, cp, t.len); btag(out, 12, &body); free(body.b); free(cp);
+            Buf body = {0};
+            acts = patch_prompt_actions(cp, t.len, &body);
+            btag(out, 12, &body); free(body.b); free(cp);
+            if (!acts) return 0;
             continue;
         }
         bput(out, in + t.hdr, t.pos - t.hdr);
         if (!t.code) break;
     }
-    if (!done) return 0;
+    if (!done || !acts) return 0;
     uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
     return 1;
 }
@@ -306,7 +419,8 @@ volatile int g_skip_gap;
 int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n) {
     const char *base = strrchr(src, '/'); base = base ? base + 1 : src;
     int which = 0;
-    if (style && !strcasecmp(base, "Prompt_Bar.gfx")) which = 1;
+    /* sempre, também no estilo PC: o estilo pode mudar com a barra aberta */
+    if (!strcasecmp(base, "Prompt_Bar.gfx")) which = 1;
     if (!strcasecmp(base, "MainMenu.gfx")) which = 2;
     size_t bl = strlen(base);
     if (style && bl > 10 && !strcasecmp(base + bl - 10, "_WIN32.dct")) which = 3;
@@ -320,7 +434,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v6_%d_%s%s", cache_dir, which, tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v7_%d_%s%s", cache_dir, which, tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); if (en) g_skip_gap = 1; return 1; }

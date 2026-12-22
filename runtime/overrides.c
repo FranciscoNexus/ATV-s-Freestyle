@@ -664,8 +664,8 @@ void F_629740(CPU *c) {
 /* ---------- barra de botões do jogo (A B X Y no rodapé) ----------
    0x497a40 (thiscall; 2 args; ret 8) monta a barra e chama InitPC no filme dela;
    0x497df0 desmonta. Guardamos as barras vivas para repetir o Init com o
-   desenho novo quando o estilo muda no menu lateral: o filme só troca o quadro
-   dos quatro ícones. Filme = [[barra+0x10]+4], Invoke = vtable+0x44. */
+   desenho novo quando o estilo muda no menu lateral: o filme (gfxpatch.c) só
+   troca o quadro dos quatro ícones ou mostra o nome das teclas. Filme = [[barra+0x10]+4], Invoke = vtable+0x44. */
 static uint32_t g_bars[8];
 void F_497a40_gen(CPU *c);
 void F_497a40(CPU *c) {
@@ -673,17 +673,50 @@ void F_497a40(CPU *c) {
     F_497a40_gen(c);
     for (int i = 0; i < 8; i++) if (!g_bars[i] || g_bars[i] == self) { g_bars[i] = self; break; }
 }
+/* Textos da barra. 0x496ef0 (thiscall; ecx = campo, 0x1c bytes; const char*;
+   ret 4) escreve um campo no filme; os campos são fixos no exe:
+   - 0x8bb6c8 + 0x1c*i: texto de A, B, X, Y ("Continue"). Vazio = a tela não usa
+     o botão: é o sinal para os botões de toque dos menus.
+   - 0x8bb7a8 + 0x1c*i: nome da tecla de A, B, X, Y. Com o desenho de Xbox ou PS o
+     campo fica escondido atrás do ícone, mas o jogo ainda usa a largura dele no
+     espaçamento da barra; "ESC" tem mais ou menos a largura de um ícone. */
+static volatile int g_btn_on, g_btn_seen;   /* bits 0 a 3: A, B, X, Y */
+void F_496ef0_gen(CPU *c);
+void F_496ef0(CPU *c) {
+    static uint32_t s_esc;
+    uint32_t f = c->ecx, i = (f - 0x8bb6c8u) / 0x1c, k = (f - 0x8bb7a8u) / 0x1c;
+    if (i < 4 && f == 0x8bb6c8u + 0x1c * i) {
+        uint32_t t = RD32(c->esp + 4);
+        while (t && RD8(t) == ' ') t++;
+        int bit = 1 << i, on = t && RD8(t) ? bit : 0;
+        static unsigned n;
+        if ((!(g_btn_seen & bit) || (g_btn_on & bit) != on) && n++ < 200)
+            diag("toque", "rodapé: %c %s \"%.40s\"", "ABXY"[i], on ? "=" : "sem texto", on ? (const char *)(M + t) : "");
+        g_btn_on = (g_btn_on & ~bit) | on; g_btn_seen |= bit;
+    } else if (k < 4 && f == 0x8bb7a8u + 0x1c * k && rt_pad_style()) {
+        if (!s_esc) s_esc = gstr("ESC");
+        WR32(c->esp + 4, s_esc);
+    }
+    F_496ef0_gen(c);
+}
 void F_497df0_gen(CPU *c);
 void F_497df0(CPU *c) {
-    for (int i = 0; i < 8; i++) if (g_bars[i] == c->ecx) g_bars[i] = 0;
+    int left = 0;
+    for (int i = 0; i < 8; i++) { if (g_bars[i] == c->ecx) g_bars[i] = 0; left |= g_bars[i] != 0; }
+    if (!left) g_btn_seen = g_btn_on = 0;
     F_497df0_gen(c);
+}
+/* botões que o rodapé da tela atual mostra, no formato XInput; -1 = não se sabe */
+int rt_menu_buttons(void) {
+    if (g_btn_seen != 15) return -1;
+    return g_btn_on << 12;
 }
 /* só na thread que desenha, entre dois quadros */
 void rt_restyle_bars(CPU *c) {
+    static const char *const fn_name[3] = { "InitPC", "InitXenon", "InitPS3" }, *const st_name[3] = { "PC", "Xbox", "PlayStation" };
     int st = rt_pad_style(), n = 0;
     static uint32_t s_name[3], s_res;
-    if (st < 1 || st > 2) return;   /* o desenho de PC só volta quando a tela recarrega */
-    if (!s_name[st]) s_name[st] = gstr(st == 1 ? "InitXenon" : "InitPS3");
+    if (!s_name[st]) s_name[st] = gstr(fn_name[st]);
     if (!s_res) s_res = rt_malloc(32);
     for (int i = 0; i < 8; i++) {
         uint32_t b = g_bars[i], h = b ? RD32(b + 0x10) : 0, mv = h ? RD32(h + 4) : 0, vt = mv ? RD32(mv) : 0, fn = vt ? RD32(vt + 0x44) : 0;
@@ -695,29 +728,30 @@ void rt_restyle_bars(CPU *c) {
         c->esp = esp;               /* função cdecl: quem chama limpa a pilha */
         n++;
     }
-    diag("estado", "estilo dos botões trocado para %s com o jogo aberto; %d barra(s) atualizada(s)", st == 1 ? "Xbox" : "PlayStation", n);
+    if (n) rt_guest_call(c, 0x497860, 0, NULL);   /* relê o mapa do teclado e regrava os quatro nomes de tecla */
+    diag("estado", "estilo dos botões trocado para %s com o jogo aberto; %d barra(s) atualizada(s)", st_name[st], n);
 }
 
 /* ---------- sinais para os controles de toque ----------
    0x46ab10 (thiscall; veículo, ?, dt): o som do quadriciclo do jogador lê o
-   estado dele a cada quadro; [veículo+0x6e8] = segundos no ar.
+   estado dele a cada quadro; [veículo+0x6e8] = segundos no ar. Os botões não
+   dependem mais disso (0.48); fica só o registro da duração dos saltos.
    0x4f7b40 (thiscall; disponível): a barra de adrenalina recebe a cada quadro
    se a manobra especial está liberada. */
-static volatile int g_air_ms = -1, g_special;
-static volatile double g_air_t, g_special_t;
+static volatile int g_special;
+static volatile double g_special_t;
 void F_46ab10_gen(CPU *c);
 void F_46ab10(CPU *c) {
     uint32_t v = RD32(c->esp + 4);
     if (v >= 0x10000) {
         float s = ldf(v + 0x6e8);
-        int ms = s > 0 && s < 60 ? (int)(s * 1000) + 1 : 0, old = g_air_ms;
-        static unsigned n;
+        static int old; static unsigned n;
+        int ms = s > 0 && s < 60 ? (int)(s * 1000) + 1 : 0;
         if (old > 400 && !ms && n++ < 200) diag("toque", "salto terminou: %.2f s no ar", old / 1000.0);
-        g_air_ms = ms; g_air_t = mono();
+        old = ms;
     }
     F_46ab10_gen(c);
 }
-int rt_air_ms(void) { return g_race_hold < 0 && mono() - g_air_t > 0.7 ? -1 : g_air_ms; }
 void F_4f7b40_gen(CPU *c);
 void F_4f7b40(CPU *c) {
     int on = RD32(c->esp + 4) != 0;

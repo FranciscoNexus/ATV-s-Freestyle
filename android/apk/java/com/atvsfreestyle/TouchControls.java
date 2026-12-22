@@ -21,17 +21,18 @@ import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
 
-/* Controles de toque por cima do jogo (sistema da 0.47).
+/* Controles de toque por cima do jogo (sistema da 0.48).
 
-   Quatro telas: CHÃO, AR, FIXO (corrida) e MENUS. Na corrida o jogo diz se o
-   quadriciclo está no ar (nativeAirMs) e os pedais viram manobras sozinhos; no
-   modo fixo (botão 🔄 azul) fica tudo na tela e nada troca.
-     chão, AUTO ligado:    acelera sozinho; só nitro e freio na tela
-     chão, AUTO desligado: trilho de um dedo só (cima = nitro + acelerador,
-                           meio = acelerador, baixo = freio, soltar = para)
-     ar:    Y/B/A e a estrela (especial = LB + RB). Arrastar o dedo para fora do
-            anel soma o LB (variação); voltar para dentro desfaz sem soltar
-     menus: direcional e A/B/X/Y
+   Duas telas: CORRIDA e MENUS. Na corrida nada troca de lugar entre o chão e o
+   ar; são duas barras fixas do lado direito:
+     pedais:   nitro (+ acelerador) em cima, acelerador no meio, freio embaixo.
+               Com AUTO ligado acelera sozinho e ficam só nitro e freio, maiores
+     manobras: A, B, Y e a estrela (especial = LB + RB), de baixo para cima
+   Um dedo só passa de uma barra para a outra sem levantar: do acelerador para a
+   manobra (solta o acelerador e começa a manobra), e de volta (solta a manobra e
+   acelera). Com o dedo na manobra, arrastar para fora do anel soma o LB
+   (variação); voltar para dentro desfaz.
+   Nos menus: direcional e os botões A/B/X/Y que o rodapé do jogo mostra.
    Na corrida o analógico nasce onde o polegar encostar, no lado esquerdo.
    Arrastar um espaço vazio do lado direito gira a câmera.
 
@@ -46,24 +47,29 @@ public class TouchControls extends View {
     static native int nativeRaceState();
     static native int nativeSkipPrompt();
     static native int nativeTextActive();
-    static native int nativeAirMs();
+    /* botões que o rodapé da tela mostra (B_A | B_B | B_X | B_Y), -1 sem informação */
+    static native int nativeMenuButtons();
     static native int nativeSpecialReady();
 
     /* botões no formato XInput (como em input_pad.c) */
     static final int B_START = 0x10, B_LB = 0x100, B_RB = 0x200,
         B_A = 0x1000, B_B = 0x2000, B_X = 0x4000, B_Y = 0x8000;
 
-    static final int CHAO = 0, AR = 1, FIXO = 2, MENUS = 3;
-    private static final String[] TABS = { "Chão", "Ar", "Fixo", "Menus" };
+    static final int CORRIDA = 0, MENUS = 1;
+    private static final String[] TABS = { "Corrida", "Menus" };
+    static final int XBOX = 0, PS = 1, PC = 2;   /* estilo do desenho */
 
-    private static final int STICK = 0, DPAD = 1, FACE = 2, STAR = 3, NITRO = 4, BRAKE = 5, RAIL = 6, PAUSE = 7, SWAP = 8, AUTO = 9, KB = 10;
+    private static final int STICK = 0, DPAD = 1, FACE = 2, PEDALS = 3, TRICKS = 4, PAUSE = 5, AUTO = 6, KB = 7;
 
     private static final int DARK = Color.rgb(11, 13, 16), CREAM = SideMenu.C_CREAM, AMBER = SideMenu.C_AMBER,
-        GOLD = Color.rgb(255, 200, 58), GREEN = Color.rgb(31, 174, 90), SWAP_ON = Color.rgb(47, 143, 232);
+        GOLD = Color.rgb(255, 200, 58), GREEN = Color.rgb(31, 174, 90),
+        KEY = Color.rgb(34, 211, 230);   /* estilo PC: a cor das teclas no rodapé do jogo */
     /* A, B, X, Y: cores do Xbox e do PlayStation */
     private static final int[] XBC = { Color.rgb(53, 196, 106), Color.rgb(239, 70, 80), Color.rgb(63, 140, 255), Color.rgb(255, 208, 33) };
     private static final int[] PSC = { Color.rgb(91, 155, 255), Color.rgb(255, 90, 95), Color.rgb(240, 138, 208), Color.rgb(53, 208, 160) };
     static int faceIndex(int mask) { return mask == B_A ? 0 : mask == B_B ? 1 : mask == B_X ? 2 : 3; }
+    /* estilo PC: teclas padrão do jogo nos menus (as mesmas do rodapé) */
+    private static final String[] PCK = { "Enter", "ESC", "F12", "F9" };
     static int faceColor(int mask, boolean ps) { return (ps ? PSC : XBC)[faceIndex(mask)]; }
 
     private static final class Btn {
@@ -81,26 +87,11 @@ public class TouchControls extends View {
     }
     private static float R(float x) { return x - 1356; }   /* x do desenho de 1356 u, contado da direita */
 
-    /* os do topo e o analógico são os mesmos nas três telas de corrida */
     private final Btn stick = new Btn("analogico", "analógico", STICK, 0, 210, 390, 82, 82);
-    private final Btn pause = new Btn("pausa", "pausa", PAUSE, B_START, R(1138), 70, 25, 25);
-    private final Btn swap = new Btn("troca", "troca automática ou fixa", SWAP, 0, R(1204), 70, 25, 25);
-    private final Btn auto = new Btn("auto", "AUTO (toque alterna)", AUTO, 0, R(1290), 70, 46, 25);
-    private static Btn[] diamond(String pre) {
-        return new Btn[] {
-            new Btn(pre + "a", "A (Fácil)", FACE, B_A, R(1190), 460, 44, 44),
-            new Btn(pre + "b", "B (Média)", FACE, B_B, R(1278), 372, 44, 44),
-            new Btn(pre + "y", "Y (Difícil)", FACE, B_Y, R(1190), 284, 44, 44),
-            new Btn(pre + "especial", "manobra especial", STAR, B_LB | B_RB, R(1102), 372, 44, 44),
-        };
-    }
-    private final Btn[] dAr = diamond("ar_"), dFixo = diamond("fixo_");
-    private final Btn railC = new Btn("chao_trilho", "acelerador de um dedo", RAIL, 0, R(1220), 330, 62, 180);
-    private final Btn nitC = new Btn("chao_nitro", "nitro", NITRO, B_X, R(1255), 290, 48, 48);
-    private final Btn brkC = new Btn("chao_freio", "freio", BRAKE, 0, R(1215), 440, 75, 48);
-    private final Btn railF = new Btn("fixo_trilho", "acelerador de um dedo", RAIL, 0, R(975), 330, 62, 180);
-    private final Btn nitF = new Btn("fixo_nitro", "nitro", NITRO, B_X, R(975), 330, 42, 42);
-    private final Btn brkF = new Btn("fixo_freio", "freio", BRAKE, 0, R(975), 440, 65, 44);
+    private final Btn pedals = new Btn("pedais", "nitro, acelerador e freio", PEDALS, 0, R(1220), 337.5f, 62, 172.5f);
+    private final Btn tricks = new Btn("manobras", "manobras", TRICKS, 0, R(1092), 337.5f, 48, 172.5f);
+    private final Btn pause = new Btn("pausa", "pausa", PAUSE, B_START, R(1226), 124, 25, 25);
+    private final Btn auto = new Btn("auto", "AUTO (toque alterna)", AUTO, 0, R(1300), 124, 46, 25);
     private final Btn dpad = new Btn("direcional", "direcional", DPAD, 0, 150, 370, 84, 84);
     private final Btn[] mFace = {
         new Btn("menu_a", "A", FACE, B_A, R(1215), 307, 36, 36),
@@ -110,18 +101,23 @@ public class TouchControls extends View {
     private final Btn kb = new Btn("teclado", "teclado", KB, 0, R(1050), 160, 30, 30);
 
     private final Btn[][] screens = {
-        { stick, railC, nitC, brkC, pause, swap, auto },
-        { stick, dAr[0], dAr[1], dAr[2], dAr[3], pause, swap, auto },
-        { stick, railF, nitF, brkF, dFixo[0], dFixo[1], dFixo[2], dFixo[3], pause, swap, auto },
+        { stick, pedals, tricks, pause, auto },
         { dpad, mFace[0], mFace[1], mFace[2], mFace[3], kb } };
     private final List<Btn> all = new ArrayList<>();
     /* conjuntos que mudam de tamanho juntos */
-    private final Btn[][] groups = { { pause, swap, auto }, dAr, dFixo, { nitC, brkC }, { nitF, brkF }, mFace, { stick }, { railC }, { railF }, { dpad }, { kb } };
+    private final Btn[][] groups = { { pause, auto }, { pedals }, { tricks }, mFace, { stick }, { dpad }, { kb } };
+
+    /* barra de manobras: A, B, Y e estrela, em u a partir do centro da barra */
+    private static final int[] T_MASK = { B_A, B_B, B_Y, B_LB | B_RB };
+    private static final float[] T_Y = { 128.5f, 44.5f, -39.5f, -125.5f };
+    private static final float T_R = 36, RING = 2.09f;
+    private static final int STAR = 3;
+    /* barra de pedais: limites entre as zonas, em u a partir do centro */
+    private static final float P_NITRO = -76.5f, P_BRAKE = 71.5f, P_AUTO = -29.5f;
 
     interface Host {
         void onEditDone();
         void onKeyboard();
-        void onFixedChanged(boolean fixed);
     }
 
     private final SharedPreferences prefs;
@@ -130,7 +126,9 @@ public class TouchControls extends View {
     private int preview = -1;        /* menu lateral aberto: tela mostrada de exemplo */
     private boolean frozen;          /* menu lateral aberto: nada vai para o jogo */
     private boolean editing;
-    private boolean autoOn, fixed, haptic, ps, special, textActive;
+    private boolean autoOn, haptic, special, textActive;
+    private int style = XBOX;
+    private int menuBtns = -1;       /* o que o rodapé do jogo mostra agora; -1 = não se sabe */
     private float alpha, sizeAll;
     private int lastW, lastH;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -142,18 +140,19 @@ public class TouchControls extends View {
         super(c);
         this.prefs = prefs;
         for (Btn[] s : screens) for (Btn b : s) if (!all.contains(b)) all.add(b);
-        /* 0.47: sistema novo; as posições e os tamanhos antigos não servem mais */
-        if (prefs.getInt("tc_ver", 0) < 47) {
+        /* 0.48: as duas barras substituem os botões de chão, ar e fixo; posições e
+           tamanhos salvos não servem mais (a opacidade continua) */
+        if (prefs.getInt("tc_ver", 0) < 48) {
             SharedPreferences.Editor ed = prefs.edit();
             for (String k : new ArrayList<>(prefs.getAll().keySet()))
-                if (k.startsWith("tc_race_") || k.startsWith("tc_menu_") || k.equals("tc_pos_k") || k.equals("tc_size") || k.equals("tc_layout") || k.equals("tc_alpha")) ed.remove(k);
-            ed.putInt("tc_ver", 47).apply();
+                if (k.startsWith("tc_race_") || k.startsWith("tc_menu_") || k.startsWith("tc2_") || k.equals("tc_pos_k") || k.equals("tc_size") || k.equals("tc_layout") || k.equals("tc_fixed")) ed.remove(k);
+            if (prefs.getInt("tc_ver", 0) < 47) ed.remove("tc_alpha");
+            ed.putInt("tc_ver", 48).apply();
         }
         alpha = prefs.getFloat("tc_alpha", 0.75f);
         sizeAll = prefs.getFloat("tc2_todos", 1f);
         haptic = prefs.getBoolean("tc_haptic", true);
         autoOn = prefs.getBoolean("tc_auto", false);
-        fixed = prefs.getBoolean("tc_fixed", false);
         p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         p.setTextAlign(Paint.Align.CENTER);
         ui.postDelayed(poll, 300);
@@ -162,16 +161,17 @@ public class TouchControls extends View {
     void setHost(Host h) { host = h; }
     boolean isEditing() { return editing; }
     void setHaptic(boolean on) { haptic = on; }
-    void setStyle(String s) { boolean n = "ps".equals(s); if (n != ps) { ps = n; invalidate(); } }
-    void setFixed(boolean on) { if (on != fixed) { fixed = on; update(); invalidate(); } }
-    /* menu lateral aberto: solta tudo e não manda mais nada */
-    void setFrozen(boolean on) { frozen = on; preview = -1; releaseAll(); }
-    /* exemplo ao lado do menu enquanto as opções dos botões mudam */
-    void showPreview(String opt) {
-        if (opt.equals("tc_fixed")) preview = fixed ? FIXO : AR;
-        else preview = cur == MENUS ? MENUS : fixed ? FIXO : AR;   /* estilo: uma tela que tenha as letras */
+    void setStyle(String s) {
+        int n = "ps".equals(s) ? PS : "pc".equals(s) ? PC : XBOX;
+        if (n == style) return;
+        style = n;
+        if (getWidth() > 0) arrange();   /* as teclas do PC são mais largas que os botões */
         invalidate();
     }
+    /* menu lateral aberto: solta tudo e não manda mais nada */
+    void setFrozen(boolean on) { frozen = on; preview = -1; releaseAll(); }
+    /* exemplo ao lado do menu enquanto o estilo dos botões muda */
+    void showPreview() { preview = cur; invalidate(); }
     void setTextActive(boolean on) {
         if (on == textActive) return;
         textActive = on;
@@ -180,30 +180,16 @@ public class TouchControls extends View {
     }
 
     /* ---------- qual tela mostrar ---------- */
-    private static final int AIR_MIN = 300;      /* saltos mais curtos que isto não trocam os botões */
-    private static final int NO_AIR_INFO = 8000; /* corrida sem sinal de chão/ar por este tempo: tudo fixo */
-    private long noAirSince;
     private void update() {
-        int n = MENUS; boolean sp = false;
+        int n = MENUS, mb = -1; boolean sp = false;
         try {
-            if (nativeRaceState() == 1) {
-                long now = SystemClock.uptimeMillis();
-                int air = nativeAirMs();
-                if (air >= 0) noAirSince = 0; else if (noAirSince == 0) noAirSince = now;
-                if (fixed || noAirSince != 0 && now - noAirSince > NO_AIR_INFO) n = FIXO;
-                else if (air >= AIR_MIN) n = AR;
-                else n = air > 0 && cur == AR ? AR : CHAO;
-                sp = nativeSpecialReady() != 0;
-            } else noAirSince = 0;
+            if (nativeRaceState() == 1) { n = CORRIDA; sp = nativeSpecialReady() != 0; }
+            else mb = nativeMenuButtons();
         } catch (Throwable t) { }
         boolean ch = false;
         if (sp != special) { special = sp; ch = true; }
-        if (n != cur) {
-            /* corrida <-> menus solta tudo; chão <-> ar não: quem está com o dedo
-               num botão continua com ele até levantar o dedo */
-            if (n == MENUS || cur == MENUS) dropAll();
-            cur = n; ch = true;
-        }
+        if (mb != menuBtns) { menuBtns = mb; ch = true; }
+        if (n != cur) { dropAll(); cur = n; ch = true; }
         if (ch) invalidate();
         send();
     }
@@ -215,21 +201,19 @@ public class TouchControls extends View {
     };
 
     private int shownScreen() { return editing ? tab : preview >= 0 ? preview : cur; }
-    private boolean shown(Btn b, int scr) {
-        switch (b.kind) {
-            case RAIL: return !autoOn;
-            case NITRO: case BRAKE: return autoOn;
-            case KB: return textActive || editing;
-            default: return true;
-        }
+    private boolean shown(Btn b) { return b.kind != KB || textActive || editing; }
+    /* fora do rodapé do jogo o botão não é desenhado, mas o lugar dele continua
+       valendo: se o jogo aceitar um botão que o rodapé não mostra, ninguém fica preso */
+    private boolean visible(Btn b) {
+        return shown(b) && (b.kind != FACE || editing || b.down || menuBtns < 0 || (menuBtns & b.mask) != 0);
     }
-    /* na tela agora: os da tela atual e os que um dedo ainda segura */
-    private boolean has(int scr, Btn b) { for (Btn q : screens[scr]) if (q == b) return true; return false; }
 
     /* ---------- posições ---------- */
     private float u() { return getHeight() / 610f; }
-    private float hw(Btn b) { return b.w * b.size * sizeAll * u(); }
-    private float hh(Btn b) { return b.h * b.size * sizeAll * u(); }
+    private float k(Btn b) { return b.size * sizeAll * u(); }
+    private boolean pcKey(Btn b) { return style == PC && b.kind == FACE; }
+    private float hw(Btn b) { return (pcKey(b) ? b.mask == B_A ? 52 : 46 : b.w) * k(b); }
+    private float hh(Btn b) { return (pcKey(b) ? 31 : b.h) * k(b); }
     private String key(Btn b, String k) { return "tc2_" + b.id + "_" + k; }
 
     private void placeDefault(Btn b) {
@@ -289,10 +273,10 @@ public class TouchControls extends View {
         if (getWidth() != lastW || getHeight() != lastH) place();
         int scr = shownScreen();
         if (editing) {
-            for (Btn b : screens[scr]) if (b != chosen && shown(b, scr)) draw(c, b, scr);
+            for (Btn b : screens[scr]) if (b != chosen && visible(b)) draw(c, b);
             drawEditor(c);
-            if (chosen != null && shown(chosen, scr)) {
-                draw(c, chosen, scr);
+            if (chosen != null && shown(chosen)) {
+                draw(c, chosen);
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4 * u()); p.setColor(AMBER);
                 p.setPathEffect(new DashPathEffect(new float[] { 8 * u(), 6 * u() }, 0));
                 float m = 9 * u();
@@ -302,9 +286,7 @@ public class TouchControls extends View {
             }
             return;
         }
-        for (Btn b : screens[scr]) if (shown(b, scr)) draw(c, b, scr);
-        /* seguros desde antes da troca chão/ar: ficam visíveis até soltar */
-        for (Btn b : all) if (b.down && !has(scr, b)) draw(c, b, scr);
+        for (Btn b : screens[scr]) if (visible(b)) draw(c, b);
     }
 
     /* círculo escuro com contorno, base de quase todos */
@@ -316,40 +298,20 @@ public class TouchControls extends View {
     /* a opacidade escolhida vale 1,0 no padrão (75%) e cresce ou some a partir daí */
     private float op(float base) { return Math.min(1, base * alpha / 0.75f); }
 
-    private void draw(Canvas c, Btn b, int scr) {
+    private void draw(Canvas c, Btn b) {
         float r = hw(b), x = b.cx, y = b.cy;
         switch (b.kind) {
             case STICK: drawStick(c, b); break;
             case DPAD: drawDpad(c, b); break;
-            case FACE: drawFace(c, b, scr); break;
-            case STAR: drawStar(c, x, y, r * (b.down ? 0.93f : 1), trick != null && trick != b ? 0.35f : 1); break;
-            case NITRO:
-                disc(c, x, y, r, b.down ? XBC[2] : DARK, op(b.down ? 0.45f : 0.62f), XBC[2], op(0.95f), 3);
-                flame(c, x, y, r / 30, b.down ? Color.WHITE : XBC[2]);
-                break;
-            case BRAKE: pedal(c, x, y, 2 * hw(b), 2 * hh(b), 7, XBC[1], b.down); break;
-            case RAIL: drawRail(c, b); break;
+            case FACE: drawFace(c, b); break;
+            case PEDALS: drawPedals(c, b); break;
+            case TRICKS: drawTricks(c, b); break;
             case PAUSE: {
                 disc(c, x, y, r, DARK, op(b.down ? 0.9f : 0.62f), Color.WHITE, op(0.75f), 2);
                 p.setColor(al(Color.WHITE, op(1)));
                 float k = r / 25;
                 rf.set(x - 9 * k, y - 11 * k, x - 3 * k, y + 11 * k); c.drawRoundRect(rf, 2 * k, 2 * k, p);
                 rf.set(x + 3 * k, y - 11 * k, x + 9 * k, y + 11 * k); c.drawRoundRect(rf, 2 * k, 2 * k, p);
-                break; }
-            case SWAP: {
-                boolean f = fixed;
-                disc(c, x, y, r, f ? SWAP_ON : DARK, op(f ? 0.9f : 0.62f), Color.WHITE, op(0.75f), 2);
-                float k = r / 25;
-                for (int i = 0; i < 2; i++) {
-                    c.save(); c.rotate(180 * i, x, y);
-                    p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4 * k); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(al(Color.WHITE, op(1)));
-                    rf.set(x - 12.4f * k, y - 12.4f * k, x + 12.4f * k, y + 12.4f * k);
-                    c.drawArc(rf, 194, 122, false, p);
-                    p.setStrokeCap(Paint.Cap.BUTT); p.setStyle(Paint.Style.FILL);
-                    path.reset(); path.moveTo(x + 15 * k, y - 14 * k); path.lineTo(x + 15 * k, y - k); path.lineTo(x + 2 * k, y - k); path.close();
-                    c.drawPath(path, p);
-                    c.restore();
-                }
                 break; }
             case AUTO: {
                 rf.set(x - hw(b), y - hh(b), x + hw(b), y + hh(b));
@@ -402,21 +364,68 @@ public class TouchControls extends View {
         p.setStrokeCap(Paint.Cap.BUTT); p.setStrokeJoin(Paint.Join.MITER); p.setStyle(Paint.Style.FILL);
     }
 
-    private void drawFace(Canvas c, Btn b, int scr) {
-        float r = hw(b), k = 1;
-        int col = faceColor(b.mask, ps);
-        if (trick != null && trick != b) k = 0.35f;
-        else if (b.mask == B_X && !b.down && !editing) k = 0.4f;     /* nos menus o X quase nunca faz algo */
-        if (trick == b) {   /* anel da variação: fora dele = +LB */
-            float R = ringR(b);
-            p.setStyle(Paint.Style.FILL); p.setColor(al(col, op(variation ? 0.28f : 0.12f))); c.drawCircle(b.cx, b.cy, R, p);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((variation ? 5 : 3) * u()); p.setColor(al(col, op(1)));
-            p.setPathEffect(variation ? null : new DashPathEffect(new float[] { 8 * u(), 7 * u() }, 0));
-            c.drawCircle(b.cx, b.cy, R, p);
-            p.setPathEffect(null); p.setStyle(Paint.Style.FILL);
+    /* tecla do estilo PC */
+    private void key(Canvas c, String t, float x, float y, float w, float h, float size, boolean on, float a) {
+        float s = u();
+        rf.set(x - w, y - h, x + w, y + h);
+        p.setStyle(Paint.Style.FILL); p.setColor(al(on ? KEY : DARK, op((on ? 0.45f : 0.7f) * a))); c.drawRoundRect(rf, h * 0.38f, h * 0.38f, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((on ? 6 : 3) * s); p.setColor(al(KEY, op(0.95f * a))); c.drawRoundRect(rf, h * 0.38f, h * 0.38f, p);
+        p.setStrokeWidth(3 * s); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(al(KEY, op(0.5f * a)));
+        c.drawLine(x - w + h * 0.27f, y + h * 0.77f, x + w - h * 0.27f, y + h * 0.77f, p);
+        p.setStrokeCap(Paint.Cap.BUTT); p.setStyle(Paint.Style.FILL);
+        p.setColor(al(on ? Color.WHITE : KEY, op(a))); center(c, t, x, y - h * 0.05f, size);
+    }
+    /* etiqueta pequena com a tecla, no canto dos botões que mantêm o símbolo */
+    private void tag(Canvas c, String t, float x, float y, float w, float h, float size, float a) {
+        rf.set(x - w, y - h, x + w, y + h);
+        p.setStyle(Paint.Style.FILL); p.setColor(al(DARK, op(0.92f * a))); c.drawRoundRect(rf, h / 2, h / 2, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * u()); p.setColor(al(KEY, op(a))); c.drawRoundRect(rf, h / 2, h / 2, p);
+        p.setStyle(Paint.Style.FILL); p.setColor(al(KEY, op(a))); center(c, t, x, y, size);
+    }
+
+    private void drawFace(Canvas c, Btn b) {
+        if (style == PC) { key(c, PCK[faceIndex(b.mask)], b.cx, b.cy, hw(b), hh(b), 26 * k(b), b.down, 1); return; }
+        face(c, b.mask, b.cx, b.cy, hw(b), b.down, 1);
+    }
+    private void face(Canvas c, int mask, float x, float y, float r, boolean on, float a) {
+        int col = faceColor(mask, style == PS);
+        disc(c, x, y, r, on ? col : DARK, op((on ? 0.45f : 0.62f) * a), col, op(0.95f * a), on ? 6 : 3);
+        glyph(c, p, path, mask, style == PS, x, y, r, on ? Color.WHITE : col, op(a));
+    }
+
+    /* fundo comum às duas barras */
+    private void bar(Canvas c, Btn b) {
+        float r = 34 * k(b);
+        rf.set(b.cx - hw(b), b.cy - hh(b), b.cx + hw(b), b.cy + hh(b));
+        p.setStyle(Paint.Style.FILL); p.setColor(al(DARK, op(0.4f))); c.drawRoundRect(rf, r, r, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * u()); p.setColor(al(Color.WHITE, op(0.4f))); c.drawRoundRect(rf, r, r, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+    /* A, B, Y e a estrela, de baixo para cima */
+    private void drawTricks(Canvas c, Btn b) {
+        float k = k(b), r = T_R * k, x = b.cx;
+        bar(c, b);
+        boolean any = false;
+        for (int i = 0; i < 4; i++) any |= trickOn(i);
+        for (int i = 0; i < 4; i++) {
+            float y = b.cy + T_Y[i] * k, a = any && !trickOn(i) ? 0.35f : 1;
+            boolean on = trickOn(i);
+            if (i == STAR) {
+                drawStar(c, x, y, r * (on ? 0.93f : 1), a);
+                if (style == PC) tag(c, "Q", x + 30 * k, y + 28 * k, 15 * k, 14 * k, 18 * k, special || editing ? a : Math.min(a, 0.55f));
+                continue;
+            }
+            if (on) {   /* anel da variação: fora dele = +LB */
+                boolean v = variationOn(i); int col = style == PC ? KEY : faceColor(T_MASK[i], style == PS);
+                p.setStyle(Paint.Style.FILL); p.setColor(al(col, op(v ? 0.28f : 0.12f))); c.drawCircle(x, y, r * RING, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((v ? 5 : 3) * u()); p.setColor(al(col, op(1)));
+                p.setPathEffect(v ? null : new DashPathEffect(new float[] { 8 * u(), 7 * u() }, 0));
+                c.drawCircle(x, y, r * RING, p);
+                p.setPathEffect(null); p.setStyle(Paint.Style.FILL);
+            }
+            if (style == PC) key(c, String.valueOf(i + 1), x, y, 35 * k, 35 * k, 36 * k, on, a);
+            else face(c, T_MASK[i], x, y, r, on, a);
         }
-        disc(c, b.cx, b.cy, r, b.down ? col : DARK, op((b.down ? 0.45f : 0.62f) * k), col, op(0.95f * k), b.down ? 6 : 3);
-        glyph(c, p, path, b.mask, ps, b.cx, b.cy, r, b.down ? Color.WHITE : col, op(k));
     }
 
     private void drawStar(Canvas c, float x, float y, float r, float k) {
@@ -466,18 +475,24 @@ public class TouchControls extends View {
         }
     }
 
-    /* trilho: nitro em cima, acelerador no meio, freio embaixo */
-    private static final float RAIL_NITRO = -80, RAIL_BRAKE = 84;   /* limites das zonas, em u a partir do centro */
-    private void drawRail(Canvas c, Btn b) {
-        float k = b.size * sizeAll * u(), s = u();
-        rf.set(b.cx - hw(b), b.cy - hh(b), b.cx + hw(b), b.cy + hh(b));
-        p.setStyle(Paint.Style.FILL); p.setColor(al(DARK, op(0.4f))); c.drawRoundRect(rf, 34 * k, 34 * k, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(al(Color.WHITE, op(0.4f))); c.drawRoundRect(rf, 34 * k, 34 * k, p);
-        boolean n = b.down && railZone == 1, g = b.down && railZone != 2, f = b.down && railZone == 2;
-        disc(c, b.cx, b.cy - 130 * k, 40 * k, n ? XBC[2] : DARK, op(n ? 0.45f : 0.62f), XBC[2], op(0.95f), 3);
-        flame(c, b.cx, b.cy - 130 * k, 40 * k / 30, n ? Color.WHITE : XBC[2]);
-        pedal(c, b.cx, b.cy, 96 * k, 140 * k, 5, XBC[0], g);
-        pedal(c, b.cx, b.cy + 126 * k, 96 * k, 74 * k, 6, XBC[1], f);
+    /* nitro em cima, acelerador no meio, freio embaixo; com AUTO só nitro e freio */
+    private void drawPedals(Canvas c, Btn b) {
+        float k = k(b), x = b.cx;
+        bar(c, b);
+        boolean n = zoneOn(Z_NITRO), g = n || zoneOn(Z_GAS), f = zoneOn(Z_BRAKE), pc = style == PC;
+        float ny = b.cy + (autoOn ? -102.5f : -123.5f) * k, nr = (autoOn ? 46 : 38) * k;
+        disc(c, x, ny, nr, n ? XBC[2] : DARK, op(n ? 0.45f : 0.62f), XBC[2], op(0.95f), 3);
+        /* no PC a chama sobe e diminui para caber o nome da tecla */
+        flame(c, x, pc ? ny - nr * 0.18f : ny, nr / (pc ? 38 : 30), n ? Color.WHITE : XBC[2]);
+        if (pc) tag(c, "Espaço", x, ny + nr * 0.95f, 33 * k, 12 * k, 15.5f * k, 1);
+        float by = b.cy + (autoOn ? 72.5f : 117.5f) * k, bw = (autoOn ? 100 : 96) * k, bh = (autoOn ? 150 : 74) * k;
+        if (!autoOn) {
+            float gy = b.cy - 2.5f * k;
+            pedal(c, x, gy, 96 * k, 130 * k, 5, XBC[0], g);
+            if (pc) tag(c, "W", x + 46 * k, gy + 61 * k, 15 * k, 14 * k, 18 * k, 1);
+        }
+        pedal(c, x, by, bw, bh, 6, XBC[1], f);
+        if (pc) tag(c, "S", x + 46 * k, by + bh / 2 - 4 * k, 15 * k, 14 * k, 18 * k, 1);
     }
 
     private void drawStick(Canvas c, Btn b) {
@@ -517,19 +532,25 @@ public class TouchControls extends View {
     private final Btn[] owner = new Btn[10];     /* o botão que cada dedo segura, até levantar */
     private int stickPtr = -1; private float stickCx, stickCy, stickX, stickY;
     private int camPtr = -1; private float camX0, camY0, camX, camY;
-    private Btn trick; private boolean variation;   /* manobra segurada e o dedo fora do anel */
-    private int railZone;                           /* 0 acelerador, 1 nitro + acelerador, 2 freio */
-    private float ringR(Btn b) { return hw(b) * 2.09f; }
+    /* o que cada dedo faz nas barras: um pedal ou uma manobra (Z_TRICK + índice) */
+    private static final int Z_NONE = 0, Z_GAS = 1, Z_NITRO = 2, Z_BRAKE = 3, Z_TRICK = 4;
+    private final int[] zone = new int[10];
+    private final boolean[] variation = new boolean[10];   /* manobra com o dedo fora do anel */
+    private final boolean[] back = new boolean[10];        /* voltou da manobra: acelera até passar pelo acelerador */
+    private final float[] px0 = new float[10], py0 = new float[10];   /* última posição do dedo */
+    private boolean zoneOn(int z) { for (int q : zone) if (q == z) return true; return false; }
+    private boolean trickOn(int i) { return zoneOn(Z_TRICK + i); }
+    private boolean variationOn(int i) { for (int d = 0; d < zone.length; d++) if (zone[d] == Z_TRICK + i && variation[d]) return true; return false; }
 
     private boolean hit(Btn b, float x, float y) {
         float m = 6 * u(), dx = Math.abs(x - b.cx), dy = Math.abs(y - b.cy);
-        if (b.kind == RAIL || b.kind == BRAKE || b.kind == AUTO || b.kind == DPAD || b.kind == STICK && editing) return dx <= hw(b) + m && dy <= hh(b) + m;
+        if (b.kind == PEDALS || b.kind == TRICKS || b.kind == AUTO || b.kind == DPAD || pcKey(b) || b.kind == STICK && editing) return dx <= hw(b) + m && dy <= hh(b) + m;
         return dx * dx + dy * dy <= (hw(b) + m) * (hw(b) + m);
     }
     private Btn find(int scr, float x, float y) {
         Btn best = null; float bd = 1e9f;
         for (Btn b : screens[scr]) {
-            if (b.kind == STICK && !editing || !shown(b, scr) || !hit(b, x, y)) continue;
+            if (b.kind == STICK && !editing || !shown(b) || !hit(b, x, y)) continue;
             float d = (float) Math.hypot(x - b.cx, y - b.cy);
             if (d < bd) { bd = d; best = b; }
         }
@@ -548,7 +569,7 @@ public class TouchControls extends View {
                 if (id >= owner.length) break;
                 float x = e.getX(idx), y = e.getY(idx);
                 Btn b = find(cur, x, y);
-                if (b != null) { owner[id] = b; press(b, x, y); }
+                if (b != null) { owner[id] = b; press(b, id, x, y); }
                 else if (cur != MENUS && stickPtr < 0 && x < getWidth() * 0.44f && y > getHeight() * 0.19f) {
                     /* o analógico nasce onde o polegar encostou */
                     stickPtr = id; stickX = stickY = 0;
@@ -570,7 +591,10 @@ public class TouchControls extends View {
                         camY = Math.max(-1, Math.min(1, (y - camY0) / r));
                         continue;
                     }
-                    if (id < owner.length && owner[id] != null) drag(owner[id], x, y);
+                    if (id >= owner.length || owner[id] == null) continue;
+                    /* deslize rápido: as posições no meio do caminho também contam */
+                    for (int h = 0; h < e.getHistorySize(); h++) drag(owner[id], id, e.getHistoricalX(i, h), e.getHistoricalY(i, h));
+                    drag(owner[id], id, x, y);
                 }
                 break;
             case MotionEvent.ACTION_UP:
@@ -578,7 +602,7 @@ public class TouchControls extends View {
                 int id = e.getPointerId(idx);
                 if (id == camPtr) { camPtr = -1; camX = camY = 0; }
                 if (id == stickPtr) { stickPtr = -1; stickX = stickY = 0; }
-                if (id < owner.length && owner[id] != null) { Btn b = owner[id]; owner[id] = null; release(b); }
+                if (id < owner.length && owner[id] != null) { Btn b = owner[id]; owner[id] = null; zone[id] = Z_NONE; variation[id] = back[id] = false; release(b); }
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
@@ -590,41 +614,79 @@ public class TouchControls extends View {
         return true;
     }
 
-    private void press(Btn b, float x, float y) {
+    private void press(Btn b, int id, float x, float y) {
         buzz();
         b.down = true;
         switch (b.kind) {
-            case FACE: if (cur != MENUS) { trick = b; variation = false; } break;
-            case RAIL: railZone = -1; drag(b, x, y); break;
-            case DPAD: drag(b, x, y); break;
+            case PEDALS: back[id] = false; zone[id] = pedalAt(y, Z_NONE); latch(maskOf(zone[id])); break;
+            case TRICKS: {   /* a manobra mais perto do dedo */
+                int best = 0;
+                for (int i = 1; i < 4; i++) if (Math.abs(y - trickY(i)) < Math.abs(y - trickY(best))) best = i;
+                startTrick(id, best);
+                break; }
+            case DPAD: drag(b, id, x, y); break;
             case AUTO:
                 autoOn = !autoOn;
                 prefs.edit().putBoolean("tc_auto", autoOn).apply();
                 MainActivity.jlog("toque: AUTO " + (autoOn ? "ligado" : "desligado"));
                 lastVis = -1;
                 break;
-            case SWAP:
-                fixed = !fixed;
-                prefs.edit().putBoolean("tc_fixed", fixed).apply();
-                MainActivity.jlog("toque: botões " + (fixed ? "fixos" : "automáticos"));
-                if (host != null) host.onFixedChanged(fixed);
-                lastVis = -1;
-                update();
-                break;
             case KB: if (host != null) post(() -> host.onKeyboard()); break;
             default: break;
         }
-        latch(b);
+        if (b.kind == PEDALS || b.kind == TRICKS) { px0[id] = x; py0[id] = y; } else latch(b.mask);
     }
-    private void drag(Btn b, float x, float y) {
-        if (b == trick) {
-            boolean v = Math.hypot(x - b.cx, y - b.cy) > ringR(b);
-            if (v != variation) { variation = v; buzz(); }
-        } else if (b.kind == RAIL) {
-            float k = b.size * sizeAll * u(), d = (y - b.cy) / k;
-            /* folga de 6 u para não ficar trocando na divisa */
-            int z = d < RAIL_NITRO + (railZone == 1 ? 6 : 0) ? 1 : d > RAIL_BRAKE - (railZone == 2 ? 6 : 0) ? 2 : 0;
-            if (z != railZone) { if (railZone >= 0) buzz(); railZone = z; }
+    private int maskOf(int z) { return z == Z_NITRO ? B_X : z >= Z_TRICK ? T_MASK[z - Z_TRICK] : 0; }
+    private float trickY(int i) { return tricks.cy + T_Y[i] * k(tricks); }
+    private void startTrick(int id, int i) { zone[id] = Z_TRICK + i; variation[id] = back[id] = false; latch(T_MASK[i]); }
+    /* zona do pedal na altura y; folga de 6 u para não ficar trocando na divisa */
+    private int pedalAt(float y, int old) {
+        float d = (y - pedals.cy) / k(pedals);
+        if (autoOn) return d < P_AUTO + (old == Z_NITRO ? 6 : old == Z_BRAKE ? -6 : 0) ? Z_NITRO : Z_BRAKE;
+        return d < P_NITRO + (old == Z_NITRO ? 6 : 0) ? Z_NITRO : d > P_BRAKE - (old == Z_BRAKE ? 6 : 0) ? Z_BRAKE : Z_GAS;
+    }
+    /* distância do ponto (cx, cy) ao caminho do dedo desde a última posição */
+    private static float pathDist(float x0, float y0, float x1, float y1, float cx, float cy) {
+        float dx = x1 - x0, dy = y1 - y0, l = dx * dx + dy * dy;
+        float t = l > 0 ? Math.max(0, Math.min(1, ((cx - x0) * dx + (cy - y0) * dy) / l)) : 0;
+        return (float) Math.hypot(x0 + t * dx - cx, y0 + t * dy - cy);
+    }
+    /* dedo que começou numa das barras: muda de pedal, passa para a manobra e volta */
+    private void slideBars(int id, float x, float y) {
+        int z = zone[id], n = z;
+        if (z < Z_TRICK) {
+            /* entrou no desenho de uma manobra? O caminho em diagonal até o A passa
+               perto do B, por isso vale o círculo e não a barra inteira. Se o deslize
+               cruzou dois, fica o mais perto de onde o dedo está */
+            int hit = -1; float bd = 1e9f;
+            for (int i = 0; i < 4; i++) {
+                if (pathDist(px0[id], py0[id], x, y, tricks.cx, trickY(i)) > T_R * k(tricks)) continue;
+                float d = (float) Math.hypot(x - tricks.cx, y - trickY(i));
+                if (d < bd) { bd = d; hit = i; }
+            }
+            if (hit >= 0) { startTrick(id, hit); n = zone[id]; }
+            else {
+                n = pedalAt(y, z);
+                /* quem volta do A chega na altura do freio: acelera até o dedo passar pelo acelerador */
+                if (back[id]) { if (n == Z_GAS) back[id] = false; else n = Z_GAS; }
+                if (n != z) { zone[id] = n; latch(maskOf(n)); }
+            }
+        }
+        if (n >= Z_TRICK) {
+            /* com AUTO não há acelerador para onde voltar: tudo fora do anel é variação */
+            if (z >= Z_TRICK && !autoOn && Math.abs(x - pedals.cx) <= hw(pedals) && Math.abs(y - pedals.cy) <= hh(pedals)) {
+                zone[id] = n = Z_GAS; variation[id] = false; back[id] = true;
+            } else if (n != Z_TRICK + STAR) {
+                boolean v = Math.hypot(x - tricks.cx, y - trickY(n - Z_TRICK)) > T_R * RING * k(tricks);
+                if (v != variation[id]) { variation[id] = v; if (n == z) buzz(); }
+            }
+        }
+        if (n != z) buzz();
+        px0[id] = x; py0[id] = y;
+    }
+    private void drag(Btn b, int id, float x, float y) {
+        if (b.kind == PEDALS || b.kind == TRICKS) {
+            slideBars(id, x, y);
         } else if (b.kind == DPAD) {
             float dx = x - b.cx, dy = y - b.cy;
             float nx = 0, ny = 0;
@@ -636,10 +698,6 @@ public class TouchControls extends View {
     private void release(Btn b) {
         for (Btn o : owner) if (o == b) return;   /* outro dedo ainda no mesmo botão */
         b.down = false;
-        if (b == trick) {
-            trick = null; variation = false;
-            for (Btn o : owner) if (o != null && o.kind == FACE && cur != MENUS) trick = o;
-        }
         if (b.kind == DPAD) stickX = stickY = 0;
     }
 
@@ -654,9 +712,9 @@ public class TouchControls extends View {
     /* toque rápido: o botão fica apertado pelo menos 90 ms, senão com o jogo a
        20 FPS um toque curto cabia entre dois quadros e se perdia */
     private int latchMask; private long latchEnd;
-    private void latch(Btn b) {
-        if (b.mask == 0) return;
-        latchMask = b.mask; latchEnd = SystemClock.uptimeMillis() + 90;
+    private void latch(int mask) {
+        if (mask == 0) return;
+        latchMask = mask; latchEnd = SystemClock.uptimeMillis() + 90;
         ui.postDelayed(this::send, 95);
     }
 
@@ -665,16 +723,17 @@ public class TouchControls extends View {
         int h = 17;
         for (Btn b : all) h = h * 31 + (b.down ? 1 : 0);
         h = h * 31 + Math.round(stickX * 40); h = h * 101 + Math.round(stickY * 40);
-        h = h * 31 + railZone; h = h * 31 + (variation ? 1 : 0); h = h * 31 + stickPtr;
+        for (int i = 0; i < zone.length; i++) h = h * 31 + zone[i] * 2 + (variation[i] ? 1 : 0);
+        h = h * 31 + stickPtr;
         if (h == lastVis) return false;
         lastVis = h;
         return true;
     }
 
     private void dropAll() {
-        for (int i = 0; i < owner.length; i++) owner[i] = null;
+        for (int i = 0; i < owner.length; i++) { owner[i] = null; zone[i] = Z_NONE; variation[i] = back[i] = false; }
         stickPtr = -1; stickX = stickY = 0; camPtr = -1; camX = camY = 0;
-        trick = null; variation = false; latchMask = 0; lastVis = -1;
+        latchMask = 0; lastVis = -1;
         for (Btn b : all) b.down = false;
     }
     void releaseAll() { dropAll(); idle = true; send(); idle = false; invalidate(); }
@@ -685,14 +744,14 @@ public class TouchControls extends View {
         int mask = 0, lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
         /* menu aberto, edição ou botões escondidos (controle em uso): tudo solto */
         if (!idle && !frozen && !editing && getVisibility() == VISIBLE) {
-            for (Btn b : all) {
-                if (!b.down) continue;
-                mask |= b.mask;
-                if (b.kind == BRAKE) lt = 255;
-                if (b.kind == RAIL) { if (railZone == 2) lt = 255; else rt = 255; if (railZone == 1) mask |= B_X; }
+            for (Btn b : all) if (b.down) mask |= b.mask;
+            for (int i = 0; i < zone.length; i++) {
+                mask |= maskOf(zone[i]);
+                if (variation[i]) mask |= B_LB;
+                if (zone[i] == Z_BRAKE) lt = 255;
+                if (!autoOn && (zone[i] == Z_GAS || zone[i] == Z_NITRO)) rt = 255;
             }
             if (latchMask != 0 && SystemClock.uptimeMillis() < latchEnd) mask |= latchMask;
-            if (trick != null && variation) mask |= B_LB;
             if (autoOn && cur != MENUS && lt == 0) rt = 255;
             lx = Math.round(stickX * 32767); ly = Math.round(stickY * 32767);
             rx = Math.round(camX * 32767); ry = Math.round(camY * 32767);
@@ -704,7 +763,7 @@ public class TouchControls extends View {
 
     /* ---------- edição ----------
        Painel de terra no centro (500 x 380 u), bordas livres para arrastar os
-       botões. Abas Chão, Ar, Fixo e Menus. */
+       botões. Abas Corrida e Menus. */
     private int tab;
     private Btn chosen, dragB; private float dragOx, dragOy, downX, downY; private boolean dragMoved;
     private int slider = -1;
@@ -756,7 +815,8 @@ public class TouchControls extends View {
     private String chosenName() {
         if (chosen == null) return "Toque num botão e arraste";
         String n = chosen.name;
-        if (ps && chosen.kind == FACE) n = (chosen.mask == B_A ? "✕" : chosen.mask == B_B ? "○" : chosen.mask == B_X ? "□" : "△") + n.substring(1);
+        if (chosen.kind == FACE && style == PC) n = PCK[faceIndex(chosen.mask)];
+        else if (chosen.kind == FACE && style == PS) n = chosen.mask == B_A ? "✕" : chosen.mask == B_B ? "○" : chosen.mask == B_X ? "□" : "△";
         return "Botão escolhido: " + n;
     }
 
@@ -768,11 +828,11 @@ public class TouchControls extends View {
         else { p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(58, 43, 30)); c.drawRoundRect(rf, 12 * s, 12 * s, p); }
         p.setStyle(Paint.Style.FILL);
         p.setShadowLayer(2 * s, 1.5f * s, 1.5f * s, Color.argb(210, 0, 0, 0));
-        for (int i = 0; i < 4; i++) {
-            float tx = X + (92 + i * 105) * s, ty = Y + 52 * s;
+        for (int i = 0; i < TABS.length; i++) {
+            float tx = X + (185 + i * 130) * s, ty = Y + 52 * s;
             if (i == tab && strip != null) {
                 p.clearShadowLayer(); p.setColor(Color.WHITE);
-                rf.set(tx - 52 * s, ty - 22 * s, tx + 52 * s, ty + 22 * s);
+                rf.set(tx - 62 * s, ty - 22 * s, tx + 62 * s, ty + 22 * s);
                 c.drawBitmap(strip, new Rect(100, 0, Math.min(472, strip.getWidth()), strip.getHeight()), rf, p);
                 p.setColor(Color.argb(64, 0, 0, 0)); c.drawRect(rf, p);
                 p.setShadowLayer(2 * s, 1.5f * s, 1.5f * s, Color.argb(210, 0, 0, 0));
@@ -828,9 +888,9 @@ public class TouchControls extends View {
                 float ix = (x - px()) / s, iy = (y - py()) / s;
                 dragMoved = false; downX = x; downY = y;
                 /* o botão escolhido fica por cima do painel e pode ser puxado de lá */
-                if (chosen != null && shown(chosen, tab) && hit(chosen, x, y)) { dragB = chosen; }
+                if (chosen != null && shown(chosen) && hit(chosen, x, y)) { dragB = chosen; }
                 else if (ix >= 0 && ix <= 500 && iy >= 0 && iy <= 380) {
-                    if (iy >= 22 && iy <= 82) for (int i = 0; i < 4; i++) if (Math.abs(ix - 92 - i * 105) <= 52) { tab = i; chosen = null; invalidate(); return true; }
+                    if (iy >= 22 && iy <= 82) for (int i = 0; i < TABS.length; i++) if (Math.abs(ix - 185 - i * 130) <= 62) { tab = i; chosen = null; invalidate(); return true; }
                     btnRect(0); if (rf.contains(x, y)) { restore(); return true; }
                     btnRect(1); if (rf.contains(x, y)) { finishEdit(); return true; }
                     if (ix >= 20 && ix <= 480) for (int i = 0; i < 3; i++) if (iy >= SY[i] - 22 && iy < SY[i] + 32) {
