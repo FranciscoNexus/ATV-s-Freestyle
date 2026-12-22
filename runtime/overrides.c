@@ -709,9 +709,11 @@ void rt_bars_tick(void) {
     g_menu_btn = m;
     if (n++ < 200) diag("toque", "rodapé do jogo: %s%s%s%s%s", m < 0 ? "sem barra" : m ? "" : "sem botões", m > 0 && m & 1 ? "A " : "", m > 0 && m & 2 ? "B " : "", m > 0 && m & 4 ? "X " : "", m > 0 && m & 8 ? "Y" : "");
 }
-/* no formato XInput; -1 = não se sabe. Barra sem nenhum botão (título, avisos): só
-   o A, que confirma ou pula */
-int rt_menu_buttons(void) { int m = g_menu_btn; return m < 0 ? -1 : m ? m << 12 : 0x1000; }
+/* no formato XInput. Sem rodapé (vídeos, título, carregamento): só o A, que
+   confirma ou pula. Conferido com o jogo rodando: a máscara bate com o rodapé de
+   todas as telas testadas, mas não zera ao voltar da pausa para a corrida; por
+   isso só vale fora da corrida (TouchControls decide por nativeRaceState). */
+int rt_menu_buttons(void) { int m = g_menu_btn; return m > 0 ? m << 12 : 0x1000; }
 /* só na thread que desenha, entre dois quadros */
 void rt_restyle_bars(CPU *c) {
     static const char *const fn_name[3] = { "InitPC", "InitXenon", "InitPS3" }, *const st_name[3] = { "PC", "Xbox", "PlayStation" };

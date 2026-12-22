@@ -47,7 +47,7 @@ public class TouchControls extends View {
     static native int nativeRaceState();
     static native int nativeSkipPrompt();
     static native int nativeTextActive();
-    /* botões que o rodapé da tela mostra (B_A | B_B | B_X | B_Y), -1 sem informação */
+    /* botões que o rodapé da tela mostra (B_A | B_B | B_X | B_Y) */
     static native int nativeMenuButtons();
     static native int nativeSpecialReady();
 

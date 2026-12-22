@@ -141,7 +141,7 @@ JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_TouchControls_nativeTextGet(JNI
     u[k] = 0;
     return (*e)->NewStringUTF(e, u);
 }
-/* botões que o rodapé da tela do jogo mostra (B_A | B_B | B_X | B_Y), -1 sem informação */
+/* botões que o rodapé da tela do jogo mostra (B_A | B_B | B_X | B_Y) */
 int rt_menu_buttons(void);
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeMenuButtons(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_menu_buttons(); }
 /* 1 = barra de adrenalina cheia, manobra especial disponível */
