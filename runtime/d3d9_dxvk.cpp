@@ -901,6 +901,8 @@ extern "C" JNIEXPORT jdouble JNICALL Java_com_atvsfreestyle_HudOverlay_nativeNow
    total, 4 ns no total, 5 montados em segundo plano, 6 pedidos a partir do
    arquivo de efeitos guardados, 7 receitas lidas do arquivo ao abrir. */
 extern "C" void atv_dxvk_pipe_stats(uint64_t *out);
+extern "C" void atv_dxvk_totals(uint64_t *out);              /* desenhos, passos, barreiras, envios, placa e DXVK ociosos (us) */
+extern "C" void atv_dxvk_passes(int on, char *out, size_t n);
 static void stutter_check(double ft_ms) {
     static double avg = 0; static uint64_t pp[8], pw[RT_WAIT_N]; static unsigned n_log;
     uint64_t p[8]; atv_dxvk_pipe_stats(p);
@@ -995,6 +997,7 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
     if (!g_frozen && g_restyle_req.exchange(0)) rt_restyle_bars(c);
     start_freeze(c);
     /* estado a cada 5 s no diag.log */
+    static int pass_shot, pass_shots;
     {
         static Uint64 last; static unsigned lastf;
         Uint64 now = SDL_GetTicks64();
@@ -1017,9 +1020,22 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
                 char cp[200]; rt_bufcopy_top(cp, sizeof cp, (unsigned)nf);
                 diag("copia", "modelos 3D gravados na memória de vídeo: %s", cp);
                 char hp[200]; rt_heap_brief(hp, sizeof hp); diag("memória", "%s", hp);
+                static uint64_t prevt[6]; uint64_t t[6]; atv_dxvk_totals(t);
+                double us = (double)(now - last) * 10.0;   /* 1% do intervalo */
+                diag("placa", "por quadro: %.0f desenhos, %.1f passos, %.1f barreiras, %.1f envios | placa ocupada %.0f%%, thread do DXVK %.0f%%",
+                     (t[0] - prevt[0]) / nf, (t[1] - prevt[1]) / nf, (t[2] - prevt[2]) / nf, (t[3] - prevt[3]) / nf,
+                     100.0 - (t[4] - prevt[4]) / us, 100.0 - (t[5] - prevt[5]) / us);
+                memcpy(prevt, t, sizeof t);
+                /* retrato de um quadro da corrida, 3 vezes por sessão, com 30 s entre elas */
+                static int races; races = rt_race_state() >= 2 ? races + 1 : 0;
+                if (races % 6 == 3 && pass_shots < 3) { pass_shots++; pass_shot = 1 + 1; atv_dxvk_passes(1, nullptr, 0); }
             }
             last = now; lastf = g_frame;
         }
+    }
+    if (pass_shot && --pass_shot == 0) {
+        static char p[6400]; atv_dxvk_passes(0, p, sizeof p);
+        diag("placa", "passos de um quadro (L lê, C apaga, S guarda, - nada): %s", p);
     }
     static const char *shots = getenv("ATV_SHOT");
     if (shots) {

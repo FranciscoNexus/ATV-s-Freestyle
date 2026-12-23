@@ -49,5 +49,5 @@ $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm
 ADT=${ADT:-/tmp/libadrenotools}
 $CXX $ARCH -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" -I"$ADT/include" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
   -c "$HERE/runtime/d3d9_dxvk.cpp" -o "$OBJ/rt-d3d9_dxvk.o"
-$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 "$ADT/build/libadrenotools.a" "$ADT/build/lib/linkernsbypass/liblinkernsbypass.a" $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections -Wl,-Bsymbolic
+$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 "$ADT/build/libadrenotools.a" "$ADT/build/lib/linkernsbypass/liblinkernsbypass.a" $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections -Wl,-Bsymbolic -Wl,-z,defs
 echo "ok: $OUT/libmain.so"

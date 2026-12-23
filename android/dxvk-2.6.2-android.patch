@@ -1,13 +1,15 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..2df63dd 100644
+index bbfaee0..d49d03e 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,10 @@
+@@ -1,5 +1,12 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
 +    atv_dxvk_gpu_idle_us;
 +    atv_dxvk_pipe_stats;
++    atv_dxvk_totals;
++    atv_dxvk_passes;
 +    atv_dxvk_set_async;
 +    atv_dxvk_set_pacing;
      Direct3DCreate9;
@@ -364,11 +366,66 @@ index 7c67eed..51ca8a6 100644
        DxsoRegisterValue workingReg;
        workingReg.type = indexVal.type;
  
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index ee47933..85b6efc 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -6,6 +6,9 @@
+ #include "dxvk_device.h"
+ #include "dxvk_context.h"
+ 
++bool atvPassOn();
++void atvPassAdd(const std::string& line);
++
+ namespace dxvk {
+   
+   DxvkContext::DxvkContext(const Rc<DxvkDevice>& device)
+@@ -5980,6 +5983,30 @@ namespace dxvk {
+   }
+   
+   
++  static void atvDescribePass(const VkRenderingInfo& info, const DxvkFramebufferInfo& fb) {
++    auto ops = [] (const VkRenderingAttachmentInfo& a) {
++      return std::string(a.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? "L" : a.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "-")
++        + (a.storeOp == VK_ATTACHMENT_STORE_OP_STORE ? "S" : "-") + (a.resolveMode ? "R" : "");
++    };
++
++    std::string line = str::format(info.renderArea.extent.width, "x", info.renderArea.extent.height);
++
++    for (uint32_t i = 0; i < info.colorAttachmentCount; i++) {
++      if (info.pColorAttachments[i].imageView) {
++        auto& image = *fb.getColorTarget(i).view->image();
++        line += str::format(" cor", uint32_t(image.info().format), ops(info.pColorAttachments[i]));
++        if (image.info().sampleCount > VK_SAMPLE_COUNT_1_BIT)
++          line += str::format("m", uint32_t(image.info().sampleCount));
++      }
++    }
++
++    if (info.pDepthAttachment)
++      line += str::format(" prof", uint32_t(fb.getDepthTarget().view->info().format), ops(*info.pDepthAttachment));
++
++    atvPassAdd(line);
++  }
++
++
+   void DxvkContext::renderPassUnbindFramebuffer() {
+     if (m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd)) {
+       m_flags.clr(DxvkContextFlag::GpRenderPassSecondaryCmd);
+@@ -5999,6 +6026,9 @@ namespace dxvk {
+       m_cmd->cmdExecuteCommands(1, &cmdBuffer);
+     }
+ 
++    if (unlikely(atvPassOn()))
++      atvDescribePass(m_state.om.renderingInfo.rendering, m_state.om.framebufferInfo);
++
+     // End actual rendering command
+     m_cmd->cmdEndRendering();
+ 
 diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
-index a18a5e7..e8e47f0 100644
+index a18a5e7..5054a21 100644
 --- a/src/dxvk/dxvk_device.cpp
 +++ b/src/dxvk/dxvk_device.cpp
-@@ -3,7 +3,20 @@
+@@ -3,7 +3,30 @@
  #include "dxvk_latency_builtin.h"
  #include "dxvk_latency_reflex.h"
  
@@ -385,11 +442,21 @@ index a18a5e7..e8e47f0 100644
 +    DxvkDevice* d = g_atvDevice.load();
 +    return d ? d->getStatCounters().getCtr(DxvkStatCounter::GpuIdleTicks) : ~0ull;
 +  }
++  /* totais desde o começo, para o diag: desenhos, passos, barreiras, envios à
++     placa, tempo ocioso da placa e da thread do DXVK (us) */
++  static void atvTotals(uint64_t* out) {
++    static const DxvkStatCounter C[6] = { DxvkStatCounter::CmdDrawCalls, DxvkStatCounter::CmdRenderPassCount, DxvkStatCounter::CmdBarrierCount,
++      DxvkStatCounter::QueueSubmitCount, DxvkStatCounter::GpuIdleTicks, DxvkStatCounter::CsIdleTicks };
++    DxvkDevice* d = g_atvDevice.load();
++    DxvkStatCounters s;
++    if (d) s = d->getStatCounters();
++    for (uint32_t i = 0; i < 6; i++) out[i] = s.getCtr(C[i]);
++  }
 +
    
    DxvkDevice::DxvkDevice(
      const Rc<DxvkInstance>&         instance,
-@@ -23,11 +36,12 @@ namespace dxvk {
+@@ -23,11 +46,12 @@ namespace dxvk {
      m_perfHints         (getPerfHints()),
      m_objects           (this),
      m_submissionQueue   (this, queueCallback) {
@@ -403,7 +470,7 @@ index a18a5e7..e8e47f0 100644
      // If we are being destroyed during/after DLL process detachment
      // from TerminateProcess, etc, our CS threads are already destroyed
      // and we cannot synchronize against them.
-@@ -310,7 +324,12 @@ namespace dxvk {
+@@ -310,7 +334,12 @@ namespace dxvk {
  
    Rc<DxvkLatencyTracker> DxvkDevice::createLatencyTracker(
      const Rc<Presenter>&            presenter) {
@@ -417,7 +484,7 @@ index a18a5e7..e8e47f0 100644
        return nullptr;
  
      if (m_options.latencySleep == Tristate::Auto) {
-@@ -469,3 +488,7 @@ namespace dxvk {
+@@ -469,3 +498,8 @@ namespace dxvk {
    }
    
  }
@@ -425,16 +492,20 @@ index a18a5e7..e8e47f0 100644
 +extern "C" __attribute__((visibility("default"))) unsigned long long atv_dxvk_gpu_idle_us() {
 +  return dxvk::atvGpuIdleTicks();
 +}
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_totals(uint64_t* out) { dxvk::atvTotals(out); }
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
-index ba022f9..f7c6ca8 100644
+index ba022f9..ec09f86 100644
 --- a/src/dxvk/dxvk_graphics.cpp
 +++ b/src/dxvk/dxvk_graphics.cpp
-@@ -7,6 +7,32 @@
+@@ -7,6 +7,63 @@
  #include "dxvk_pipemanager.h"
  #include "dxvk_state_cache.h"
  
 +#include <atomic>
 +#include <chrono>
++#include <cstdio>
++#include <mutex>
++#include <string>
 +
 +/* ATV's Freestyle: contadores de pipelines para o diag (engasgos por montagem
 +   de efeito). 0 = montados na thread que desenha (trava o quadro), 1 = ns
@@ -452,6 +523,34 @@ index ba022f9..f7c6ca8 100644
 +  for (int i = 0; i < 8; i++) out[i] = g_atvPipe[i].load(std::memory_order_relaxed);
 +}
 +
++/* retrato dos passos de desenho de um quadro (diag): tamanho, formatos e o que
++   é lido (L), apagado (C) ou ignorado (-) no começo e guardado (S) ou não (-)
++   no fim de cada passo. Nas placas de celular cada L e S é cópia pela memória. */
++static std::atomic<bool> g_atvPassOn{false};
++static std::mutex g_atvPassMu;
++static std::string g_atvPassTxt, g_atvPassLast;
++static int g_atvPassRep;
++bool atvPassOn() { return g_atvPassOn.load(std::memory_order_relaxed); }
++static void atvPassEnd() {
++  if (g_atvPassRep > 1) g_atvPassTxt += " x" + std::to_string(g_atvPassRep);
++  g_atvPassRep = 0;
++}
++void atvPassAdd(const std::string& line) {
++  std::lock_guard<std::mutex> lock(g_atvPassMu);
++  if (g_atvPassTxt.size() > 6000) return;
++  if (g_atvPassRep && line == g_atvPassLast) { g_atvPassRep++; return; }
++  atvPassEnd();
++  if (!g_atvPassTxt.empty()) g_atvPassTxt += " | ";
++  g_atvPassTxt += line; g_atvPassLast = line; g_atvPassRep = 1;
++}
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_passes(int on, char* out, size_t n) {
++  std::lock_guard<std::mutex> lock(g_atvPassMu);
++  g_atvPassOn.store(on != 0);
++  if (on) { g_atvPassTxt.clear(); g_atvPassRep = 0; return; }
++  atvPassEnd();
++  snprintf(out, n, "%s", g_atvPassTxt.c_str());
++}
++
 +/* opções trocadas com o jogo aberto (menu lateral): montagem assíncrona e
 +   ritmo estável. -1 = vale a configuração lida ao abrir. */
 +std::atomic<int> g_atvAsync{-1};
@@ -462,7 +561,7 @@ index ba022f9..f7c6ca8 100644
  namespace dxvk {
  
    VkPrimitiveTopology determineGsInputTopology(
-@@ -1068,7 +1094,8 @@ namespace dxvk {
+@@ -1068,7 +1125,8 @@ namespace dxvk {
        if (!this->validatePipelineState(state, true))
          return DxvkGraphicsPipelineHandle();
  
@@ -472,7 +571,7 @@ index ba022f9..f7c6ca8 100644
  
      // Prevent other threads from adding new instances and check again
      std::unique_lock<dxvk::mutex> lock(useAsync ? m_asyncMutex : m_mutex);
-@@ -1080,6 +1107,7 @@ namespace dxvk {
+@@ -1080,6 +1138,7 @@ namespace dxvk {
          lock.unlock();
  
          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
@@ -480,7 +579,7 @@ index ba022f9..f7c6ca8 100644
  
          return DxvkGraphicsPipelineHandle();
        } else {
-@@ -1087,7 +1115,10 @@ namespace dxvk {
+@@ -1087,7 +1146,10 @@ namespace dxvk {
          // Keep pipeline object locked, at worst we're going to stall
          // a state cache worker and the current thread needs priority.
          bool canCreateBasePipeline = this->canCreateBasePipeline(state);
@@ -491,7 +590,7 @@ index ba022f9..f7c6ca8 100644
  
          // Unlock here since we may dispatch the pipeline to a worker,
          // which will then acquire it to increment the use counter.
-@@ -1131,8 +1162,15 @@ namespace dxvk {
+@@ -1131,8 +1193,15 @@ namespace dxvk {
        std::unique_lock<dxvk::mutex> lock(m_mutex);
        instance = this->findInstance(state);
  
@@ -508,7 +607,7 @@ index ba022f9..f7c6ca8 100644
      }
  
      // Exit if another thread is already compiling
-@@ -1409,6 +1447,9 @@ namespace dxvk {
+@@ -1409,6 +1478,9 @@ namespace dxvk {
  
    VkPipeline DxvkGraphicsPipeline::createOptimizedPipeline(
      const DxvkGraphicsPipelineFastInstanceKey& key) const {
