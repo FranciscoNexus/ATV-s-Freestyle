@@ -49,7 +49,10 @@ cpu = 'aarch64'
 endian = 'little'
 CROSS
 if [ ! -f "$W/dxvk-build/src/d3d9/libdxvk_d3d9.so" ]; then
-  meson setup "$W/dxvk-build" "$W/dxvk262" -Dbuildtype=release -Denable_dxgi=false -Denable_d3d10=false -Denable_d3d11=false \
+  # mesmo processador mínimo do runtime (android/build_native.sh); sem as verificações de depuração
+  DXFLAGS="-march=armv8.2-a -mtune=cortex-x4"
+  meson setup "$W/dxvk-build" "$W/dxvk262" -Dbuildtype=release -Db_ndebug=true -Dc_args="$DXFLAGS" -Dcpp_args="$DXFLAGS" \
+    -Denable_dxgi=false -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false \
     -Denable_d3d9=true -Dnative_glfw=disabled -Dnative_sdl3=disabled -Dnative_sdl2=enabled --cross-file="$W/android-arm64.txt" >/dev/null
   ninja -C "$W/dxvk-build" >/dev/null
 fi
