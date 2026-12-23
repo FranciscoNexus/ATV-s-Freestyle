@@ -91,6 +91,34 @@ static void pq_drop_locked(void) {      /* a mais velha volta ao uso */
     pg_release_locked(o);
 }
 
+/* ---- páginas de 2 MB ----
+   O processador guarda poucos milhares de traduções de endereço; com páginas de
+   4 KB, dados espalhados por centenas de MB passam o tempo todo refazendo essa
+   conta. Onde o jogo mais lê, pedimos páginas de 2 MB. Se o sistema não tiver
+   ou não aceitar, ficam as normais. */
+#define HUGE_SHIFT 21
+void rt_huge(void *p, size_t n) {
+#ifdef MADV_HUGEPAGE
+    static int off = -1;
+    if (off < 0) off = getenv("ATV_NO_HUGE") != NULL;
+    const uintptr_t m = ((uintptr_t)1 << HUGE_SHIFT) - 1, a = ((uintptr_t)p + m) & ~m, e = ((uintptr_t)p + n) & ~m;
+    if (!off && e > a) madvise((void *)a, e - a, MADV_HUGEPAGE);
+#endif
+}
+
+/* n regiões seguidas a partir de um múltiplo de "al" (potência de 2); 0 = não há */
+static uint32_t pg_find_locked(uint32_t n, uint32_t al) {
+    for (uint32_t st = 0; st + n <= PG_N; st += al) {
+        uint32_t k = 0;
+        while (k < n && !pg_used[st + k]) k++;
+        if (k < n) continue;
+        memset(pg_used + st, 1, n);
+        pg_len[st] = n;
+        pg_inuse += n; if (pg_inuse > pg_peak) pg_peak = pg_inuse;
+        return HEAP_BASE + (st << PG_SHIFT);
+    }
+    return 0;
+}
 static uint32_t pg_alloc_locked(uint32_t size) {
     uint32_t n = (size + (1u << PG_SHIFT) - 1) >> PG_SHIFT;
     if (!n) n = 1;
@@ -118,6 +146,7 @@ uint32_t rt_valloc(uint32_t size) {
     uint32_t a = pg_alloc_locked(size);
     pg_owner[(a - HEAP_BASE) >> PG_SHIFT] = 3; pg_gen[(a - HEAP_BASE) >> PG_SHIFT]++;
     pthread_mutex_unlock(&heap_mu);
+    rt_huge(M + a, size);
     memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
     return a;
 }
@@ -211,15 +240,25 @@ void rt_heap_brief(char *out, size_t n) {
     pthread_mutex_unlock(&heap_mu);
 }
 
-/* Blocos pequenos (até 32 KB): classes de potência de 2 tiradas de fatias de
-   64 KB. Blocos grandes: páginas próprias, devolvidas no free. Cabeçalho de
+/* Blocos pequenos (até 32 KB): classes de potência de 2 tiradas de fatias. As
+   de até 16 KB saem de fatias de 2 MB só delas, que nunca são devolvidas: ficam
+   juntas (página grande) e nunca no endereço de um bloco grande já liberado,
+   que alguém ainda possa escrever. As de 32 KB usam fatias de 64 KB. Blocos grandes: páginas próprias, devolvidas no free. Cabeçalho de
    8 bytes antes do ponteiro: [classe][tamanho]; classe 0xFF = bloco grande.
    Liberação tolerante, como o heap do Windows na prática: o elo da lista livre
    fica no cabeçalho (não apaga o vtable de um objeto recém-liberado), blocos
    pequenos passam por uma quarentena antes de serem reaproveitados e liberar
    duas vezes é ignorado. */
 #define BIG 0xFFu
-static uint32_t freelist[16], slab_cur, slab_end;
+static uint32_t freelist[16];
+static struct { uint32_t cur, end; } slab[2];   /* 0: até 16 KB; 1: 32 KB */
+static void slab_new_locked(int k) {
+    uint32_t n = k ? 0 : 1u << HUGE_SHIFT, a = n ? pg_find_locked(n >> PG_SHIFT, n >> PG_SHIFT) : 0;
+    if (a) rt_huge(M + a, n);
+    else a = pg_alloc_locked(n = 1u << PG_SHIFT);
+    slab[k].cur = a; slab[k].end = a + n;
+    pg_owner[(a - HEAP_BASE) >> PG_SHIFT] = 1; pg_gen[(a - HEAP_BASE) >> PG_SHIFT]++;
+}
 uint32_t rt_malloc(uint32_t size) {
     if (size == 0) size = 1;
     if (size + 8 > (1u << 15)) {
@@ -227,6 +266,7 @@ uint32_t rt_malloc(uint32_t size) {
         uint32_t base = pg_alloc_locked(size + 16);
         pg_owner[(base - HEAP_BASE) >> PG_SHIFT] = 2; pg_gen[(base - HEAP_BASE) >> PG_SHIFT]++;
         pthread_mutex_unlock(&heap_mu);
+        rt_huge(M + base, size + 16);
         WR32(base + 8, BIG); WR32(base + 12, size);
         return base + 16;
     }
@@ -236,9 +276,9 @@ uint32_t rt_malloc(uint32_t size) {
     uint32_t blk = freelist[cls];
     if (blk) freelist[cls] = RD32(blk + 4);
     else {
-        uint32_t sz = 1u << cls;
-        if (slab_cur + sz > slab_end) { slab_cur = pg_alloc_locked(1u << PG_SHIFT); slab_end = slab_cur + (1u << PG_SHIFT); pg_owner[(slab_cur - HEAP_BASE) >> PG_SHIFT] = 1; pg_gen[(slab_cur - HEAP_BASE) >> PG_SHIFT]++; }
-        blk = slab_cur; slab_cur += sz;
+        uint32_t sz = 1u << cls; int k = cls == 15;
+        if (slab[k].end - slab[k].cur < sz) slab_new_locked(k);
+        blk = slab[k].cur; slab[k].cur += sz;
     }
     pthread_mutex_unlock(&heap_mu);
     WR32(blk, (uint32_t)cls);
@@ -727,16 +767,18 @@ void rt_cpu_init(CPU *c, uint32_t stack_size) {
    escreve no mesmo lugar em que daria a volta. */
 #define EDGE 65536u
 static uint8_t *guest_map(void) {
-    uint8_t *b = mmap(NULL, (1ull << 32) + 2 * EDGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    const size_t al = (size_t)1 << HUGE_SHIFT;             /* endereços do jogo e do celular alinhados juntos em 2 MB */
+    uint8_t *b = mmap(NULL, (1ull << 32) + 2 * EDGE + al, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (b == MAP_FAILED) return NULL;
-    uint8_t *lo = b + EDGE, *hi = lo + (1ull << 32);
+    uint8_t *lo = (uint8_t *)(((uintptr_t)b + EDGE + al - 1) & ~(al - 1)), *hi = lo + (1ull << 32);
     /* começo e fim dos 4 GB, cada um visto dos dois lados */
-    const struct { uint8_t *at; off_t off; } V[4] = { { lo, 0 }, { hi, 0 }, { hi - EDGE, EDGE }, { b, EDGE } };
+    const struct { uint8_t *at; off_t off; } V[4] = { { lo, 0 }, { hi, 0 }, { hi - EDGE, EDGE }, { lo - EDGE, EDGE } };
     int fd = (int)syscall(__NR_memfd_create, "atv-borda", 0), ok = fd >= 0 && ftruncate(fd, 2 * EDGE) == 0;
     for (int i = 0; i < 4 && ok; i++)
         ok = mmap(V[i].at, EDGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, V[i].off) != MAP_FAILED;
     if (!ok) diag("aviso", "borda da memória sem espelho");
     if (fd >= 0) close(fd);
+    rt_huge(lo + 0x400000, 0x800000);                      /* programa e variáveis fixas do jogo */
     return lo;
 }
 

@@ -1877,6 +1877,14 @@ static void wd_dump(const char *why) {
                  c->eax, c->ebx, c->ecx, c->edx, c->esi, c->edi, c->ebp, c->esp);
     }
 }
+/* uma vez, com o jogo já em andamento: quanto da memória está em páginas de 2 MB */
+static void huge_report(void) {
+    FILE *f = fopen("/proc/self/smaps_rollup", "r"); char l[128]; unsigned kb, rss = 0, huge = 0;
+    if (!f) return;
+    while (fgets(l, sizeof l, f)) { if (sscanf(l, "Rss: %u", &kb) == 1) rss = kb; else if (sscanf(l, "AnonHugePages: %u", &kb) == 1) huge = kb; }
+    fclose(f);
+    diag("memória", "páginas de 2 MB: %u de %u MB%s", huge >> 10, rss >> 10, huge ? "" : " (o sistema não deu nenhuma)");
+}
 static void *wd_main(void *u) {
     (void)u;
     unsigned lastf = 0; int still = 0, reported = 0;
@@ -1885,7 +1893,8 @@ static void *wd_main(void *u) {
         /* dorme 1 s de verdade (sinais como o SIGPROF interrompem o sleep) */
         { struct timespec r = { 1, 0 }; while (nanosleep(&r, &r) != 0 && errno == EINTR) {} }
         { static int secs, test = -1; secs++; if (test < 0) test = getenv("ATV_WD_TEST") ? atoi(getenv("ATV_WD_TEST")) : 0;
-          if (test && secs == test) wd_dump("teste do vigia"); }
+          if (test && secs == test) wd_dump("teste do vigia");
+          if (secs == 120) huge_report(); }
         if (!&g_frame) continue;
         unsigned f = g_frame;
         if (f != lastf || (&g_frozen && g_frozen) || !f) { lastf = f; still = 0; reported = 0; continue; }

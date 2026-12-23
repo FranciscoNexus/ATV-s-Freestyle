@@ -53,8 +53,12 @@ BYNAME(300a970) BYNAME(300aa45) BYNAME(300aa69) BYNAME(300c217)
 static void xl_unimpl(CPU *c, uint32_t a) { rt_unimpl(c, a, "instrução sem tradução A64"); }
 
 static void *alloc_rw(size_t n) {
-    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return p == MAP_FAILED ? NULL : p;
+    const size_t al = (size_t)1 << 21;    /* começa num múltiplo de 2 MB, para caber em páginas grandes */
+    uint8_t *p = mmap(NULL, n + al, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    p = (uint8_t *)(((uintptr_t)p + al - 1) & ~(uintptr_t)(al - 1));
+    rt_huge(p, n);
+    return p;
 }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 static void prog(int d, int n) {

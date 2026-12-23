@@ -46,5 +46,6 @@ enum { RT_W_CS, RT_W_FMODLOCK, RT_W_FMODCALL, RT_W_WAIT, RT_W_SLEEP, RT_W_PRESEN
 extern uint64_t rt_wait_ns[RT_WAIT_N];
 uint64_t rt_mono_ns(void);
 void rt_heap_brief(char *out, size_t n);
+void rt_huge(void *p, size_t n);               /* pede páginas de 2 MB para o trecho */
 void rt_page_open(uint32_t a, uint32_t len);   /* antes de o sistema escrever na memória do jogo */
 #define RT_WAIT_ADD(k, ns) __atomic_fetch_add(&rt_wait_ns[k], (uint64_t)(ns), __ATOMIC_RELAXED)
