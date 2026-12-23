@@ -18,7 +18,10 @@ python3 "$HERE/tools/check_overrides.py"
 OBJ=$OUT/obj; mkdir -p "$OBJ"
 SDLINC="-I$SDL_BUILD/include -I$SDL_BUILD/include-config-release -I$SDL_SRC/include -I$(dirname "$SDL_SRC")/sdlinc"
 mkdir -p "$(dirname "$SDL_SRC")/sdlinc"; ln -sfn "$SDL_SRC/include" "$(dirname "$SDL_SRC")/sdlinc/SDL2"
-CFLAGS="-std=gnu11 -fPIC -I$HERE/runtime -fno-strict-aliasing -fwrapv -w"
+# ARMv8.2: todo celular com Vulkan 1.3 (que a DXVK pede) tem. Sem isso, cada operação
+# atômica passa por uma função que antes pergunta qual é o processador.
+ARCH="-march=armv8.2-a -mtune=cortex-x4"
+CFLAGS="$ARCH -std=gnu11 -fPIC -I$HERE/runtime -fno-strict-aliasing -fwrapv -w"
 XLLIB=""
 if [ -n "${XL:-}" ]; then
   # XL=1: versão final. Nada do jogo dentro: o exe e as DLLs são traduzidos no
@@ -44,7 +47,7 @@ for f in rt diag imports input_null hlsl_mini overrides gfxpatch xlrt perf; do $
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm.o"
 ADT=${ADT:-/tmp/libadrenotools}
-$CXX -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" -I"$ADT/include" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
+$CXX $ARCH -std=c++17 -fPIC -O2 -w -I"$HERE/runtime" -I"$ADT/include" $SDLINC -I"$DXVK_SRC/include/native/directx" -I"$DXVK_SRC/include/native/windows" \
   -c "$HERE/runtime/d3d9_dxvk.cpp" -o "$OBJ/rt-d3d9_dxvk.o"
-$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 "$ADT/build/libadrenotools.a" "$ADT/build/lib/linkernsbypass/liblinkernsbypass.a" $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections
+$CXX -shared -o "$OUT/libmain.so" "$OBJ"/*.o -L"$SDL_BUILD" -lSDL2 -L"$DXVK_BUILD/src/d3d9" -ldxvk_d3d9 "$ADT/build/libadrenotools.a" "$ADT/build/lib/linkernsbypass/liblinkernsbypass.a" $XLLIB -lm -llog -landroid -static-libstdc++ -Wl,--gc-sections -Wl,-Bsymbolic
 echo "ok: $OUT/libmain.so"
