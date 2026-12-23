@@ -188,6 +188,9 @@ O executável esperado está descrito em "Qual versão do jogo é necessária".
 - [DXVK](https://github.com/doitsujin/dxvk) 2.6.2 (zlib) com o patch
   [dxvk-gplasync](https://gitlab.com/Ph42oN/dxvk-gplasync) (`android/dxvk-gplasync-2.6.2-1.patch`).
 - [libadrenotools](https://github.com/bylaws/libadrenotools) (BSD-2-Clause), para carregar o driver de vídeo importado.
+- [Snapdragon Game Super Resolution 1](https://github.com/SnapdragonGameStudios/snapdragon-gsr)
+  (BSD-3-Clause, © Qualcomm Innovation Center, Inc.), na opção "Imagem mais nítida (SGSR 1)".
+  A licença completa está em `src/dxvk/shaders/atv_sgsr1.glsl`, dentro de `android/dxvk-2.6.2-android.patch`.
 
 ## Créditos das imagens do passo a passo
 

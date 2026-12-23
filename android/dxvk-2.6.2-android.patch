@@ -1,11 +1,12 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..d49d03e 100644
+index bbfaee0..a0f4d31 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,12 @@
+@@ -1,5 +1,13 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
++    atv_dxvk_present_size;
 +    atv_dxvk_gpu_idle_us;
 +    atv_dxvk_pipe_stats;
 +    atv_dxvk_totals;
@@ -713,31 +714,53 @@ index bf669dc..bc15ae4 100644
        "DXVK: Read ", m_entries.size(),
        " valid state cache entries"));
 diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
-index 044c3ea..ebfca92 100644
+index 044c3ea..fc7567d 100644
 --- a/src/dxvk/dxvk_swapchain_blitter.cpp
 +++ b/src/dxvk/dxvk_swapchain_blitter.cpp
-@@ -10,6 +10,12 @@
+@@ -10,6 +10,14 @@
  #include <dxvk_present_vert.h>
  
  namespace dxvk {
 +
-+  /* ATV's Freestyle: filtro de cor/nitidez na apresentação, trocado em tempo
-+     real pelo menu lateral do APK (bit 0 = cor "vivo", bit 1 = nitidez) */
++  /* ATV's Freestyle: filtro da imagem na apresentação, trocado em tempo real
++     pelo menu lateral do APK (bit 0 = cor "vivo", bit 1 = SGSR 1) */
 +  static std::atomic<int> g_atvPresentMode = { 0 };
 +  void atvSetPresentMode(int m) { g_atvPresentMode.store(m); }
++  /* o que o jogo desenhou e o que a tela recebeu no último quadro */
++  static std::atomic<uint32_t> g_atvPresentSize[4] = { };
 +
    
    DxvkSwapchainBlitter::DxvkSwapchainBlitter(
      const Rc<DxvkDevice>& device,
-@@ -381,6 +387,7 @@ namespace dxvk {
+@@ -381,6 +389,9 @@ namespace dxvk {
      args.dstOffset = dstRect.offset;
      args.cursorOffset = m_cursorRect.offset;
      args.cursorExtent = m_cursorRect.extent;
-+    { int m = g_atvPresentMode.load(); args.atvGrade = (m & 1) ? 1 : 0; args.atvSharp = (m & 2) ? 1 : 0; }
++    { int m = g_atvPresentMode.load(); args.atvGrade = (m & 1) ? 1 : 0; args.atvSgsr = (m & 2) ? 1 : 0; }
++    { uint32_t s[4] = { srcRect.extent.width, srcRect.extent.height, dstRect.extent.width, dstRect.extent.height };
++      for (int i = 0; i < 4; i++) g_atvPresentSize[i].store(s[i], std::memory_order_relaxed); }
  
      ctx.cmd->cmdPushConstants(DxvkCmdBuffer::ExecBuffer,
        m_pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-@@ -1138,3 +1145,7 @@ namespace dxvk {
+@@ -712,11 +723,13 @@ namespace dxvk {
+     DxvkSamplerKey samplerInfo = { };
+     samplerInfo.setFilter(VK_FILTER_LINEAR, VK_FILTER_LINEAR,
+       VK_SAMPLER_MIPMAP_MODE_NEAREST);
++    // ATV: era em pixels com borda; o SGSR 1 usa textureGather, que precisa de
++    // coordenadas de 0 a 1. O resto do passo usa texelFetch e ignora o sampler
+     samplerInfo.setAddressModes(
+-      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+-      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+-      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER);
+-    samplerInfo.setUsePixelCoordinates(true);
++      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
++      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
++      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
++    samplerInfo.setUsePixelCoordinates(false);
+  
+     m_samplerPresent = m_device->createSampler(samplerInfo);
+ 
+@@ -1138,3 +1151,11 @@ namespace dxvk {
    }
  
  }
@@ -745,8 +768,12 @@ index 044c3ea..ebfca92 100644
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_present_mode(int mode) {
 +  dxvk::atvSetPresentMode(mode);
 +}
++
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_present_size(int *out) {
++  for (int i = 0; i < 4; i++) out[i] = int(dxvk::g_atvPresentSize[i].load(std::memory_order_relaxed));
++}
 diff --git a/src/dxvk/dxvk_swapchain_blitter.h b/src/dxvk/dxvk_swapchain_blitter.h
-index 2635049..a756a53 100644
+index 2635049..e4c06bb 100644
 --- a/src/dxvk/dxvk_swapchain_blitter.h
 +++ b/src/dxvk/dxvk_swapchain_blitter.h
 @@ -193,6 +193,8 @@ namespace dxvk {
@@ -754,20 +781,139 @@ index 2635049..a756a53 100644
        VkOffset2D cursorOffset;
        VkExtent2D cursorExtent;
 +      int32_t atvGrade;
-+      int32_t atvSharp;
++      int32_t atvSgsr;
      };
  
      struct CursorSpecConstants {
+diff --git a/src/dxvk/shaders/atv_sgsr1.glsl b/src/dxvk/shaders/atv_sgsr1.glsl
+new file mode 100644
+index 0000000..7f98919
+--- /dev/null
++++ b/src/dxvk/shaders/atv_sgsr1.glsl
+@@ -0,0 +1,113 @@
++/* Snapdragon Game Super Resolution 1 (ampliação e nitidez numa passada só),
++   adaptado de sgsr1_shader_mobile.frag para o passo de apresentação do DXVK.
++   https://github.com/SnapdragonGameStudios/snapdragon-gsr
++
++   Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
++   SPDX-License-Identifier: BSD-3-Clause
++
++   Redistribution and use in source and binary forms, with or without
++   modification, are permitted provided that the following conditions are met:
++
++   1. Redistributions of source code must retain the above copyright notice,
++      this list of conditions and the following disclaimer.
++   2. Redistributions in binary form must reproduce the above copyright notice,
++      this list of conditions and the following disclaimer in the documentation
++      and/or other materials provided with the distribution.
++   3. Neither the name of the copyright holder nor the names of its
++      contributors may be used to endorse or promote products derived from this
++      software without specific prior written permission.
++
++   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++   POSSIBILITY OF SUCH DAMAGE. */
++
++const float ATV_EDGE_THRESHOLD = 8.0f / 255.0f;
++const float ATV_EDGE_SHARPNESS = 2.0f;
++
++mediump float atv_lanczos2(mediump float x) {
++  mediump float a = x - 4.0f;
++  mediump float b = x * a - a;
++  a *= a;
++  return b * a;
++}
++
++mediump vec2 atv_weight(mediump float dx, mediump float dy, mediump float c, mediump float s) {
++  mediump float x = (dx * dx + dy * dy) * 0.55f + clamp(abs(c) * s, 0.0f, 1.0f);
++  mediump float w = atv_lanczos2(x);
++  return vec2(w, w * c);
++}
++
++/* o SGSR mede contornos em valores sRGB; a imagem lida por uma vista sRGB
++   chega em luz linear e precisa ir e voltar */
++mediump vec4 atv_gather_g(vec2 uv) {
++  mediump vec4 g = textureGather(s_image, uv, 1);
++  if (c_src_is_srgb)
++    g = vec4(linear_to_srgb(g.xyz), linear_to_srgb(g.www).x);
++  return g;
++}
++
++/* pos: posição na imagem do jogo, em pixels */
++vec4 atv_sgsr1(vec2 pos) {
++  vec2 size = vec2(textureSize(s_image, 0));
++  vec2 px = 1.0f / size;
++
++  mediump vec4 color = textureLod(s_image, pos * px, 0.0f);
++  if (c_src_is_srgb)
++    color.rgb = linear_to_srgb(color.rgb);
++
++  vec2 img = pos + vec2(-0.5f, 0.5f);
++  vec2 cell = floor(img);
++  vec2 uv = cell * px;
++  mediump vec2 pl = img - cell;
++  mediump vec4 left = atv_gather_g(uv);
++
++  mediump float vote = abs(left.z - left.y) + abs(color.g - left.y) + abs(color.g - left.z);
++
++  if (vote > ATV_EDGE_THRESHOLD) {
++    uv.x += px.x;
++
++    mediump vec4 right = atv_gather_g(uv + vec2(px.x, 0.0f));
++    mediump vec4 updown = vec4(
++      atv_gather_g(uv + vec2(0.0f, -px.y)).wz,
++      atv_gather_g(uv + vec2(0.0f,  px.y)).yx);
++
++    mediump float mean = (left.y + left.z + right.x + right.w) * 0.25f;
++    left   -= mean;
++    right  -= mean;
++    updown -= mean;
++
++    mediump float sum = dot(abs(left) + abs(right) + abs(updown), vec4(1.0f));
++    mediump float s = 2.181818f / sum;
++
++    mediump vec2 w = atv_weight(pl.x, pl.y + 1.0f, updown.x, s);
++    w += atv_weight(pl.x - 1.0f, pl.y + 1.0f, updown.y, s);
++    w += atv_weight(pl.x - 1.0f, pl.y - 2.0f, updown.z, s);
++    w += atv_weight(pl.x,        pl.y - 2.0f, updown.w, s);
++    w += atv_weight(pl.x + 1.0f, pl.y - 1.0f, left.x,   s);
++    w += atv_weight(pl.x,        pl.y - 1.0f, left.y,   s);
++    w += atv_weight(pl.x,        pl.y,        left.z,   s);
++    w += atv_weight(pl.x + 1.0f, pl.y,        left.w,   s);
++    w += atv_weight(pl.x - 1.0f, pl.y - 1.0f, right.x,  s);
++    w += atv_weight(pl.x - 2.0f, pl.y - 1.0f, right.y,  s);
++    w += atv_weight(pl.x - 2.0f, pl.y,        right.z,  s);
++    w += atv_weight(pl.x - 1.0f, pl.y,        right.w,  s);
++
++    mediump float hi = max(max(left.y, left.z), max(right.x, right.w));
++    mediump float lo = min(min(left.y, left.z), min(right.x, right.w));
++    mediump float y = clamp(ATV_EDGE_SHARPNESS * (w.y / w.x), lo, hi);
++    mediump float d = clamp(y - (color.g - mean), -23.0f / 255.0f, 23.0f / 255.0f);
++    color.rgb = clamp(color.rgb + d, 0.0f, 1.0f);
++  }
++
++  if (c_src_is_srgb)
++    color.rgb = srgb_to_linear(color.rgb);
++  return color;
++}
 diff --git a/src/dxvk/shaders/dxvk_present_common.glsl b/src/dxvk/shaders/dxvk_present_common.glsl
-index 3eb81a4..1b2d22a 100644
+index 3eb81a4..b521197 100644
 --- a/src/dxvk/shaders/dxvk_present_common.glsl
 +++ b/src/dxvk/shaders/dxvk_present_common.glsl
-@@ -25,9 +25,62 @@ uniform present_info_t {
+@@ -25,9 +25,52 @@ uniform present_info_t {
    ivec2 dst_offset;
    ivec2 cursor_offset;
    ivec2 cursor_extent;
 +  int   atv_grade;   // ATV's Freestyle: 0 = original, 1 = vivo
-+  int   atv_sharp;   // 0 = sem nitidez, 1 = nitidez leve
++  int   atv_sgsr;    // 1 = ampliar com SGSR 1
  };
  
  
@@ -812,20 +958,10 @@ index 3eb81a4..1b2d22a 100644
 +  return color;
 +}
 +
-+/* nitidez (unsharp mask com 4 vizinhos), em texels da imagem de origem; o
-+   resultado fica dentro do intervalo dos vizinhos para não criar halos */
-+vec4 atv_sharpen(vec4 c, vec4 n, vec4 s, vec4 e, vec4 w) {
-+  vec3 avg = 0.25f * (n.rgb + s.rgb + e.rgb + w.rgb);
-+  vec3 lo = min(min(min(n.rgb, s.rgb), min(e.rgb, w.rgb)), c.rgb);
-+  vec3 hi = max(max(max(n.rgb, s.rgb), max(e.rgb, w.rgb)), c.rgb);
-+  c.rgb = clamp(c.rgb + 1.6f * (c.rgb - avg), lo, hi);
-+  return c;
-+}
-+
  vec4 blend_sc_rgb(vec4 dst, vec4 src) {
    return mix(dst, vec4(src.rgb, 1.0f), src.aaaa);
  }
-@@ -42,6 +95,8 @@ vec4 blend_linear_sdr(vec4 dst, vec4 src) {
+@@ -42,6 +85,8 @@ vec4 blend_linear_sdr(vec4 dst, vec4 src) {
  vec4 composite_image(vec4 color) {
    ivec2 coord = ivec2(gl_FragCoord.xy);
  
@@ -834,28 +970,26 @@ index 3eb81a4..1b2d22a 100644
    if (c_composite_hud)
      color = blend_linear_sdr(color, texelFetch(s_hud, coord, 0));
  
-diff --git a/src/dxvk/shaders/dxvk_present_frag.frag b/src/dxvk/shaders/dxvk_present_frag.frag
-index f934e91..e63d17d 100644
---- a/src/dxvk/shaders/dxvk_present_frag.frag
-+++ b/src/dxvk/shaders/dxvk_present_frag.frag
-@@ -9,7 +9,11 @@ layout(location = 0) out vec4 o_color;
- void main() {
-   ivec2 coord = ivec2(gl_FragCoord.xy) + src_offset - dst_offset;
- 
--  o_color = input_to_sc_rgb(texelFetch(s_image, coord, 0));
-+  vec4 c = texelFetch(s_image, coord, 0);
-+  if (atv_sharp != 0)
-+    c = atv_sharpen(c, texelFetch(s_image, coord + ivec2(0, -1), 0), texelFetch(s_image, coord + ivec2(0, 1), 0),
-+                       texelFetch(s_image, coord + ivec2(1, 0), 0), texelFetch(s_image, coord + ivec2(-1, 0), 0));
-+  o_color = input_to_sc_rgb(c);
-   o_color = composite_image(o_color);
-   o_color = sc_rgb_to_output(o_color);
- }
 diff --git a/src/dxvk/shaders/dxvk_present_frag_blit.frag b/src/dxvk/shaders/dxvk_present_frag_blit.frag
-index ac07d05..e549f70 100644
+index ac07d05..042a484 100644
 --- a/src/dxvk/shaders/dxvk_present_frag_blit.frag
 +++ b/src/dxvk/shaders/dxvk_present_frag_blit.frag
-@@ -26,11 +26,25 @@ void main() {
+@@ -3,12 +3,14 @@
+ #extension GL_GOOGLE_include_directive : enable
+ 
+ #include "dxvk_present_common.glsl"
++#include "atv_sgsr1.glsl"
+ 
+ layout(location = 0) in  vec2 i_coord;
+ layout(location = 0) out vec4 o_color;
+ 
+ void main() {
+   vec2 coord = vec2(src_offset) + vec2(src_extent) * i_coord;
++  vec2 pos   = coord;
+   vec2 delta = vec2(dFdx(coord.x), dFdy(coord.y));
+ 
+   ivec2 i_coord = ivec2(coord);
+@@ -26,11 +28,15 @@ void main() {
    }
  
    // Manually interpolate in the correct color space
@@ -864,18 +998,8 @@ index ac07d05..e549f70 100644
 -                mix(input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(0, 1), 0)),
 -                    input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 1), 0)), f_coord.x),
 -                f_coord.y);
-+  if (atv_sharp != 0) {
-+    // nitidez em cada um dos 4 texels antes da interpolação: na tela do
-+    // celular a imagem é ampliada, e afiar depois de ampliar quase não aparece
-+    vec4 t[16];
-+    for (int y = 0; y < 4; y++)
-+      for (int x = 0; x < 4; x++)
-+        t[y * 4 + x] = input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(x - 1, y - 1), 0));
-+    vec4 a00 = atv_sharpen(t[5],  t[1], t[9],  t[6],  t[4]);
-+    vec4 a10 = atv_sharpen(t[6],  t[2], t[10], t[7],  t[5]);
-+    vec4 a01 = atv_sharpen(t[9],  t[5], t[13], t[10], t[8]);
-+    vec4 a11 = atv_sharpen(t[10], t[6], t[14], t[11], t[9]);
-+    o_color = mix(mix(a00, a10, f_coord.x), mix(a01, a11, f_coord.x), f_coord.y);
++  if (atv_sgsr != 0 && all(lessThan(delta, vec2(1.0f)))) {
++    o_color = input_to_sc_rgb(atv_sgsr1(pos));
 +  } else {
 +    o_color = mix(mix(input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(0, 0), 0)),
 +                      input_to_sc_rgb(texelFetch(s_image, i_coord + ivec2(1, 0), 0)), f_coord.x),

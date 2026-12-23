@@ -28,6 +28,7 @@ public class HudOverlay extends View {
     static native int nativeFrameStats(float[] out);
     static native int nativeGpuLoad();
     static native double nativeNow();
+    static native void nativePresentSize(int[] out);   /* o que o jogo desenha (l, a) e o que a tela recebe (l, a) */
     static native void nativeWarn(String t);   /* aviso no diag.log */
 
     /* ---------- gravador do painel (logs/hud.csv) ----------
@@ -150,6 +151,7 @@ public class HudOverlay extends View {
         }
         gpu = gbest >= 0 ? gbest + "%" : "--";
         if (slow) updateSlow(c);
+        if (on(8)) updateRes();
         /* FPS e tempos de quadro */
         if (nativeOk) {
             int n = 0;
@@ -194,7 +196,11 @@ public class HudOverlay extends View {
             Intent bi = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             int mv = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) : 0;
             int t10 = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE) : Integer.MIN_VALUE;
-            if (t10 != Integer.MIN_VALUE) temp = String.format("%.1f°C", t10 / 10.0);
+            if (t10 != Integer.MIN_VALUE) {
+                temp = String.format("%.1f°C", t10 / 10.0);
+                Heat ht = heat;
+                if (ht != null) ht.temp(t10 / 10f);
+            }
             BatteryManager bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
             long cur = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
             double amps = cur > 20000 ? cur / 1e6 : cur / 1e3;   /* µA na maioria; alguns aparelhos dão mA */
@@ -260,24 +266,40 @@ public class HudOverlay extends View {
     public void setColumn(boolean c) { column = c; requestLayout(); invalidate(); }
     public boolean isColumn() { return column; }
     private float rowH() { return 20 * dp; }
-    private static final String[] TPL = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120" };
+    private static final String[] TPL = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120", "1080→1220 SGSR" };
 
     /* o que mostrar (menu lateral, 0.43): bits 0..6 = GPU, CPU, RAM, PWR,
-       CPU °C, BAT °C, FPS; bit 7 = gráfico do tempo de quadro (FT) */
+       CPU °C, BAT °C, FPS; bit 7 = gráfico do tempo de quadro (FT); bit 8 = resolução (RES) */
     private int mask = 0xFF;
     public void setMask(int m) { mask = m; requestLayout(); invalidate(); }
     private boolean on(int i) { return (mask & (1 << i)) != 0; }
-    private int nRows() { int n = 0; for (int i = 0; i < 7; i++) if (on(i)) n++; return n; }
+    private boolean item(int i) { return on(i < 7 ? i : 8); }   /* linhas de texto: 0..6 e RES */
+    private volatile String res = "--";
+    static volatile boolean sgsr;            /* SGSR 1 ligado no menu */
+    private final int[] size = new int[4];
+    private int resKey;
+    private void updateRes() {
+        try { nativePresentSize(size); } catch (Throwable e) { return; }
+        boolean on = sgsr && size[1] < size[3];
+        int k = size[1] * 31 + size[3] * 2 + (on ? 1 : 0);
+        if (k == resKey || size[1] <= 0) return;
+        resKey = k;
+        res = size[1] + "→" + size[3] + (on ? " SGSR" : "");
+    }
+    /* temperatura da bateria para o emoji, a cada 2 s, com o painel escondido também */
+    interface Heat { void temp(float t); }
+    volatile Heat heat;
+    private int nRows() { int n = 0; for (int i = 0; i < 8; i++) if (item(i)) n++; return n; }
 
     private float rowWidth() {
-        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
+        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "RES " };
         float gap = 7 * dp, total = 0;
-        for (int i = 0; i < lab.length; i++) if (on(i)) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
+        for (int i = 0; i < lab.length; i++) if (item(i)) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
         return total + (on(7) ? 70 * dp : 0) + 16 * dp;
     }
 
     @Override protected void onMeasure(int w, int hs) {
-        if (column) setMeasuredDimension((int) (150 * dp), (int) (nRows() * rowH() + (on(7) ? rowH() : 0) + 14 * dp));
+        if (column) setMeasuredDimension((int) ((on(8) ? 190 : 150) * dp), (int) (nRows() * rowH() + (on(7) ? rowH() : 0) + 14 * dp));
         else setMeasuredDimension((int) rowWidth(), (int) (22 * dp));
     }
 
@@ -355,7 +377,7 @@ public class HudOverlay extends View {
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 9 * dp, 9 * dp, bg);
         float y0 = 7 * dp; int r = 0;
         for (int i = 0; i < lab.length; i++) {
-            if (!on(i)) continue;
+            if (!item(i)) continue;
             float y = y0 + rh * r++ + rh / 2 - (txt.descent() + txt.ascent()) / 2;
             lbl.setColor(col[i]);
             cv.drawText(lab[i], pad, y, lbl);
@@ -366,20 +388,20 @@ public class HudOverlay extends View {
     }
 
     private static final int C_GPU = Color.rgb(90, 220, 90), C_CPU = Color.rgb(240, 160, 30), C_RAM = Color.rgb(70, 170, 240),
-        C_PWR = Color.rgb(190, 120, 240), C_TMP = Color.rgb(235, 70, 70), C_FPS = Color.rgb(240, 230, 70);
+        C_PWR = Color.rgb(190, 120, 240), C_TMP = Color.rgb(235, 70, 70), C_FPS = Color.rgb(240, 230, 70), C_RES = Color.rgb(80, 215, 205);
 
     @Override protected void onDraw(Canvas cv) {
         float H = getHeight(), W = getWidth();
         float gw = 70 * dp;                        /* largura do gráfico */
-        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS " };
-        String[] val = { gpu, cpu, ram, pwr, ctemp, temp, fps };
-        int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS };
+        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "RES " };
+        String[] val = { gpu, cpu, ram, pwr, ctemp, temp, fps, res };
+        int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS, C_RES };
         if (column) { drawColumn(cv, lab, val, col); return; }
         float gap = 7 * dp, pad = 8 * dp, x0 = pad;
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 7 * dp, 7 * dp, bg);
         float y = H / 2 - (txt.descent() + txt.ascent()) / 2, x = x0;
         for (int i = 0; i < lab.length; i++) {
-            if (!on(i)) continue;
+            if (!item(i)) continue;
             lbl.setColor(col[i]);
             cv.drawText(lab[i], x, y, lbl); x += lbl.measureText(lab[i]);
             cv.drawText(val[i], x, y, txt); x += txt.measureText(val[i]) + gap;

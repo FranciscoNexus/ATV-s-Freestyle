@@ -68,7 +68,7 @@ final class SideMenu {
         { "Continuar", null, "Fecha o menu e volta para o jogo" },
         { "Painel de desempenho", "painel", "Medidor de FPS, temperatura e consumo" },
         { "Controles", "ctrl", "Botões na tela: estilo, posição e vibração" },
-        { "Gráficos", "gfx", "Limite de FPS e realce na sombra" },
+        { "Gráficos", "gfx", "Limite de FPS, nitidez e sombra" },
         { "Driver", "drv", "Troca o driver da placa de vídeo" },
         { "Avançado", "adv", "Ajustes técnicos e testes" },
         { "Extras", "extras", "Atualização, relato de erros e créditos" },
@@ -337,6 +337,15 @@ final class SideMenu {
         gap(12);
     }
 
+    /* o que o jogo desenha e o que a tela recebe, lidos do que está rodando */
+    private int gameW, gameH, scrW, scrH;
+    void setRes(int gw, int gh, int sw, int sh) { gameW = gw; gameH = gh; scrW = sw; scrH = sh; }
+    static String resText(int gw, int gh, int sw, int sh, boolean on) {
+        if (gw <= 0 || sw <= 0) return "Jogo desenha: aguardando o jogo abrir";
+        return "Jogo desenha: " + gw + "×" + gh + "\nTela recebe: " + sw + "×" + sh
+            + (gh >= sh ? on ? " (SGSR 1 sem efeito)" : "" : on ? " (com SGSR 1)" : " (ampliação simples)");
+    }
+
     private void section(String key) {
         switch (key) {
             case "painel": {
@@ -349,12 +358,22 @@ final class SideMenu {
                     row(new Opt("hud" + i, n[i], 150, (m & bit) != 0, v -> {
                         prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) ^ bit).apply(); host.changed("hud"); }).desc(d[i]));
                 }
+                row(new Opt("hud8", "RES", 150, (m & 256) != 0, v -> {
+                    prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) ^ 256).apply(); host.changed("hud"); }).desc("resolução do jogo e da tela"));
                 gap(12);
                 sub("Formato");
                 note("Linha: medidor deitado. Coluna: medidor em pé.");
                 boolean c = prefs.getBoolean("hud_col", false);
                 row(new Opt("hudlin", "Linha", 0, !c, v -> { prefs.edit().putBoolean("hud_col", false).apply(); host.changed("hud"); }),
                     new Opt("hudcol", "Coluna", 0, c, v -> { prefs.edit().putBoolean("hud_col", true).apply(); host.changed("hud"); }));
+                gap(12);
+                sub("Emoji de temperatura");
+                note("Mostra o quanto o celular está quente.");
+                note("🥶 menos de 30°   🙂 30° a 37°   😥 37° a 40°");
+                note("🥵 40° a 43°   🔥 acima de 43°");
+                int e = prefs.getInt("heat_pos", HeatView.TR);
+                String[] en = { "Desligado", "Topo esquerdo", "Topo centro", "Topo direito", "Baixo esquerdo", "Baixo centro", "Baixo direito" };
+                for (int i = 0; i < en.length; i++) row(choice("heat" + i, en[i], 320, "heat_pos", i, e));
                 gap(12);
                 break; }
             case "ctrl": {
@@ -390,6 +409,11 @@ final class SideMenu {
                 int k = prefs.getInt("sombra", 0);
                 row(choice("sombra0", "Desligado", 200, "sombra", 0, k), choice("sombra1", "Leve", 0, "sombra", 1, k));
                 row(choice("sombra2", "Forte", 200, "sombra", 2, k));
+                gap(12);
+                sub("Imagem mais nítida (SGSR 1)");
+                note("Amplia a imagem até a tela com contornos mais nítidos. Usa um pouco mais da placa de vídeo.");
+                toggle("sgsr", false, null);
+                note(resText(gameW, gameH, scrW, scrH, prefs.getBoolean("sgsr", false)));
                 gap(12);
                 sub("Filtro de cor");
                 note("Em breve: muda as cores da imagem.");

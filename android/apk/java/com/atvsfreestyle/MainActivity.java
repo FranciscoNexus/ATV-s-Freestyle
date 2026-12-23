@@ -40,6 +40,7 @@ public class MainActivity extends SDLActivity {
     }
 
     private HudOverlay hud;
+    private HeatView heat;                 /* emoji de temperatura */
     private TouchControls touch;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean menuOpen;
@@ -117,19 +118,25 @@ public class MainActivity extends SDLActivity {
             ui.postDelayed(textPoll, 500);
         } catch (Throwable e) { touch = null; }
         try {
+            heat = new HeatView(this, screenH() / 1220f);
+            addContentView(heat, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             hud = new HudOverlay(this);
+            hud.heat = heat::setTemp;
             hud.setMask(prefs.getInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0));
             hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
             addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
             hud.setColumn(prefs.getBoolean("hud_col", false));
-            hud.setListener((col, x, y) -> prefs.edit().putBoolean("hud_col", col)
-                .putFloat("hud_x", x).putFloat("hud_y", y).apply());
+            hud.setListener((col, x, y) -> {
+                prefs.edit().putBoolean("hud_col", col).putFloat("hud_x", x).putFloat("hud_y", y).apply();
+                placeHeat(0);
+            });
             /* posição salva; na primeira vez, centralizado no topo */
             hud.post(() -> {
                 View p = (View) hud.getParent();
                 float dx = p != null ? (p.getWidth() - hud.getWidth()) / 2f : 0;
                 hud.clampTo(prefs.getFloat("hud_x", dx), prefs.getFloat("hud_y", 0));
+                placeHeat(0);
             });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
             skipIcon = new SkipView(this);
@@ -190,6 +197,15 @@ public class MainActivity extends SDLActivity {
     private SideMenu side;
     private int hudMask() { return prefs.getInt("hud_mask", 0xFF); }
     private boolean hudVisible() { return hudMask() != 0; }
+    private int screenH() {
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        try { if (android.os.Build.VERSION.SDK_INT >= 30) sh = getWindowManager().getCurrentWindowMetrics().getBounds().height(); } catch (Throwable e) { }
+        return sh;
+    }
+    /* menuW: largura do menu lateral, se ele estiver aberto */
+    private void placeHeat(int menuW) {
+        if (heat != null) heat.place(prefs.getInt("heat_pos", HeatView.TR), menuW, hud);
+    }
     private void buildMenu() {
         SharedPreferences.Editor ed = prefs.edit();
         /* 0.43: o painel de desempenho passa a ter "o que mostrar"; desligado antes = nada marcado */
@@ -202,9 +218,7 @@ public class MainActivity extends SDLActivity {
         applyGrade();
         applyShadow();
         applyFps();
-        int sh = getResources().getDisplayMetrics().heightPixels;
-        try { if (android.os.Build.VERSION.SDK_INT >= 30) sh = getWindowManager().getCurrentWindowMetrics().getBounds().height(); } catch (Throwable e) { }
-        side = new SideMenu(this, prefs, sh, new SideMenu.Host() {
+        side = new SideMenu(this, prefs, screenH(), new SideMenu.Host() {
             @Override public void close() { closeMenu(); }
             @Override public void quit() { MainActivity.this.quit(); }
             @Override public void editTouch() { MainActivity.this.editTouch(); }
@@ -311,6 +325,8 @@ public class MainActivity extends SDLActivity {
             case "tc_haptic":
                 if (touch != null) touch.setHaptic(prefs.getBoolean("tc_haptic", true));
                 break;
+            case "heat_pos": showSection("painel"); break;
+            case "sgsr": applyGrade(); redraw(); break;
             case "fps_lim": applyFps(); break;
             case "sombra": applyShadow(); redraw(); break;
             case "prof": option(OPT_PROF, prefs.getBoolean("prof", false)); break;
@@ -337,13 +353,22 @@ public class MainActivity extends SDLActivity {
         if (hud != null) {
             boolean on = "painel".equals(key) && hudVisible();
             hud.setVisibility(on ? View.VISIBLE : View.GONE);
-            if (on) hud.post(() -> { if (menuOpen) hud.besideMenu(side.width()); });
+            if (on) hud.post(() -> { if (menuOpen) { hud.besideMenu(side.width()); placeHeat(side.width()); } });
+        }
+        if (heat != null) {
+            heat.setVisibility("painel".equals(key) ? View.VISIBLE : View.GONE);
+            placeHeat(side.width());
         }
     }
     private void hudBack() {
+        if (heat != null) heat.setVisibility(View.VISIBLE);
         if (hud == null) return;
         hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
-        hud.post(() -> { if (!menuOpen) hud.backTo(prefs.getFloat("hud_x", (((View) hud.getParent()).getWidth() - hud.getWidth()) / 2f), prefs.getFloat("hud_y", 0)); });
+        hud.post(() -> {
+            if (menuOpen) return;
+            hud.backTo(prefs.getFloat("hud_x", (((View) hud.getParent()).getWidth() - hud.getWidth()) / 2f), prefs.getFloat("hud_y", 0));
+            placeHeat(0);
+        });
     }
     private DirtDialog dialog;
     private void restart() {
@@ -531,6 +556,7 @@ public class MainActivity extends SDLActivity {
         menuOpen = false;
         side.root.setVisibility(View.GONE);
         if (hud != null) hud.setVisibility(View.GONE);
+        if (heat != null) heat.setVisibility(View.GONE);
         touch.setVisibility(View.VISIBLE);
         touch.startEdit();
     }
@@ -622,10 +648,10 @@ public class MainActivity extends SDLActivity {
             } catch (Throwable e) { }
         });
     }
-    /* 0 = original, 1 = vivo (cor), 2 = vivo + nitidez */
+    /* imagem final: bit 0 = cor "viva" (fora do menu), bit 1 = SGSR 1 */
     private void applyGrade() {
-        int g = prefs.getInt("grade", 0);
-        try { nativeSetPresentMode(g == 0 ? 0 : g == 1 ? 1 : 3); } catch (Throwable e) { }
+        boolean on = HudOverlay.sgsr = prefs.getBoolean("sgsr", false);
+        try { nativeSetPresentMode((prefs.getInt("grade", 0) != 0 ? 1 : 0) | (on ? 2 : 0)); } catch (Throwable e) { }
     }
     /* desenho dos botões nas telas do jogo: PC (teclas), Xbox ou PlayStation.
        Automático: Xbox se houver um controle conectado ao abrir, senão PC. */
@@ -655,6 +681,12 @@ public class MainActivity extends SDLActivity {
         /* o painel de desempenho some enquanto o menu está aberto (por cima
            dele o menu aparecia cortado) */
         if (hud != null) hud.setVisibility(View.GONE);
+        if (heat != null) heat.setVisibility(View.GONE);
+        try {
+            int[] r = new int[4];
+            HudOverlay.nativePresentSize(r);
+            side.setRes(r[0], r[1], r[2], r[3]);
+        } catch (Throwable e) { }
         /* sem animação: aberto pelo controle (fora do modo de toque), a animação
            de entrada parava no primeiro quadro no HyperOS e o menu ficava
            escondido na borda (vídeos da 0.38 e 0.39). Agora aparece direto. */

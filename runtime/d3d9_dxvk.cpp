@@ -724,10 +724,26 @@ static volatile int g_menu_req;
 #ifdef __ANDROID__
 #include <jni.h>
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetMenu(JNIEnv *, jclass, jboolean on) { g_menu_req = on ? 1 : 0; }
-/* filtro da imagem final (no DXVK): bit 0 = cor "vivo", bit 1 = nitidez */
+/* imagem final (no DXVK): bit 0 = cor "viva", bit 1 = SGSR 1 */
 extern "C" void atv_dxvk_set_present_mode(int mode);
+extern "C" void atv_dxvk_present_size(int *out);
+static volatile int g_present_mode;
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetShadowBoost(JNIEnv *, jclass, jfloat v) { g_shadow_boost.store((float)v); }
-extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetPresentMode(JNIEnv *, jclass, jint mode) { atv_dxvk_set_present_mode((int)mode); }
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetPresentMode(JNIEnv *, jclass, jint mode) { g_present_mode = (int)mode; atv_dxvk_set_present_mode((int)mode); }
+extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_HudOverlay_nativePresentSize(JNIEnv *env, jclass, jintArray out) {
+    int v[4]; atv_dxvk_present_size(v);
+    jint j[4] = { v[0], v[1], v[2], v[3] };
+    if (env->GetArrayLength(out) >= 4) env->SetIntArrayRegion(out, 0, 4, j);
+}
+/* diag.log: o que o jogo desenha e o que a tela recebe, quando muda */
+static void present_log(void) {
+    static int last[5];
+    int v[5]; atv_dxvk_present_size(v); v[4] = g_present_mode;
+    if (!v[0] || !memcmp(v, last, sizeof v)) return;
+    memcpy(last, v, sizeof v);
+    diag("imagem", "jogo desenha %dx%d, tela recebe %dx%d, SGSR 1 %s", v[0], v[1], v[2], v[3],
+         !(v[4] & 2) ? "desligado" : v[1] < v[3] ? "ligado" : "ligado, sem efeito");
+}
 #endif
 /* Redesenho com o menu aberto: ao trocar uma opção que muda a imagem, o Java
    pede (nativeRedraw) e o jogo é solto por 2 quadros, com o relógio a 1/8, o
@@ -992,6 +1008,9 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
             if (!g_frozen) { stutter_check(ft); loading_check(ft); }
         }
         prev = now; g_ft_last_ms = SDL_GetTicks64();
+#ifdef __ANDROID__
+        present_log();
+#endif
     }
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
