@@ -1888,6 +1888,61 @@ static void wd_dump(const char *why) {
     }
     pthread_mutex_unlock(&wd_mu);
 }
+/* ---- socorro: a thread que desenha espera outra que ninguém acordou ----
+   Só quando a thread do Present está parada há segundos dentro de uma espera.
+   Repete, para cada thread que dorme numa condição do jogo (0x6418b0), o aviso
+   que o próprio jogo daria (0x641a40, com a trava da condição). Quem acorda
+   confere de novo o que esperava e, se não era a hora, volta a dormir; as três
+   esperas do jogo que não conferem ficam de fora. */
+typedef struct { uint32_t cond, mutex, ra; } Sleeper;
+typedef struct { int n; Sleeper s[64]; } Rescue;
+static int find_sleepers(Rescue *r) {
+    int stuck = 0; r->n = 0;
+    pthread_mutex_lock(&wd_mu);
+    for (int i = 0; i < wd_n; i++) {
+        CPU *c = wd[i].c;
+        if (!c || !wd[i].in || wd[i].last < 0 || strcmp(imps[wd[i].last].name, "WaitForSingleObject")) continue;
+        if (c->wait_main) stuck = 1;
+        /* pilha: retorno, objeto, prazo, edi (a condição), esi, ebp, ebx, retorno em 0x6418b0, edi, esi, retorno, trava */
+        const uint32_t *w = (const uint32_t *)(M + c->esp), cond = w[3], lk = w[11];
+        if (wd[i].ret != 0x641b24u || w[7] != 0x6418cfu || cond < 0x10000u || lk < 0x10000u || RD32(cond + 4) != w[1]) continue;
+        if (w[10] == 0x44907du || w[10] == 0x449286u || w[10] == 0x449765u) continue;
+        int k = 0;
+        while (k < r->n && r->s[k].cond != cond) k++;
+        if (k == r->n && k < 64) r->s[r->n++] = (Sleeper){ cond, RD32(lk), w[10] };
+    }
+    pthread_mutex_unlock(&wd_mu);
+    return stuck;
+}
+static void *rescue_main(void *u) {
+    Rescue *r = u;
+    CPU *c = calloc(1, sizeof *c);
+    rt_cpu_init(c, 1u << 20);
+    cur_cpu = c;
+    for (int i = 0; i < r->n; i++) {
+        Handle *m = h_get(r->s[i].mutex);
+        int held = m && m->type == H_MUTEX && h_wait(m, 500, c->thread_id) == 0;
+        c->ecx = r->s[i].cond; rt_guest_call(c, 0x641a40, 0, NULL);
+        if (held) {
+            pthread_mutex_lock(&m->mu);
+            if (m->owner_tid == c->thread_id && --m->recursion == 0) { m->owner_tid = 0; h_wake(m); }
+            pthread_mutex_unlock(&m->mu);
+        }
+        diag("trava", "socorro: aviso repetido na condição %08x (espera em %08x, trava %s)", r->s[i].cond, r->s[i].ra, held ? "ok" : "ocupada");
+    }
+    wd_leave(c); cur_cpu = NULL;
+    rt_cpu_done(c); free(c); free(r);
+    return NULL;
+}
+static void rescue(void) {
+    Rescue *r = malloc(sizeof *r);
+    if (!find_sleepers(r) || !r->n) { free(r); return; }
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 8u << 20);
+    if (pthread_create(&t, &at, rescue_main, r)) free(r);
+    pthread_attr_destroy(&at);
+}
 /* uma vez, com o jogo já em andamento: quanto da memória está em páginas de 2 MB */
 static void huge_report(void) {
     FILE *f = fopen("/proc/self/smaps_rollup", "r"); char l[128]; unsigned kb, rss = 0, huge = 0;
@@ -1908,8 +1963,12 @@ static void *wd_main(void *u) {
           if (secs == 120) huge_report(); }
         if (!&g_frame) continue;
         unsigned f = g_frame;
-        if (f != lastf || (&g_frozen && g_frozen) || !f) { lastf = f; still = 0; reported = 0; continue; }
+        if (f != lastf || (&g_frozen && g_frozen) || !f) {
+            if (still >= 8 && f != lastf) diag("trava", "o jogo voltou a desenhar depois de %d s", still);
+            lastf = f; still = 0; reported = 0; continue;
+        }
         still++;
+        if (still == 8 || still == 12 || still == 20) rescue();
         if (still == 6 || still == 30) {
             char why[96]; snprintf(why, sizeof why, "nenhum quadro há %d s (quadro %u)", still, f);
             wd_dump(why);
