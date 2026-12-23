@@ -20,6 +20,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include "diag.h"
 
 typedef void *(*getManager_t)(void);
@@ -163,6 +164,17 @@ static TInfo *ti_get(int32_t t) {
 }
 
 static int32_t g_main_tid;
+/* threads auxiliares do jogo (física, carga): a principal para e espera por
+   elas várias vezes por quadro. Usam pouco processador, então o sistema as
+   deixava nos núcleos pequenos ou com clock baixo; ficam sempre nos grandes. */
+static _Atomic int32_t g_aux[32];
+static int is_aux(int32_t t) { for (int i = 0; i < 32; i++) if (g_aux[i] == t) return 1; return 0; }
+void perf_game_thread(int on) {
+    int32_t me = (int32_t)syscall(SYS_gettid);
+    if (!on) { for (int i = 0; i < 32; i++) { int32_t e = me; if (atomic_compare_exchange_strong(&g_aux[i], &e, 0)) break; } return; }
+    for (int i = 0; i < 32; i++) { int32_t e = 0; if (atomic_compare_exchange_strong(&g_aux[i], &e, me)) break; }
+    if (g_aff == 0) sched_setaffinity(0, sizeof g_bigs, &g_bigs);
+}
 static int g_main_cpu = -1;
 static int g_aff_undone, g_aff_undone_main;
 /* refeitas no próprio quadro, pelo trecho em que o sistema desfez */
@@ -205,7 +217,7 @@ static void aff_tick(int64_t t) {
         x->ticks = tk;
         int want;
         if (tid == self) want = 1;
-        else if (x->pct >= 8) want = 2;
+        else if (x->pct >= 8 || is_aux(tid)) want = 2;
         else continue;
         cpu_set_t *set = want == 1 ? &g_prime : &g_bigs;
         /* confere de verdade a cada segundo: o HyperOS troca o cpuset do app
@@ -391,6 +403,12 @@ void perf_frame_end(double hz) {
     /* espera as threads da DXVK existirem; refaz aos 3 s e aos 30 s */
     if ((g_scans == 0 && t - g_t0 > 3000000000ll) || (g_scans == 1 && t - g_t0 > 30000000000ll)) {
         g_scans++; if (!g_hint_off) start(hz); g_state = 2;
+    }
+    /* as auxiliares nascem no carregamento da fase: na largada a dica é refeita com elas */
+    if (g_state == 2) {
+        static int was; int r = racing();
+        if (r && !was && !g_hint_off && g_sess) start(hz);
+        was = r;
     }
     if (g_state == 2) hint_trial(t, hz);
     if (g_state == 2 && g_sess && g_work0) {

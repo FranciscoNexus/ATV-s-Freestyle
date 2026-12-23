@@ -158,6 +158,7 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int signaled, manual, count, max;
+    int waiters; /* threads dormindo em cv (com mu): sem ninguém, quem libera não chama o sistema */
     pthread_t th;
     uint32_t exit_code;
     DIR *dir; char pattern[256], dirpath[4096];
@@ -193,12 +194,29 @@ static Handle *h_get(uint32_t h) {
 }
 
 /* espera um objeto; timeout em ms (0xFFFFFFFF = infinito). 0 = ok, 0x102 = timeout */
+static inline void h_wake(Handle *h) { if (h->waiters) pthread_cond_broadcast(&h->cv); }   /* com h->mu */
+/* A thread que desenha espera pedaços curtos de trabalho das auxiliares; dormir
+   e acordar custa mais que o próprio pedaço. Antes de dormir, ela olha o
+   objeto por até 60 us sem pegar a trava. Só ela: as outras dormem direto. */
+static void h_spin(const Handle *h, int tid) {
+    uint64_t end = 0;
+    for (unsigned i = 0;; i++) {
+        int t = h->type, ready = 1;
+        if (t == H_EVENT || t == H_THREAD) ready = __atomic_load_n(&h->signaled, __ATOMIC_RELAXED);
+        else if (t == H_SEM) ready = __atomic_load_n(&h->count, __ATOMIC_RELAXED) > 0;
+        else if (t == H_MUTEX) { int o = __atomic_load_n(&h->owner_tid, __ATOMIC_RELAXED); ready = o == 0 || o == tid; }
+        if (ready) return;
+#ifdef __aarch64__
+        __asm__ volatile("isb");   /* pausa de verdade nos núcleos novos; o "yield" não espera nada */
+#endif
+        if (i % 16 == 15) {
+            uint64_t n = rt_mono_ns();
+            if (!end) end = n + 60000; else if (n >= end) return;
+        }
+    }
+}
 static uint32_t h_wait(Handle *h, uint32_t ms, int tid) {
-    struct timespec dl;
-    clock_gettime(CLOCK_REALTIME, &dl);
-    uint64_t ns = (uint64_t)dl.tv_nsec + (uint64_t)(ms % 1000) * 1000000ull;
-    dl.tv_sec += ms / 1000 + (time_t)(ns / 1000000000ull);
-    dl.tv_nsec = (long)(ns % 1000000000ull);
+    struct timespec dl; int have_dl = 0;
     pthread_mutex_lock(&h->mu);
     uint32_t r = 0;
     for (;;) {
@@ -214,8 +232,17 @@ static uint32_t h_wait(Handle *h, uint32_t ms, int tid) {
             break;
         }
         if (ms == 0) { r = 0x102; break; }
-        if (ms == 0xFFFFFFFFu) pthread_cond_wait(&h->cv, &h->mu);
-        else if (pthread_cond_timedwait(&h->cv, &h->mu, &dl) == ETIMEDOUT) { r = 0x102; break; }
+        if (ms != 0xFFFFFFFFu && !have_dl) {   /* o prazo só é calculado se for mesmo dormir */
+            have_dl = 1;
+            clock_gettime(CLOCK_REALTIME, &dl);
+            uint64_t ns = (uint64_t)dl.tv_nsec + (uint64_t)(ms % 1000) * 1000000ull;
+            dl.tv_sec += ms / 1000 + (time_t)(ns / 1000000000ull);
+            dl.tv_nsec = (long)(ns % 1000000000ull);
+        }
+        h->waiters++;
+        int e = ms == 0xFFFFFFFFu ? pthread_cond_wait(&h->cv, &h->mu) : pthread_cond_timedwait(&h->cv, &h->mu, &dl);
+        h->waiters--;
+        if (e == ETIMEDOUT) ms = 0;   /* confere uma última vez: pode ter sido liberado junto com o fim do prazo */
     }
     pthread_mutex_unlock(&h->mu);
     return r;
@@ -476,12 +503,12 @@ static void k_CreateEventA(CPU *c) {
 }
 static void k_SetEvent(CPU *c) {
     Handle *h = h_get(ARG(0));
-    if (h) { pthread_mutex_lock(&h->mu); h->signaled = 1; pthread_cond_broadcast(&h->cv); pthread_mutex_unlock(&h->mu); }
+    if (h) { pthread_mutex_lock(&h->mu); h->signaled = 1; h_wake(h); pthread_mutex_unlock(&h->mu); }
     RET_STD(1, h != NULL);
 }
 void rt_set_event(uint32_t hv) {
     Handle *h = h_get(hv);
-    if (h) { pthread_mutex_lock(&h->mu); h->signaled = 1; pthread_cond_broadcast(&h->cv); pthread_mutex_unlock(&h->mu); }
+    if (h) { pthread_mutex_lock(&h->mu); h->signaled = 1; h_wake(h); pthread_mutex_unlock(&h->mu); }
 }
 static void k_ResetEvent(CPU *c) {
     Handle *h = h_get(ARG(0));
@@ -498,7 +525,7 @@ static void k_ReleaseMutex(CPU *c) {
     if (h) {
         pthread_mutex_lock(&h->mu);
         uint32_t ra = RD32(c->esp);
-        if (h->owner_tid == c->thread_id && --h->recursion == 0) { h->owner_tid = 0; pthread_cond_broadcast(&h->cv); }
+        if (h->owner_tid == c->thread_id && --h->recursion == 0) { h->owner_tid = 0; h_wake(h); }
         else if (h->owner_tid && h->owner_tid != c->thread_id && ra >= 0x03300000u && ra < 0x03400000u) {
             /* 0.43: o Bink pausa a thread de leitura pegando o mutex numa thread
                do jogo e o BinkClose solta em outra (o jogo roda os vídeos em
@@ -507,7 +534,7 @@ static void k_ReleaseMutex(CPU *c) {
                presa: o BinkClose esperava por ela para sempre (congelou antes do
                vídeo do World Tour na 0.42). Para o Bink, quem solta libera. */
             diag("sync", "Bink soltou mutex de outra thread (dona %d, soltou %d, de %08x)", h->owner_tid, c->thread_id, ra);
-            h->owner_tid = 0; h->recursion = 0; pthread_cond_broadcast(&h->cv);
+            h->owner_tid = 0; h->recursion = 0; h_wake(h);
         }
         pthread_mutex_unlock(&h->mu);
     }
@@ -531,21 +558,21 @@ static void k_ReleaseSemaphore(CPU *c) {
         }
         if (ARG(2)) WR32(ARG(2), (uint32_t)h->count);
         h->count += add;
-        pthread_cond_broadcast(&h->cv);
+        h_wake(h);
         pthread_mutex_unlock(&h->mu);
     }
     RET_STD(3, h != NULL);
 }
 /* Esperas da thread que desenha por quem chamou (endereço de retorno no
    jogo): as 4 que mais seguraram vão para o diag junto com as travas */
-static uint32_t wt_top_a[6], wt_top_c[6]; static uint64_t wt_top_ns[6];
+static uint32_t wt_top_a[6], wt_top_c[6], wt_top_n[6]; static uint64_t wt_top_ns[6];
 void rt_wait_top(char *out, size_t n) {
     size_t k = 0; out[0] = 0;
     for (int i = 0; i < 6 && k < n; i++) if (wt_top_a[i] && wt_top_ns[i] >= 50000) {
-        if (wt_top_c[i]) k += (size_t)snprintf(out + k, n - k, "%s%08x<%08x %.1f ms", k ? ", " : "", wt_top_a[i], wt_top_c[i], wt_top_ns[i] / 1e6);
-        else k += (size_t)snprintf(out + k, n - k, "%s%08x %.1f ms", k ? ", " : "", wt_top_a[i], wt_top_ns[i] / 1e6);
+        if (wt_top_c[i]) k += (size_t)snprintf(out + k, n - k, "%s%08x<%08x %.1f ms em %u", k ? ", " : "", wt_top_a[i], wt_top_c[i], wt_top_ns[i] / 1e6, wt_top_n[i]);
+        else k += (size_t)snprintf(out + k, n - k, "%s%08x %.1f ms em %u", k ? ", " : "", wt_top_a[i], wt_top_ns[i] / 1e6, wt_top_n[i]);
     }
-    memset(wt_top_a, 0, sizeof wt_top_a); memset(wt_top_c, 0, sizeof wt_top_c); memset(wt_top_ns, 0, sizeof wt_top_ns);
+    memset(wt_top_a, 0, sizeof wt_top_a); memset(wt_top_c, 0, sizeof wt_top_c); memset(wt_top_n, 0, sizeof wt_top_n); memset(wt_top_ns, 0, sizeof wt_top_ns);
 }
 /* As travas do jogo (0x641b10 leitura/escrita, 0x641bd0 mutex, 0x641c30
    evento) são funções pequenas; o que interessa é quem as chamou. */
@@ -563,8 +590,8 @@ static void wait_add2(uint32_t a, uint32_t cl, uint64_t d) {
     RT_WAIT_ADD(RT_W_WAIT, d);
     int j = -1, lo = 0;
     for (int i = 0; i < 6; i++) { if (wt_top_a[i] == a && wt_top_c[i] == cl) { j = i; break; } if (wt_top_ns[i] < wt_top_ns[lo]) lo = i; }
-    if (j < 0) { j = lo; wt_top_a[j] = a; wt_top_c[j] = cl; wt_top_ns[j] = 0; }
-    wt_top_ns[j] += d;
+    if (j < 0) { j = lo; wt_top_a[j] = a; wt_top_c[j] = cl; wt_top_ns[j] = 0; wt_top_n[j] = 0; }
+    wt_top_ns[j] += d; wt_top_n[j]++;
 }
 static void wait_add(uint32_t a, uint64_t d) { wait_add2(a, 0, d); }
 static void k_WaitForSingleObject(CPU *c) {
@@ -572,6 +599,7 @@ static void k_WaitForSingleObject(CPU *c) {
     uint32_t ra = RD32(c->esp);
     uint64_t t0 = c->wait_main && ARG(1) ? rt_mono_ns() : 0;
     uint32_t cl = t0 ? wait_caller(c, ra) : 0;
+    if (t0 && h) h_spin(h, c->thread_id);
     uint32_t r = h ? h_wait(h, ARG(1), c->thread_id) : 0xFFFFFFFFu;
     if (t0) wait_add2(ra, cl, rt_mono_ns() - t0);
     RET_STD(2, r);
@@ -626,20 +654,22 @@ static void release_abandoned(int tid) {
         if (m->type != H_MUTEX || m->owner_tid != tid) continue;
         pthread_mutex_lock(&m->mu);
         if (m->type == H_MUTEX && m->owner_tid == tid) {
-            m->owner_tid = 0; m->recursion = 0; pthread_cond_broadcast(&m->cv);
+            m->owner_tid = 0; m->recursion = 0; h_wake(m);
             diag("sync", "thread %d terminou segurando um mutex; liberado", tid);
         }
         pthread_mutex_unlock(&m->mu);
     }
 }
+extern void perf_game_thread(int on) __attribute__((weak));
 static void thread_finish(Handle *h, uint32_t code) {
+    if (perf_game_thread) perf_game_thread(0);
     wd_leave(cur_cpu);
     if (cur_cpu) release_abandoned(cur_cpu->thread_id);
     if (!h) return;
     pthread_mutex_lock(&h->mu);
     h->exit_code = code; h->signaled = 1;
     int closed = h->closed;
-    pthread_cond_broadcast(&h->cv);
+    h_wake(h);
     pthread_mutex_unlock(&h->mu);
     if (closed) h->type = H_FREE; /* o jogo já fechou o handle: libera a vaga */
 }
@@ -654,6 +684,7 @@ static void *thread_main(void *p) {
     cur_cpu = ts->c;
     cur_thread_h = ts->h;
     wd_fn = ts->fn;
+    if (perf_game_thread && ts->fn < 0x03000000u) perf_game_thread(1);   /* auxiliar do jogo (não do FMOD) */
     uint32_t args[1] = { ts->arg };
     uint32_t r = rt_guest_call(ts->c, ts->fn, 1, args);
     Handle *h = ts->h;
