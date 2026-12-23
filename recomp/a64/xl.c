@@ -92,6 +92,8 @@ typedef struct {
     Ent *map; uint32_t mask, n;   /* instruções por endereço (hash aberto) */
     Fix *fx; int nfx, capfx;
     const char *err;
+    uint32_t sw11;                     /* na instrução deste endereço, w11 ainda tem o fsw_cc recém-gravado */
+    uint32_t nxt;                      /* endereço da instrução seguinte */
     const char *mn;                    /* instrução atual (estatística XL_STATS) */
     int32_t ed;                        /* esp do jogo = HR[4] + ed (soma adiada: vários push/pop seguidos) */
     /* bases já somadas: x(BX[i]) = M + v, onde registrador x86 r = v + k
@@ -107,6 +109,7 @@ typedef struct {
        xtop = último topo gravado. xr = registrador (d16 + n) de cada posição,
        que pode ser o mesmo para várias (fld st(i) só aponta); xref = quantas */
     int xon, xd, xtop; int xpos[8]; uint8_t xval[8], xdirty[8], xr[8], xref[16];
+    uint8_t xs[16];                    /* valor em float (s16 + n), ainda não convertido: 1 = só o s vale, 2 = zero (s e d valem) */
 } F;
 
 static Ent *ent(F *f, uint32_t a, int make) {
@@ -773,10 +776,13 @@ static void inline_flags(F *f, int op, int s, int d, int a, int isimm, uint32_t 
    código vê o mesmo estado de antes. Valores já tirados da pilha (pop) não são
    gravados: ninguém mais os lê (menos em função com fincstp/ffree, xkeep). */
 enum { XT = 14, XB = 13 };
+/* Um float lido da memória fica em s até alguém precisar dele em double: copiar
+   (fld/fstp), comparar e trocar o sinal não precisam da conversão. */
+static void xv_dbl(F *f, int p) { if (f->xs[p] == 1) { a_fcvt_ds(f->c, 16 + p, 16 + p); f->xs[p] = 0; } }
 static void xv_drop(F *f, int k) { if (f->xval[k]) { f->xref[f->xr[k]]--; f->xval[k] = 0; } f->xdirty[k] = 0; }
 static void xv_wb(F *f, int k) {
     if (!f->xval[k] || !f->xdirty[k]) return;
-    if (f->xpos[k] >= f->xd || f->xkeep) mem_i(f, 0xFD000000u, 8, 16 + f->xr[k], XB, (int32_t)OFF(st) + 8 * f->xpos[k]);
+    if (f->xpos[k] >= f->xd || f->xkeep) xv_dbl(f, f->xr[k]), mem_i(f, 0xFD000000u, 8, 16 + f->xr[k], XB, (int32_t)OFF(st) + 8 * f->xpos[k]);
     f->xdirty[k] = 0;
 }
 /* grava a pilha no struct; keep = os registradores continuam valendo depois */
@@ -796,7 +802,7 @@ static void xv_begin(F *f) {
     a_ldrw_i(f->c, XT, RC, OFF(top));
     a_add_uxtw3(f->c, XB, RC, XT);
     f->xon = 1; f->xd = f->xtop = 0;
-    memset(f->xval, 0, sizeof f->xval); memset(f->xdirty, 0, sizeof f->xdirty); memset(f->xref, 0, sizeof f->xref);
+    memset(f->xval, 0, sizeof f->xval); memset(f->xdirty, 0, sizeof f->xdirty); memset(f->xref, 0, sizeof f->xref); memset(f->xs, 0, sizeof f->xs);
 }
 static int xv_reg(F *f) { int p = 0; while (f->xref[p]) p++; return p; }     /* 8 posições, 16 registradores: sempre há um livre */
 static int xv_claim(F *f, int pos) {
@@ -806,24 +812,26 @@ static int xv_claim(F *f, int pos) {
     return k;
 }
 static void xv_set(F *f, int k, int p) { f->xref[p]++; xv_drop(f, k); f->xr[k] = (uint8_t)p; f->xval[k] = 1; }
-static int XR(F *f, int i) {           /* registrador com ST(i), só para ler */
+static int XL(F *f, int i) {           /* registrador com ST(i), em s ou d (xs) */
     int pos = f->xd + i, k = xv_claim(f, pos);
-    if (!f->xval[k]) { xv_set(f, k, xv_reg(f)); mem_i(f, 0xFD400000u, 8, 16 + f->xr[k], XB, (int32_t)OFF(st) + 8 * pos); }
+    if (!f->xval[k]) { xv_set(f, k, xv_reg(f)); f->xs[f->xr[k]] = 0; mem_i(f, 0xFD400000u, 8, 16 + f->xr[k], XB, (int32_t)OFF(st) + 8 * pos); }
     return 16 + f->xr[k];
 }
+static int XS(F *f, int i) { return f->xs[XL(f, i) - 16]; }              /* ST(i) está em float? */
+static int XR(F *f, int i) { int r = XL(f, i); xv_dbl(f, r - 16); return r; }     /* ST(i) em double, só para ler */
 static int XW(F *f, int i) {           /* registrador onde escrever ST(i) */
     int k = xv_claim(f, f->xd + i);
     if (!f->xval[k] || f->xref[f->xr[k]] > 1) xv_set(f, k, xv_reg(f));
-    f->xdirty[k] = 1;
+    f->xdirty[k] = 1; f->xs[f->xr[k]] = 0;
     return 16 + f->xr[k];
 }
 static void xv_copy(F *f, int from, int to) {     /* ST(to) = ST(from): aponta para o mesmo registrador */
-    int p = XR(f, from) - 16, k;
+    int p = XL(f, from) - 16, k;
     f->xref[p]++; k = xv_claim(f, f->xd + to); f->xref[p]--;
     xv_set(f, k, p); f->xdirty[k] = 1;
 }
 static void xv_swap(F *f, int i) {
-    XR(f, 0); XR(f, i);
+    XL(f, 0); XL(f, i);
     int a = f->xd & 7, b = (f->xd + i) & 7; uint8_t t = f->xr[a];
     f->xr[a] = f->xr[b]; f->xr[b] = t; f->xdirty[a] = f->xdirty[b] = 1;
 }
@@ -831,15 +839,39 @@ static void XPUSH(F *f) { f->xd--; }
 static void XPOP(F *f) { int k = f->xd & 7; if (!f->xkeep && f->xval[k] && f->xpos[k] == f->xd) xv_drop(f, k); f->xd++; }
 
 /* fsw_cc como o FCOM do runtime: > 0, < C0, = C3, sem ordem C0|C2|C3 */
-static void fcom_dd(F *f, int a, int b) {
+static void fcom_dd(F *f, int a, int b, int sgl) {
     Code *c = f->c;
-    a_fcmp_d(c, a, b);
+    a64(c, (sgl ? 0x1E202000u : 0x1E602000u) | (uint32_t)b << 16 | (uint32_t)a << 5);
     if (f->fc_only) return;               /* o jcc usa o resultado direto (fcom_plan) */
     a_movw(c, 11, 0);
     a_movw(c, 2, 0x100); a_cselw(c, 11, 2, 11, 4);
     a_movw(c, 2, 0x4000); a_cselw(c, 11, 2, 11, 0);
     a_movw(c, 2, 0x4500); a_cselw(c, 11, 2, 11, 6);
-    a_strhw_i(c, 11, RC, OFF(fsw_cc));
+    a_strhw_i(c, 11, RC, OFF(fsw_cc)); f->sw11 = f->nxt;
+}
+static void fcom_st(F *f, int i) {
+    if (XS(f, 0) && XS(f, i)) fcom_dd(f, XL(f, 0), XL(f, i), 1); else { int a = XR(f, 0); fcom_dd(f, a, XR(f, i), 0); }
+}
+/* A próxima instrução x87 é "fstp m32", sem desvio nem chamada no caminho?
+   Então uma conta de dois floats cujo resultado só vai para lá pode ser feita
+   em precisão simples: em double e arredondada depois dá sempre o mesmo valor
+   (53 bits >= 2 x 24 + 2). */
+static int to_f32(F *f) {
+    uint32_t a = f->nxt;
+    for (int n = 0; n < 12; n++) {
+        Ent *e = ent(f, a, 0);
+        if (!e || !e->in || e->start || e->tgt) return 0;
+        const char *m = e->in->mnemonic; const cs_x86 *d = &e->in->detail->x86;
+        if (!strcmp(m, "fstp")) return d->operands[0].type == X86_OP_MEM && d->operands[0].size == 4;
+        if (m[0] == 'f' || m[0] == 'j' || !strcmp(m, "call") || !strncmp(m, "loop", 4) || !strcmp(m, "wait") || strstr(m, "ret") || strchr(m, ' ')) return 0;
+        a += e->in->size;
+    }
+    return 0;
+}
+/* w = a op b; sgl: os dois em float e o resultado também */
+static void fop(F *f, uint32_t op, int w, int a, int b, int sgl) {
+    a_fop_d(f->c, sgl ? op & ~0x400000u : op, w, a, b);
+    if (sgl) f->xs[w - 16] = 1;
 }
 /* x87 mais comum direto em A64 (mesma conta em double do x86ops.h).
    mo = operando de memória. Devolve 0 se não cobre. */
@@ -864,8 +896,9 @@ static int x87_inline(F *f, int op0, int modrm, int slot, const cs_x86_op *mo) {
         if (f->err) return 1;
         xv_begin(f);
         if ((op0 == 0xD8 || op0 == 0xDC) && (r == 2 || r == 3)) {   /* fcom/fcomp m32/m64 */
-            ldf(f, ms, 1, A); if (!d64) a_fcvt_ds(c, 1, 1);
-            fcom_dd(f, XR(f, 0), 1);
+            ldf(f, ms, 1, A);
+            int sg = !d64 && XS(f, 0); if (!d64 && !sg) a_fcvt_ds(c, 1, 1);
+            fcom_dd(f, sg ? XL(f, 0) : XR(f, 0), 1, sg);
             if (r == 3) XPOP(f);
             return 1;
         }
@@ -905,28 +938,31 @@ static int x87_inline(F *f, int op0, int modrm, int slot, const cs_x86_op *mo) {
         }
         if ((op0 == 0xD9 || op0 == 0xDD) && r == 0) {               /* fld m32/m64 */
             XPUSH(f); int w = XW(f, 0);
-            ldf(f, ms, w, A); if (!d64) a_fcvt_ds(c, w, w);
+            ldf(f, ms, w, A); f->xs[w - 16] = !d64;
             return 1;
         }
         if ((op0 == 0xD9 || op0 == 0xDD) && (r == 2 || r == 3)) {   /* fst/fstp m32/m64 */
-            int v = XR(f, 0);
-            if (d64) stf(f, 8, v, A); else { a_fcvt_sd(c, 0, v); stf(f, 4, 0, A); }
+            if (d64) stf(f, 8, XR(f, 0), A);
+            else if (XS(f, 0)) stf(f, 4, XL(f, 0), A);
+            else { a_fcvt_sd(c, 0, XR(f, 0)); stf(f, 4, 0, A); }
             if (r == 3) XPOP(f);
             return 1;
         }
         /* st0 = st0 op m32/m64 */
-        ldf(f, ms, 1, A); if (!d64) a_fcvt_ds(c, 1, 1);
-        int v = XR(f, 0), w = XW(f, 0);
-        if (r == 5 || r == 7) a_fop_d(c, OPS[r], w, 1, v); else a_fop_d(c, OPS[r], w, v, 1);
+        ldf(f, ms, 1, A);
+        int sg = !d64 && XS(f, 0) && to_f32(f); if (!d64 && !sg) a_fcvt_ds(c, 1, 1);
+        int v = sg ? XL(f, 0) : XR(f, 0), w = XW(f, 0);
+        if (r == 5 || r == 7) fop(f, OPS[r], w, 1, v, sg); else fop(f, OPS[r], w, v, 1, sg);
         return 1;
     }
     int rm = modrm & 63, reg = rm >> 3, i = rm & 7;
     static const uint32_t AOP[8] = { F_ADD, F_MUL, 0, 0, F_SUB, F_SUB, F_DIV, F_DIV };
     if (op0 == 0xDF && rm == 0x20) {                                    /* fnstsw ax */
-        a_ldrhw_i(c, 11, RC, OFF(fsw_cc));
+        if (f->sw11 + 2 != f->nxt || is_start(f, f->sw11)) a_ldrhw_i(c, 11, RC, OFF(fsw_cc));
+        int t = 9;
         if (!f->xon) a_ldrw_i(c, 9, RC, OFF(top));
-        else if (f->xd > 0) a_addwi(c, 9, XT, (uint32_t)f->xd); else a_subwi(c, 9, XT, (uint32_t)-f->xd);
-        a_and7w(c, 9, 9);
+        else if (f->xd > 0) a_addwi(c, 9, XT, (uint32_t)f->xd); else if (f->xd) a_subwi(c, 9, XT, (uint32_t)-f->xd); else t = XT;
+        a_and7w(c, 9, t);
         a_addw_lsl(c, 11, 11, 9, 11);
         a_bfiw(c, HR[0], 11, 0, 16); touch(f, 0);
         return 1;
@@ -939,41 +975,43 @@ static int x87_inline(F *f, int op0, int modrm, int slot, const cs_x86_op *mo) {
     if (!ok) return 0;
     xv_begin(f);
     if (op0 == 0xD8 && AOP[reg]) {                 /* st0 = st0 op st(i) (4/6 normal, 5/7 invertido) */
-        int a0 = XR(f, 0), ai = XR(f, i), w = XW(f, 0);
-        if (reg == 5 || reg == 7) a_fop_d(c, AOP[reg], w, ai, a0); else a_fop_d(c, AOP[reg], w, a0, ai);
+        int sg = XS(f, 0) && XS(f, i) && to_f32(f), a0 = sg ? XL(f, 0) : XR(f, 0), ai = sg ? XL(f, i) : XR(f, i), w = XW(f, 0);
+        if (reg == 5 || reg == 7) fop(f, AOP[reg], w, ai, a0, sg); else fop(f, AOP[reg], w, a0, ai, sg);
         return 1;
     }
     if ((op0 == 0xDC || op0 == 0xDE) && AOP[reg]) {  /* st(i) = st(i) op st0 (4 e 6 invertidos); DE tira da pilha */
-        int a0 = XR(f, 0), ai = XR(f, i), w = XW(f, i);
-        if (reg == 4 || reg == 6) a_fop_d(c, AOP[reg], w, a0, ai); else a_fop_d(c, AOP[reg], w, ai, a0);
+        int sg = op0 == 0xDE && i == 1 && XS(f, 0) && XS(f, 1) && to_f32(f);
+        int a0 = sg ? XL(f, 0) : XR(f, 0), ai = sg ? XL(f, i) : XR(f, i), w = XW(f, i);
+        if (reg == 4 || reg == 6) fop(f, AOP[reg], w, a0, ai, sg); else fop(f, AOP[reg], w, ai, a0, sg);
         if (op0 == 0xDE) XPOP(f);
         return 1;
     }
     if (((op0 == 0xD8 || op0 == 0xDC) && (reg == 2 || reg == 3)) || (op0 == 0xDD && (reg == 4 || reg == 5))) {
-        fcom_dd(f, XR(f, 0), XR(f, i));
+        fcom_st(f, i);
         if (reg == 3 || reg == 5) XPOP(f);
         return 1;
     }
     if ((op0 == 0xDE && rm == 0x19) || (op0 == 0xDA && rm == 0x29)) {   /* fcompp / fucompp */
-        fcom_dd(f, XR(f, 0), XR(f, 1));
+        fcom_st(f, 1);
         XPOP(f); XPOP(f);
         return 1;
     }
     if (op0 == 0xD9 && (rm == 0x20 || rm == 0x21 || rm == 0x3A)) {      /* fchs, fabs, fsqrt */
-        int v = XR(f, 0), w = XW(f, 0);
-        if (rm == 0x20) a_fneg_d(c, w, v); else if (rm == 0x21) a_fabs_d(c, w, v); else a_fsqrt_d(c, w, v);
+        int sg = XS(f, 0) && (rm != 0x3A || to_f32(f)), v = sg ? XL(f, 0) : XR(f, 0), w = XW(f, 0);
+        a64(c, (rm == 0x20 ? 0x1E614000u : rm == 0x21 ? 0x1E60C000u : 0x1E61C000u) - (sg ? 0x400000u : 0) + ((uint32_t)v << 5 | (uint32_t)w));
+        if (sg) f->xs[w - 16] = 1;
         return 1;
     }
     if (op0 == 0xD9 && rm == 0x24) {                                    /* ftst */
-        a_fmov_d0(c, 1); fcom_dd(f, XR(f, 0), 1); return 1;
+        a_fmov_d0(c, 1); { int sg = XS(f, 0); fcom_dd(f, sg ? XL(f, 0) : XR(f, 0), 1, sg); } return 1;
     }
     if (op0 == 0xD9 && (rm == 0x28 || rm == 0x2E)) {                    /* fld1, fldz */
         XPUSH(f); int w = XW(f, 0);
-        if (rm == 0x28) a_fmov_d1(c, w); else a_fmov_d0(c, w);
+        if (rm == 0x28) a_fmov_d1(c, w); else { a_fmov_d0(c, w); f->xs[w - 16] = 2; }
         return 1;
     }
     if (op0 == 0xD9 && rm < 8) {                                        /* fld st(i) */
-        XR(f, rm); XPUSH(f); xv_copy(f, rm + 1, 0);
+        XL(f, rm); XPUSH(f); xv_copy(f, rm + 1, 0);
         return 1;
     }
     if (op0 == 0xDD && rm >= 0x18 && rm < 0x20) {                       /* fstp st(i) */
@@ -985,6 +1023,35 @@ static int x87_inline(F *f, int op0, int modrm, int slot, const cs_x86_op *mo) {
     /* fxch st(i) */
     xv_swap(f, rm - 8);
     return 1;
+}
+
+/* _ftol2 do compilador da Microsoft (converte ST0 para inteiro de 64 bits em
+   edx:eax, cortando a fração), chamado a cada (int)float do jogo: vira uma
+   instrução. As entradas "_sse" testam antes uma variável que aqui é sempre 0.
+   Fora do alcance ou NaN: 0x8000000000000000, como o fistp. */
+static int is_ftol2(F *f, const cs_insn *in) {
+    static const uint8_t SIG[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x20, 0x83, 0xE4, 0xF0, 0xD9, 0xC0, 0xD9, 0x54, 0x24, 0x18, 0xDF, 0x7C, 0x24, 0x10,
+                                   0xDF, 0x6C, 0x24, 0x10, 0x8B, 0x54, 0x24, 0x18, 0x8B, 0x44, 0x24, 0x10, 0x85, 0xC0, 0x74, 0x3C, 0xDE, 0xE9 };
+    const cs_x86 *d = &in->detail->x86;
+    if (f->x->no_flagopt || strcmp(in->mnemonic, "call") || d->operands[0].type != X86_OP_IMM) return 0;
+    uint32_t t = (uint32_t)d->operands[0].imm;
+    if (!in_code(f->x, t) || !in_code(f->x, t + 64)) return 0;
+    const uint8_t *p = f->x->mem + t;
+    if (p[0] == 0x83 && p[1] == 0x3D && !p[6] && p[7] == 0x74) { t += 9 + (uint32_t)(int32_t)(int8_t)p[8]; if (!in_code(f->x, t) || !in_code(f->x, t + 64)) return 0; p = f->x->mem + t; }
+    return !memcmp(p, SIG, sizeof SIG);
+}
+static void ftol2(F *f) {
+    Code *c = f->c;
+    xv_begin(f);
+    int v = XR(f, 0);
+    a_fcvtzs_xd(c, 0, v);
+    a64(c, 0xD2F00002u);                                      /* x2 = 1 << 63 */
+    a_subxi(c, 3, 2, 1); a64(c, 0xEB00001Fu | 3u << 16);      /* cmp x0, x3: passou do limite (saturou) */
+    a64(c, 0x9A800000u | 2u << 5 | CC_EQ << 12);              /* csel x0, x2, x0, eq */
+    a_fcmp_d(c, v, v); a64(c, 0x9A800000u | 2u << 5 | CC_VS << 12);
+    XPOP(f);
+    movr(f, HR[0], 0); a64(c, 0xD360FC00u | (uint32_t)HR[2]); /* edx = x0 >> 32 */
+    touch(f, 0); touch(f, 2); f->nzk = 0;
 }
 
 /* ---------- uma instrução; devolve 1 se encerra o bloco ---------- */
@@ -1384,6 +1451,10 @@ static int insn(F *f, cs_insn *in) {
         f->ed += 4 + (x->op_count ? (int32_t)(uint32_t)o[0].imm : 0);
         esp_sync(f); epilogue(f); return 1;
     }
+    if (is_ftol2(f, in)) {
+        if (f->x->keep_ra) { a_movw(c, 2, nxt); push_w(f, 2, 4); f->ed += 4; }
+        ftol2(f); return 0;
+    }
     if (!strcmp(m, "call")) {
         int im = o[0].type == X86_OP_IMM;
         if (!im) { int r = rs(f, &o[0], 4, 1, 1); movr(f, 1, r); }
@@ -1523,11 +1594,11 @@ int xl_func(Xl *x, uint32_t fa, uint32_t maxlen) {
             cs_insn *in = ie->in;
             {   /* desvio, chamada ou retorno: a pilha x87 volta ao struct antes */
                 const char *mm = in->mnemonic;
-                if (mm[0] == 'j' || !strncmp(mm, "call", 4) || strstr(mm, "ret") || !strncmp(mm, "loop", 4)) xv_flush(&f, is_jcc(mm) && mm[0] == 'j');
+                if (mm[0] == 'j' || (!strncmp(mm, "call", 4) && !is_ftol2(&f, in)) || strstr(mm, "ret") || !strncmp(mm, "loop", 4)) xv_flush(&f, is_jcc(mm) && mm[0] == 'j');
             }
             size_t c0 = x->code.n; int fx0 = f.nfx, cf0 = x->ncfix;
             F sv = f;
-            f.mn = in->mnemonic;
+            f.mn = in->mnemonic; f.nxt = a + in->size;
             int end = insn(&f, in);
             if (f.err) {
                 {   /* desfaz o que a instrução tinha feito */

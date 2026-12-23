@@ -811,3 +811,104 @@ void F_4f7b40(CPU *c) {
     F_4f7b40_gen(c);
 }
 int rt_special_ready(void) { return g_special && (g_race_hold >= 0 || mono() - g_special_t < 0.7); }
+
+/* ---------- constantes dos shaders ----------
+   O motor manda cada linha de matriz numa chamada separada
+   (Set*ShaderConstantF com 1 vetor, ou 4 de cada vez); por objeto desenhado dá
+   dezenas de idas à ponte e à trava do DXVK. Aqui o bloco inteiro vai de uma
+   vez: juntamos as linhas na pilha do jogo e fazemos uma chamada só, pela mesma
+   vtable. Faixa que não caberia nos registradores segue pelo laço original,
+   porque lá só as linhas de fora falham.
+   0x624d30 / 0x624dc0 (thiscall; vértice / pixel): this = {reg base, liga, ...,
+   +0x10 quantidade, +0x14 itens de 12 bytes {tipo, dados}}, linhas = [tipo+8].
+   0x624e50 (vértice): dados seguidos em +0x24; reg e quantidade em tipo+4/+8.
+   0x624ed0 (pixel): [+0] reg, [+4] quantidade arredondada para 4, dados em +0x24. */
+enum { SET_VS_F = 0x178, SET_PS_F = 0x1b4 };
+static void shader_consts(CPU *c, uint32_t method, uint32_t reg, uint32_t data, uint32_t n) {
+    uint32_t dev = RD32(RD32(0x8f3118) + 0x2c), args[4] = { dev, reg, data, n };
+    rt_guest_call(c, RD32(RD32(dev) + method), 4, args);
+}
+static int consts_by_item(CPU *c, uint32_t method, uint32_t regs) {
+    uint32_t t = c->ecx, cnt = RD32(t + 4) ? RD32(t + 0x10) : 0, it = RD32(t + 0x14), base = RD32(t), rows = 0;
+    if (cnt > regs) return 0;
+    for (uint32_t i = 0; i < cnt; i++) { uint32_t n = RD32(RD32(it + 12 * i) + 8); if (n > regs || (rows += n) > regs) return 0; }
+    if (base > regs - rows) return 0;
+    if (rows) {
+        uint32_t esp = c->esp, buf = (esp - 16 * rows) & ~15u, p = buf;
+        for (uint32_t i = 0; i < cnt; i++) {
+            uint32_t n = 16 * RD32(RD32(it + 12 * i) + 8);
+            memcpy(M + p, M + RD32(it + 12 * i + 4), n);
+            p += n;
+        }
+        c->esp = buf;
+        shader_consts(c, method, base, buf, rows);
+        c->esp = esp;
+    }
+    c->esp += 4;
+    return 1;
+}
+void F_624d30_gen(CPU *c);
+void F_624d30(CPU *c) { if (!consts_by_item(c, SET_VS_F, 256)) F_624d30_gen(c); }
+void F_624dc0_gen(CPU *c);
+void F_624dc0(CPU *c) { if (!consts_by_item(c, SET_PS_F, 224)) F_624dc0_gen(c); }
+void F_624e50_gen(CPU *c);
+void F_624e50(CPU *c) {
+    uint32_t t = c->ecx, cnt = RD32(t + 4) ? RD32(t + 0x10) : 0, it = RD32(t + 0x14), data = RD32(t + 0x24), reg = 0, n = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t k = RD32(it + 12 * i), r = RD32(k + 4);
+        if (r > 256 || RD32(k + 8) > 256 - r) { F_624e50_gen(c); return; }
+    }
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t k = RD32(it + 12 * i), r = RD32(k + 4), m = RD32(k + 8);
+        if (r != reg + n) {
+            if (n) { shader_consts(c, SET_VS_F, reg, data, n); data += 16 * n; }
+            reg = r; n = 0;
+        }
+        n += m;
+    }
+    if (n) shader_consts(c, SET_VS_F, reg, data, n);
+    c->esp += 4;
+}
+void F_624ed0_gen(CPU *c);
+void F_624ed0(CPU *c) {
+    uint32_t t = c->ecx, n = (RD32(t + 4) + 3) & ~3u, reg = RD32(t);
+    if (n > 224 || reg > 224 - n) { F_624ed0_gen(c); return; }
+    if (n) shader_consts(c, SET_PS_F, reg, RD32(t + 0x24), n);
+    c->esp += 4;
+}
+
+/* ---------- CRC-32 dos nomes ----------
+   0x5a29b0 (cdecl; dados, tamanho em 64 bits, crc inicial; sem inversões) anda
+   byte a byte numa tabela em 0x83c2a0. É o CRC-32 comum, que o processador faz
+   sozinho, 8 bytes por vez; só vale se a tabela for mesmo a padrão. */
+void F_5a29b0_gen(CPU *c);
+#ifdef __aarch64__
+#include <arm_acle.h>
+#include <sys/auxv.h>
+static int crc_std(void) {
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t v = i;
+        for (int k = 0; k < 8; k++) v = v >> 1 ^ (v & 1 ? 0xEDB88320u : 0);
+        if (RD32(0x83c2a0 + 4 * i) != v) return 0;
+    }
+    return getauxval(AT_HWCAP) >> 7 & 1;        /* HWCAP_CRC32 */
+}
+__attribute__((target("crc"))) static uint32_t crc_hw(uint32_t v, const uint8_t *p, uint64_t n) {
+    for (; n >= 8; n -= 8, p += 8) { uint64_t q; memcpy(&q, p, 8); v = __crc32d(v, q); }
+    for (; n; n--) v = __crc32b(v, *p++);
+    return v;
+}
+#endif
+void F_5a29b0(CPU *c) {
+#ifdef __aarch64__
+    static int ok = -1;
+    if (__builtin_expect(ok < 0, 0)) ok = crc_std();
+    uint32_t p = RD32(c->esp + 4), n = RD32(c->esp + 8);
+    if (ok && !RD32(c->esp + 12) && n <= 0u - p) {
+        c->eax = crc_hw(RD32(c->esp + 16), M + p, n);
+        c->ecx = c->edx = 0; c->esp += 4;
+        return;
+    }
+#endif
+    F_5a29b0_gen(c);
+}

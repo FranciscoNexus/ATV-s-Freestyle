@@ -14,7 +14,7 @@ index bbfaee0..2df63dd 100644
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index c451009..509330f 100644
+index c451009..8747596 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
 @@ -7573,12 +7573,40 @@ namespace dxvk {
@@ -82,6 +82,30 @@ index c451009..509330f 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
+@@ -7791,6 +7835,23 @@ namespace dxvk {
+ 
+     D3D9ConstantSets& constSet = m_consts[ProgramType];
+ 
++    // Games re-send the same matrices and light constants all the time. If the
++    // values did not change, the last uploaded buffer is still valid, so skip
++    // the dirty flag (and with it a new upload and a constant buffer rebind).
++    if constexpr (ConstantType == D3D9ConstantType::Float) {
++      if (StartRegister + Count <= constSet.maxChangedConstF) {
++        const auto& current = [this] () -> const auto& {
++          if constexpr (ProgramType == DxsoProgramTypes::VertexShader)
++            return m_state.vsConsts;
++          else
++            return m_state.psConsts;
++        }();
++
++        if (!std::memcmp(current->fConsts[StartRegister].data, pConstantData, Count * sizeof(Vector4)))
++          return D3D_OK;
++      }
++    }
++
+     if constexpr (ConstantType == D3D9ConstantType::Float) {
+       constSet.maxChangedConstF = std::max(constSet.maxChangedConstF, StartRegister + Count);
+     } else if constexpr (ConstantType == D3D9ConstantType::Int && ProgramType == DxsoProgramType::VertexShader) {
 diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
 index d1dfd39..7598052 100644
 --- a/src/d3d9/d3d9_device.h

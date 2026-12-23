@@ -39,6 +39,11 @@ static int use_a64;
 static uint8_t *blob;
 
 static void rec(CPU *c, uint32_t t) {
+    if (t == 0x7aa2e6 || t == 0x7aa2cc || t == 0x7aa2b0) {      /* _ftol2: o tradutor embute; a versão em C faz a conta aqui */
+        double v = c->st[c->top++];
+        uint64_t q = v >= -9223372036854775808.0 && v < 9223372036854775808.0 ? (uint64_t)(int64_t)v : 1ull << 63;
+        c->eax = (uint32_t)q; c->edx = (uint32_t)(q >> 32); c->esp += 4; return;
+    }
     if (getenv("DT_V")) fprintf(stderr, "[%d] rec %x esp %x\n", use_a64, t, c->esp);
     if (out->ncall < 64) { out->calls[out->ncall][0] = t; out->calls[out->ncall][1] = c->esp; }
     if (++out->ncall > 3000) { out->crashed = 3; siglongjmp(jb, 1); }   /* laço que não acaba com estado aleatório */
@@ -118,6 +123,8 @@ static uint32_t sum_mem(void) {
     return h;
 }
 static uint32_t rnd_state = 12345;
+/* sem NaN na memória: cópia direta de float mantém o conteúdo dele (como o x87); o C passa por double e troca pelo padrão */
+static uint32_t nn(uint32_t v) { return (v & 0x7F800000u) == 0x7F800000u ? v ^ 0x40000000u : v; }
 static uint32_t rnd(void) { rnd_state ^= rnd_state << 13; rnd_state ^= rnd_state >> 17; rnd_state ^= rnd_state << 5; return rnd_state; }
 
 static __attribute__((noinline)) void dbg_ready(uint32_t m) { __asm__ volatile("" :: "r"(m)); }   /* ponto de parada */
@@ -168,7 +175,7 @@ int main(int argc, char **argv) {
     fclose(ff);
     out = mmap(NULL, 2 * sizeof(Out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
-    xl_init(&X, M); X.is_func = is_func; X.tso = getenv("XL_TSO") != NULL;
+    xl_init(&X, M); X.is_func = is_func; X.tso = getenv("XL_TSO") != NULL; X.keep_ra = 1;
     X.code_lo[0] = 0x401000; X.code_hi[0] = 0x401000 + 0x3e4e04; X.code_lo[1] = 0x9d3000; X.code_hi[1] = 0x9d3000 + 0x46990; X.ncode = 2; X.img_lo = 0x400000; X.img_hi = 0x400000 + (uint32_t)n;
     X.jt = jt_lookup; load_jt(argv[3]);
     /* traduz as funções da parte */
@@ -214,10 +221,10 @@ int main(int argc, char **argv) {
             rnd_state = fa * 2654435761u + 1;
             CPU c0; memset(&c0, 0, sizeof c0);
             uint32_t *r = &c0.eax;
-            for (int k = 0; k < 8; k++) r[k] = (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd();
+            for (int k = 0; k < 8; k++) r[k] = (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : nn(rnd());
             c0.esp = STK + STKN / 2 + (rnd() & 0xFF0); c0.fcw = 0x27f; c0.top = FPU_TOP0; for (int k = 0; k < 128; k++) c0.st[k] = (int)rnd() * 1e-4;
-            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd());
-            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & 1) ? SCR + (rnd() % (SCRN - 64)) : rnd());
+            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : nn(rnd()));
+            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & 1) ? SCR + (rnd() % (SCRN - 64)) : nn(rnd()));
             int okb = 1;
             for (int v = 0; v < 2 && okb; v++) {
                 bt[v] = -1;
@@ -262,11 +269,11 @@ int main(int argc, char **argv) {
             uint32_t *r = &c0.eax;
             /* tentativas ímpares: quase só ponteiros válidos (menos quedas, mais código percorrido) */
             uint32_t pm = t & 1 ? 63 : 3, sm = t & 1 ? 63 : 1;
-            for (int k = 0; k < 8; k++) r[k] = (rnd() & pm) ? SCR + (rnd() % (SCRN - 64)) : rnd();
+            for (int k = 0; k < 8; k++) r[k] = (rnd() & pm) ? SCR + (rnd() % (SCRN - 64)) : nn(rnd());
             c0.esp = STK + STKN / 2 + (rnd() & 0xFF0);
             c0.fcw = 0x27f; c0.top = FPU_TOP0; for (int k = 0; k < 128; k++) c0.st[k] = (int)rnd() * 1e-4;
-            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & pm) ? SCR + (rnd() % (SCRN - 64)) : rnd());
-            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & sm) ? SCR + (rnd() % (SCRN - 64)) : rnd());
+            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & pm) ? SCR + (rnd() % (SCRN - 64)) : nn(rnd()));
+            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & sm) ? SCR + (rnd() % (SCRN - 64)) : nn(rnd()));
             Out res[2];
             for (int v = 0; v < 2; v++) {
                 memset(out, 0, sizeof *out);

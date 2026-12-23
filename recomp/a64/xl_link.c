@@ -1,5 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
+#include "../../runtime/cpu.h"
 #include "xl.h"
 
 const char *const XL_HELPER_NAMES[16] = { "add", "sub", "adc", "sbb", "and", "or", "xor", "inc", "dec", "neg",
@@ -63,11 +65,25 @@ static void finish(Xl *x) {
     if (x->nfuncs) while (k < 18 && (1u << k) * 16u < x->funcs[x->nfuncs - 1].addr - x->funcs[0].addr) k++;
     x->tab_n = 1u << k;
     x->l_disp = (uint32_t)c->n;
+    /* no módulo grande, antes, a tabelinha da thread (CPU.icall): cabe no L1 */
+    int ic = k >= 16; uint32_t j_miss = 0;
+    if (ic) {
+        a64(c, 0x4A402800u | 1u << 16 | 1u << 5 | 2);           /* eor w2, w1, w1, lsr #10 */
+        a_ubfmw(c, 2, 2, 4, 4 + XL_IC_BITS - 1);
+        a64(c, 0x8B000C00u | 2u << 16 | 19u << 5 | 2);          /* add x2, x19, x2, lsl #3 */
+        a_ldrx_i(c, 16, 2, (uint32_t)offsetof(CPU, icall));
+        a_cmpw(c, 16, 1);
+        j_miss = (uint32_t)c->n; a64(c, 0);
+        a64(c, 0xD360FC00u | 16u << 5 | 16);
+        a64(c, 0x8B000000u | 16u << 16 | 22u << 5 | 16); a_br(c, 16);
+        c->p[j_miss] = enc_bcond((int32_t)((uint32_t)c->n - j_miss), CC_NE);
+    }
     a_ubfmw(c, 16, 1, 4, 4 + k - 1);
     uint32_t p_adrp = (uint32_t)c->n; a64(c, 0);
     a64(c, 0xF8607800u | 16u << 16 | 17u << 5 | 16);            /* ldr x16, [x17, x16, lsl #3] */
     a_cmpw(c, 16, 1);
     a64(c, enc_bcond((int32_t)x->l_tr - (int32_t)c->n, CC_NE));
+    if (ic) a_strx_i(c, 16, 2, (uint32_t)offsetof(CPU, icall));
     a64(c, 0xD360FC00u | 16u << 5 | 16);                        /* lsr x16, x16, #32 */
     a64(c, 0x8B000000u | 16u << 16 | 22u << 5 | 16); a_br(c, 16);
     /* chamadas diretas; alvo fora do bloco (ou trocado pelo runtime): um toco por alvo */

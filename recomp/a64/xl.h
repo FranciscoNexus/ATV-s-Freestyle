@@ -28,6 +28,7 @@ struct Xl {
     int (*is_override)(Xl *, uint32_t);                               /* funções trocadas pelo runtime: sempre via rt_call */
     const char *err; uint32_t err_addr;
     int no_flagopt;                               /* 1 = sempre calcula os flags */
+    int keep_ra;                                  /* teste: grava o endereço de retorno também nas chamadas embutidas */
     int no_x87inline;                             /* 1 = x87 sempre pelos helpers */
     uint64_t *eaxm;                               /* funções que leem eax na entrada (cache) */
     int done; uint32_t l_enter, l_disp, l_tr, tab_n, tab_at;   /* xl_link: rotinas comuns e tabela de chamadas indiretas */
@@ -59,7 +60,7 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
 
 /* módulo inteiro (xl_build.c) */
 #define XL_CACHE_VER 1
-#define XL_REV "xl-25"   /* mude quando o tradutor mudar: invalida os caches */
+#define XL_REV "xl-26"   /* mude quando o tradutor mudar: invalida os caches */
 typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
 typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
 int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,

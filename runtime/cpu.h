@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#define XL_IC_BITS 9
 typedef struct CPU {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
     /* flags separadas (0 ou 1); pfres guarda o byte baixo do último
@@ -22,6 +23,10 @@ typedef struct CPU {
     uint32_t imp_data;   /* dado extra da função importada em andamento */
     int32_t wait_main;   /* 1 = thread que desenha (chama o Present): conta as esperas dela */
     int32_t wd_slot;     /* vaga no vigia + 1; 0 = ainda sem vaga */
+    /* últimos alvos de chamada indireta (tabelas virtuais) desta thread:
+       endereço | posição do código << 32. Só o código traduzido do Pure.exe usa;
+       a tabela completa tem 2 MB e quase toda consulta nela sai do cache. */
+    uint64_t icall[1u << XL_IC_BITS];
 } CPU;
 #define FPU_TOP0 64u
 
