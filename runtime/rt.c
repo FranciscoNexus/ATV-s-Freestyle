@@ -9,6 +9,7 @@
 #include <sys/syscall.h>
 #include <pthread.h>
 #include "rt.h"
+#include "fmod_safe.h"
 #include "diag.h"
 
 uint8_t *M;
@@ -396,20 +397,29 @@ void rt_call(CPU *c, uint32_t t) {
                devolve quando a vaga está vazia, e quem chamou já trata. */
             { 0x03214235u, 4, 0x36u },
         };
-        uint32_t ra = RD32(c->esp);
-        for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) {
+        uint32_t ra = RD32(c->esp), args = 0, res = 0; int safe = 0;
+        for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) { safe = 1; args = SAFE[i][1]; res = SAFE[i][2]; }
+        if (!safe && ra >= 0x03000000u && ra < 0x03300000u) {
+            /* os outros pontos do FMOD com a mesma forma (tabela em ordem) */
+            int lo = 0, hi = (int)(sizeof FMOD_SAFE / sizeof FMOD_SAFE[0]);
+            while (lo < hi) { int m = (lo + hi) / 2; if (FMOD_SAFE[m].ra < ra) lo = m + 1; else hi = m; }
+            if (lo < (int)(sizeof FMOD_SAFE / sizeof FMOD_SAFE[0]) && FMOD_SAFE[lo].ra == ra) { safe = 1; args = FMOD_SAFE[lo].args; res = FMOD_SAFE[lo].eax; }
+        }
+        if (safe) {
             static _Atomic unsigned nsafe;
             unsigned k = nsafe++;
             if (k < 5 || (k & (k - 1)) == 0)
             {
                 char st[160]; rt_stack_brief(c->esp, st, sizeof st);
-                char w1[200], w2[200];
+                char w1[200], w2[200], hd[200];
+                void rt_heap_describe(uint32_t a, char *out, size_t n);
+                rt_heap_describe(c->ecx, hd, sizeof hd);
                 rt_free_who(c->ecx, w1, sizeof w1); rt_free_who(RD32(c->esp + 4), w2, sizeof w2);
-                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x, [esp+4] 0x%08x, thread %d); pulado, vez %u | pilha:%s%s%s",
-                     t, ra, c->ecx, RD32(c->esp + 4), c->thread_id, k + 1, st, w1, w2);
+                diag("som", "efeito de som já apagado no mixer (alvo 0x%08x, ret 0x%08x, objeto 0x%08x, [esp+4] 0x%08x, thread %d); pulado, vez %u | pilha:%s%s%s | heap: %s",
+                     t, ra, c->ecx, RD32(c->esp + 4), c->thread_id, k + 1, st, w1, w2, hd);
             }
-            c->esp += 4 + SAFE[i][1];
-            c->eax = SAFE[i][2];
+            c->esp += 4 + args;
+            c->eax = res;
             return;
         }
         fprintf(stderr, "[rt] sem função no endereço 0x%08x (esp=0x%08x, ret=0x%08x)\n",
@@ -440,6 +450,8 @@ void rt_call(CPU *c, uint32_t t) {
             char h[256]; uint32_t o1 = RD32(c->esp + 4);
             rt_heap_describe(o1, h, sizeof h);
             diag("falha", "  heap: %s; embrulho D3D: %d", h, rt_d3d_guest_state(o1));
+            rt_heap_describe(c->ecx, h, sizeof h);
+            diag("falha", "  heap de ecx 0x%08x: %s", c->ecx, h);
         }
         /* fecha sem rodar os destrutores (com as outras threads ainda vivas
            eles travavam em mutex já destruído) e tira o app dos recentes */
