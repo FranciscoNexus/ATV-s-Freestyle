@@ -16,10 +16,32 @@ index bbfaee0..d49d03e 100644
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index c451009..f890693 100644
+index c451009..8b4b3a4 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
-@@ -3589,6 +3589,14 @@ namespace dxvk {
+@@ -1660,9 +1660,9 @@ namespace dxvk {
+     if (m_state.renderTargets[RenderTargetIndex] == rt)
+       return D3D_OK;
+ 
+-    // Do a strong flush if the first render target is changed.
++    // ATV's Freestyle: era ImplicitStrongHint (envio a cada 3 blocos de comandos)
+     ConsiderFlush(RenderTargetIndex == 0
+-      ? GpuFlushType::ImplicitStrongHint
++      ? GpuFlushType::ImplicitMediumHint
+       : GpuFlushType::ImplicitWeakHint);
+     m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
+ 
+@@ -1804,7 +1804,8 @@ namespace dxvk {
+     if (unlikely(!m_flags.test(D3D9DeviceFlag::InScene)))
+       return D3DERR_INVALIDCALL;
+ 
+-    ConsiderFlush(GpuFlushType::ImplicitStrongHint);
++    // ATV's Freestyle: era ImplicitStrongHint; o Present vem logo depois e já envia
++    ConsiderFlush(GpuFlushType::ImplicitWeakHint);
+ 
+     m_flags.clr(D3D9DeviceFlag::InScene);
+ 
+@@ -3589,6 +3590,14 @@ namespace dxvk {
      auto& vbo = m_state.vertexBuffers[StreamNumber];
      bool needsUpdate = vbo.vertexBuffer != buffer;
  
@@ -34,7 +56,7 @@ index c451009..f890693 100644
      if (needsUpdate)
        vbo.vertexBuffer = buffer;
  
-@@ -3618,8 +3626,18 @@ namespace dxvk {
+@@ -3618,8 +3627,18 @@ namespace dxvk {
        vbo.offset = 0;
      }
  
@@ -54,7 +76,7 @@ index c451009..f890693 100644
  
      return D3D_OK;
    }
-@@ -7573,12 +7591,40 @@ namespace dxvk {
+@@ -7573,12 +7592,40 @@ namespace dxvk {
        if (UseProgrammableVS())
          vertexShader = m_state.vertexShader;
  
@@ -96,7 +118,7 @@ index c451009..f890693 100644
        ] (DxvkContext* ctx) {
          cIaState.streamsInstanced = cStreamsInstanced;
          cIaState.streamsUsed      = 0;
-@@ -7614,6 +7660,22 @@ namespace dxvk {
+@@ -7614,6 +7661,22 @@ namespace dxvk {
                attrib.binding = uint32_t(element.Stream);
                attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
                attrib.offset  = element.Offset;
@@ -119,7 +141,7 @@ index c451009..f890693 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
-@@ -7791,6 +7853,23 @@ namespace dxvk {
+@@ -7791,6 +7854,23 @@ namespace dxvk {
  
      D3D9ConstantSets& constSet = m_consts[ProgramType];
  
@@ -1147,6 +1169,23 @@ index 1bb64db..2cd4675 100644
      
    };
  
+diff --git a/src/util/util_flush.cpp b/src/util/util_flush.cpp
+index 17d2669..8fa0d44 100644
+--- a/src/util/util_flush.cpp
++++ b/src/util/util_flush.cpp
+@@ -49,7 +49,11 @@ namespace dxvk {
+       case GpuFlushType::ImplicitWeakHint: {
+         // Aim for a higher number of chunks per submission with
+         // a weak hint in order to avoid submitting too often.
+-        if (chunkCount < 2 * minChunkCount)
++        // ATV's Freestyle: aqui quem segura o quadro é o processador, e cada
++        // envio acorda duas threads e o driver. Espera mais trabalho e prefere
++        // a troca de alvo (medium): no meio de um passo (weak) o envio parte o
++        // passo em dois, e a placa do celular guarda e relê a imagem inteira.
++        if (chunkCount < (flushType == GpuFlushType::ImplicitWeakHint ? 8 : 4) * minChunkCount)
+           return false;
+ 
+         // Actual heuristic is shared with synchronization commands
 diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
 index 17e9b62..1de4f44 100644
 --- a/src/vulkan/vulkan_loader.cpp
@@ -1220,19 +1259,3 @@ index e0c48fd..4b120da 100644
      return SDL_Vulkan_CreateSurface(window, instance, pSurface)
           ? VK_SUCCESS
           : VK_ERROR_OUT_OF_HOST_MEMORY;
-diff --git a/src/util/util_flush.cpp b/src/util/util_flush.cpp
-index 17d2669..397eaa8 100644
---- a/src/util/util_flush.cpp
-+++ b/src/util/util_flush.cpp
-@@ -49,7 +49,10 @@ namespace dxvk {
-       case GpuFlushType::ImplicitWeakHint: {
-         // Aim for a higher number of chunks per submission with
-         // a weak hint in order to avoid submitting too often.
--        if (chunkCount < 2 * minChunkCount)
-+        // ATV's Freestyle: 4 em vez de 2. Aqui quem segura o quadro é o
-+        // processador, e cada envio acorda duas threads e o driver: metade
-+        // dos envios esquenta menos e não muda o FPS.
-+        if (chunkCount < 4 * minChunkCount)
-           return false;
- 
-         // Actual heuristic is shared with synchronization commands

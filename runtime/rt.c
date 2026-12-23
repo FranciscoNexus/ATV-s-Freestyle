@@ -815,6 +815,16 @@ void rt_cpu_init(CPU *c, uint32_t stack_size) {
     c->top = FPU_TOP0;
 }
 
+/* A thread terminou: pilha, TEB e array TLS voltam para o alocador, como no
+   Windows (passam pela quarentena). Sem isto cada thread encerrada deixava
+   mais de 1 MB preso, e o jogo cria umas 20 por corrida. */
+void rt_cpu_done(CPU *c) {
+    const uint32_t teb = c->fs_base;
+    if (!teb) return;
+    rt_vfree(RD32(teb + 0x2C)); rt_vfree(RD32(teb + 0x08)); rt_vfree(teb);
+    c->fs_base = 0;
+}
+
 /* Memória do jogo: 4 GB, com 64 KB a mais em cada ponta espelhando a outra
    ponta. O código traduzido soma deslocamentos pequenos em 64 bits (sem dar a
    volta nos 4 GB); com o espelho, um ponteiro inválido perto da borda lê e

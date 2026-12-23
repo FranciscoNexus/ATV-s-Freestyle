@@ -645,6 +645,7 @@ static void k_CloseHandle(CPU *c) {
 /* threads */
 typedef struct { CPU *c; uint32_t fn, arg; Handle *h; } ThreadStart;
 static __thread Handle *cur_thread_h;
+static __thread ThreadStart *cur_ts;
 static __thread uint32_t wd_fn;
 static void wd_leave(CPU *c);
 /* mutexes que a thread ainda segurava ficam "abandonados": no Windows a próxima
@@ -660,6 +661,13 @@ static void release_abandoned(int tid) {
         }
         pthread_mutex_unlock(&m->mu);
     }
+}
+/* última coisa que uma thread do jogo faz, depois de avisar que terminou */
+static void thread_release(void) {
+    ThreadStart *ts = cur_ts;
+    if (!ts) return;
+    cur_ts = NULL; cur_cpu = NULL;
+    rt_cpu_done(ts->c); free(ts->c); free(ts);
 }
 extern void perf_game_thread(int on) __attribute__((weak));
 static void thread_finish(Handle *h, uint32_t code) {
@@ -678,19 +686,19 @@ static void thread_finish(Handle *h, uint32_t code) {
 static void k_ExitThread(CPU *c) {
     if (!cur_thread_h) { fprintf(stderr, "[rt] ExitThread na thread principal\n"); exit((int)ARG(0)); }
     thread_finish(cur_thread_h, ARG(0));
+    thread_release();
     pthread_exit(NULL);
 }
 static void *thread_main(void *p) {
     ThreadStart *ts = p;
     cur_cpu = ts->c;
-    cur_thread_h = ts->h;
+    cur_thread_h = ts->h; cur_ts = ts;
     wd_fn = ts->fn;
     if (perf_game_thread && ts->fn < 0x03000000u) perf_game_thread(1);   /* auxiliar do jogo (não do FMOD) */
     uint32_t args[1] = { ts->arg };
     uint32_t r = rt_guest_call(ts->c, ts->fn, 1, args);
-    Handle *h = ts->h;
-    free(ts);
-    thread_finish(h, r);
+    thread_finish(ts->h, r);
+    thread_release();
     return NULL;
 }
 static uint32_t spawn(uint32_t fn, uint32_t arg, uint32_t stack, uint32_t tid_out) {
@@ -708,7 +716,7 @@ static uint32_t spawn(uint32_t fn, uint32_t arg, uint32_t stack, uint32_t tid_ou
     pthread_attr_destroy(&at);
     if (e) {
         diag("falha", "não consegui criar a thread fn=0x%08x (erro %d)", fn, e);
-        ts->h->signaled = 1; free(ts); /* a espera por ela não trava */
+        ts->h->signaled = 1; rt_cpu_done(ts->c); free(ts->c); free(ts); /* a espera por ela não trava */
         last_error = 8; return 0;
     }
     return h;
@@ -1853,6 +1861,7 @@ static pthread_mutex_t wd_mu = PTHREAD_MUTEX_INITIALIZER;
 extern volatile int g_frozen __attribute__((weak));
 static void wd_dump(const char *why) {
     diag("trava", "%s; threads:", why);
+    pthread_mutex_lock(&wd_mu);      /* quem termina espera o retrato: a memória da thread some depois de wd_leave */
     for (int i = 0; i < wd_n; i++) {
         struct WdThread *t = &wd[i];
         if (!t->c) continue; /* vaga de thread que já terminou */
@@ -1877,6 +1886,7 @@ static void wd_dump(const char *why) {
             diag("trava", "    registradores: eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x",
                  c->eax, c->ebx, c->ecx, c->edx, c->esi, c->edi, c->ebp, c->esp);
     }
+    pthread_mutex_unlock(&wd_mu);
 }
 /* uma vez, com o jogo já em andamento: quanto da memória está em páginas de 2 MB */
 static void huge_report(void) {

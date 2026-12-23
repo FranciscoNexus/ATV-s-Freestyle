@@ -88,8 +88,11 @@ static std::atomic<std::atomic<Obj *> *> g_objtab[OBJ_CHUNKS];
 static std::atomic<uint32_t> g_nobjs{0};
 static inline Obj *obj_at(uint32_t id) {
     if (id >= OBJ_CHUNK * OBJ_CHUNKS) return nullptr;
-    std::atomic<Obj *> *t = g_objtab[id / OBJ_CHUNK].load(std::memory_order_acquire);
-    return t ? t[id % OBJ_CHUNK].load(std::memory_order_acquire) : nullptr;
+    /* sem "acquire": cada leitura usa o ponteiro da anterior, e isso o ARM já
+       mantém em ordem. Com ele, o processador parava a cada chamada gráfica
+       até a memória responder (1,4% de todo o processador na corrida). */
+    std::atomic<Obj *> *t = g_objtab[id / OBJ_CHUNK].load(std::memory_order_relaxed);
+    return t ? t[id % OBJ_CHUNK].load(std::memory_order_relaxed) : nullptr;
 }
 /* com OBJLOCK */
 static uint32_t obj_add(Obj *o) {
