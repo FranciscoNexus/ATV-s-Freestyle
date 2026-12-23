@@ -82,6 +82,71 @@ index c451009..509330f 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index d1dfd39..7598052 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1014,6 +1014,11 @@ namespace dxvk {
+       return m_multithread.AcquireLock();
+     }
+ 
++    // ATV: device lock gets cheap for the thread that presents
++    void PreferThisThread() {
++      m_multithread.PreferThisThread();
++    }
++
+     const D3D9Options* GetOptions() const {
+       return &m_d3d9Options;
+     }
+diff --git a/src/d3d9/d3d9_multithread.h b/src/d3d9/d3d9_multithread.h
+index f91857b..e8f8ec8 100644
+--- a/src/d3d9/d3d9_multithread.h
++++ b/src/d3d9/d3d9_multithread.h
+@@ -2,6 +2,8 @@
+ 
+ #include "d3d9_include.h"
+ 
++#include "../util/sync/sync_biased.h"
++
+ namespace dxvk {
+ 
+   /**
+@@ -19,7 +21,7 @@ namespace dxvk {
+     D3D9DeviceLock()
+       : m_mutex(nullptr) { }
+ 
+-    D3D9DeviceLock(sync::RecursiveSpinlock& mutex)
++    D3D9DeviceLock(sync::BiasedLock& mutex)
+       : m_mutex(&mutex) {
+       mutex.lock();
+     }
+@@ -45,7 +47,7 @@ namespace dxvk {
+ 
+   private:
+ 
+-    sync::RecursiveSpinlock* m_mutex;
++    sync::BiasedLock* m_mutex;
+ 
+   };
+ 
+@@ -66,11 +68,16 @@ namespace dxvk {
+         : D3D9DeviceLock();
+     }
+ 
++    // ATV: the calling thread is the one that presents
++    void PreferThisThread() {
++      m_mutex.prefer();
++    }
++
+   private:
+ 
+     BOOL            m_protected;
+ 
+-    sync::RecursiveSpinlock m_mutex;
++    sync::BiasedLock m_mutex;
+ 
+   };
+ 
 diff --git a/src/d3d9/d3d9_spec_constants.h b/src/d3d9/d3d9_spec_constants.h
 index 8732d7c..4ec07c0 100644
 --- a/src/d3d9/d3d9_spec_constants.h
@@ -113,7 +178,7 @@ index 8732d7c..4ec07c0 100644
  
      template <D3D9SpecConstantId Id, typename T>
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index f58b2e6..7eee615 100644
+index f58b2e6..474816a 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -5,6 +5,8 @@
@@ -125,7 +190,16 @@ index f58b2e6..7eee615 100644
  namespace dxvk {
  
    static uint16_t MapGammaControlPoint(float x) {
-@@ -910,6 +912,13 @@ namespace dxvk {
+@@ -109,6 +111,8 @@ namespace dxvk {
+           HWND     hDestWindowOverride,
+     const RGNDATA* pDirtyRegion,
+           DWORD    dwFlags) {
++    m_parent->PreferThisThread();
++
+     D3D9DeviceLock lock = m_parent->LockDevice();
+ 
+     m_parent->SetMostRecentlyUsedSwapchain(this);
+@@ -910,6 +914,13 @@ namespace dxvk {
  
      SyncFrameLatency();
  
@@ -139,7 +213,7 @@ index f58b2e6..7eee615 100644
      DxvkLatencyStats latencyStats = { };
  
      if (m_latencyTracker && status == VK_SUCCESS) {
-@@ -1112,6 +1121,7 @@ namespace dxvk {
+@@ -1112,6 +1123,7 @@ namespace dxvk {
  
      if (frameRateOption == 0.0 && SyncInterval) {
        bool engageLimiter = SyncInterval > 1u || m_monitor ||
@@ -571,6 +645,220 @@ index ac07d05..e549f70 100644
  
    o_color = composite_image(o_color);
    o_color = sc_rgb_to_output(o_color);
+diff --git a/src/util/meson.build b/src/util/meson.build
+index b064fee..8185ecf 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -22,6 +22,7 @@ util_src = files([
+   'sha1/sha1.c',
+   'sha1/sha1_util.cpp',
+ 
++  'sync/sync_biased.cpp',
+   'sync/sync_recursive.cpp',
+ ])
+ 
+diff --git a/src/util/sync/sync_biased.cpp b/src/util/sync/sync_biased.cpp
+new file mode 100644
+index 0000000..2a5b1a4
+--- /dev/null
++++ b/src/util/sync/sync_biased.cpp
+@@ -0,0 +1,87 @@
++#include "sync_biased.h"
++
++#if defined(__linux__) && (defined(__aarch64__) || defined(__x86_64__))
++#include <sys/syscall.h>
++#include <unistd.h>
++#include <time.h>
++#define ATV_HAS_BIAS 1
++#endif
++
++namespace dxvk::sync {
++
++#ifdef ATV_HAS_BIAS
++
++  // Values from linux/membarrier.h, missing in some NDK headers
++  constexpr int MbQuery             = 0;
++  constexpr int MbExpedited         = 1 << 3;
++  constexpr int MbRegisterExpedited = 1 << 4;
++
++  static int membarrier(int cmd) {
++    return int(syscall(__NR_membarrier, cmd, 0));
++  }
++
++
++  void BiasedLock::preferSlow() {
++    int cmds = membarrier(MbQuery);
++
++    if (cmds < 0 || !(cmds & MbExpedited) || membarrier(MbRegisterExpedited))
++      return;
++
++    uintptr_t expected = 0u;
++    m_owner.compare_exchange_strong(expected, self(), std::memory_order_acq_rel);
++  }
++
++
++  void BiasedLock::lockSlow() {
++    m_slow.lock();
++
++    if (m_slowDepth++)
++      return;
++
++    if (m_owner.load(std::memory_order_relaxed) == self()) {
++      m_quiet += 1;
++      return;
++    }
++
++    m_quiet = 0;
++
++    if (m_biased.load(std::memory_order_relaxed)) {
++      // From here on the preferred thread either sees the mode turned off,
++      // or its m_depth is visible to us and we wait for it to leave
++      m_biased.store(0, std::memory_order_seq_cst);
++      membarrier(MbExpedited);
++
++      for (uint32_t i = 0; m_depth.load(std::memory_order_acquire); i++) {
++        if (i < 200) {
++          #if defined(__aarch64__)
++          __asm__ __volatile__ ("yield");
++          #endif
++        } else {
++          timespec ts = { 0, 50000 };
++          nanosleep(&ts, nullptr);
++        }
++      }
++    }
++  }
++
++
++  void BiasedLock::unlockSlow() {
++    if (!--m_slowDepth) {
++      if (m_quiet >= QuietCount && m_owner.load(std::memory_order_relaxed) == self()) {
++        m_quiet = 0;
++        m_biased.store(1, std::memory_order_release);
++      }
++    }
++
++    m_slow.unlock();
++  }
++
++#else
++
++  void BiasedLock::preferSlow() { }
++  void BiasedLock::lockSlow() { m_slow.lock(); }
++  void BiasedLock::unlockSlow() { m_slow.unlock(); }
++
++#endif
++
++}
+diff --git a/src/util/sync/sync_biased.h b/src/util/sync/sync_biased.h
+new file mode 100644
+index 0000000..a88a9d0
+--- /dev/null
++++ b/src/util/sync/sync_biased.h
+@@ -0,0 +1,103 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++
++#include "../util_likely.h"
++
++#include "sync_recursive.h"
++
++namespace dxvk::sync {
++
++  /**
++   * \brief Recursive lock with a preferred thread
++   *
++   * ATV's Freestyle: the game creates a multithreaded device, but only the
++   * thread that presents uses it while racing, tens of thousands of times per
++   * frame. An uncontended atomic lock/unlock pair was costing that thread
++   * around 10% of the frame. Here the preferred thread enters and leaves with
++   * plain loads and stores. Any other thread that needs the device first turns
++   * that mode off and issues an expedited membarrier, which makes the cheap
++   * store/load pair of the preferred thread safe (asymmetric Dekker), then
++   * everybody uses the regular lock. The mode comes back once the preferred
++   * thread takes the regular lock many times in a row with nobody else around.
++   *
++   * The preferred thread is chosen once (first present) and never changes.
++   * Without membarrier support this is just the regular lock.
++   */
++  class BiasedLock {
++    // Uncontended slow-path acquisitions before going back to the cheap mode
++    static constexpr uint32_t QuietCount = 512;
++  public:
++
++    void lock() {
++      if (likely(m_owner.load(std::memory_order_relaxed) == self())) {
++        uint32_t depth = m_depth.load(std::memory_order_relaxed);
++
++        if (depth) {
++          m_depth.store(depth + 1, std::memory_order_relaxed);
++          return;
++        }
++
++        if (likely(m_biased.load(std::memory_order_relaxed))) {
++          m_depth.store(1, std::memory_order_relaxed);
++          std::atomic_signal_fence(std::memory_order_seq_cst);
++
++          if (likely(m_biased.load(std::memory_order_acquire)))
++            return;
++
++          m_depth.store(0, std::memory_order_release);
++        }
++      }
++
++      lockSlow();
++    }
++
++    void unlock() {
++      if (likely(m_owner.load(std::memory_order_relaxed) == self())) {
++        uint32_t depth = m_depth.load(std::memory_order_relaxed);
++
++        if (likely(depth)) {
++          m_depth.store(depth - 1, std::memory_order_release);
++          return;
++        }
++      }
++
++      unlockSlow();
++    }
++
++    /** \brief Makes the calling thread the preferred one, if there is none yet */
++    void prefer() {
++      if (unlikely(!m_owner.load(std::memory_order_relaxed)))
++        preferSlow();
++    }
++
++  private:
++
++    // Written by the preferred thread only, away from everything else
++    alignas(128) std::atomic<uint32_t>  m_depth  = { 0u };
++
++    // Almost read-only
++    alignas(128) std::atomic<uintptr_t> m_owner  = { 0u };
++    std::atomic<uint32_t>               m_biased = { 0u };
++
++    // Regular lock; the counters are protected by it
++    alignas(128) RecursiveSpinlock      m_slow;
++    uint32_t                            m_slowDepth = 0u;
++    uint32_t                            m_quiet     = 0u;
++
++    void lockSlow();
++    void unlockSlow();
++    void preferSlow();
++
++    static uintptr_t self() {
++      #if defined(__linux__) && (defined(__aarch64__) || defined(__x86_64__))
++      return reinterpret_cast<uintptr_t>(__builtin_thread_pointer());
++      #else
++      return 1u; // never matches: preferSlow does nothing there
++      #endif
++    }
++
++  };
++
++}
 diff --git a/src/util/sync/sync_recursive.cpp b/src/util/sync/sync_recursive.cpp
 index 85af613..5253a4d 100644
 --- a/src/util/sync/sync_recursive.cpp
