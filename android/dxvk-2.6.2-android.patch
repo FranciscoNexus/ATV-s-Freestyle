@@ -14,10 +14,45 @@ index bbfaee0..2df63dd 100644
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index c451009..8747596 100644
+index c451009..f890693 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
-@@ -7573,12 +7573,40 @@ namespace dxvk {
+@@ -3589,6 +3589,14 @@ namespace dxvk {
+     auto& vbo = m_state.vertexBuffers[StreamNumber];
+     bool needsUpdate = vbo.vertexBuffer != buffer;
+ 
++    // Moving inside the buffer that is already bound: only send the new range.
++    // This saves two atomic reference count updates on a cache line that is
++    // shared with the CS thread.
++    bool rangeOnly = !needsUpdate && buffer != nullptr
++      && !buffer->GetCommonBuffer()->DoPerDrawUpload() && !CanOnlySWVP()
++      && vbo.offset < buffer->GetCommonBuffer()->Desc()->Size
++      && OffsetInBytes < buffer->GetCommonBuffer()->Desc()->Size;
++
+     if (needsUpdate)
+       vbo.vertexBuffer = buffer;
+ 
+@@ -3618,8 +3626,18 @@ namespace dxvk {
+       vbo.offset = 0;
+     }
+ 
+-    if (needsUpdate)
++    if (needsUpdate && rangeOnly) {
++      EmitCs([
++        cSlotId = StreamNumber,
++        cOffset = OffsetInBytes,
++        cLength = buffer->GetCommonBuffer()->Desc()->Size - OffsetInBytes,
++        cStride = Stride
++      ] (DxvkContext* ctx) {
++        ctx->bindVertexBufferRange(cSlotId, cOffset, cLength, cStride);
++      });
++    } else if (needsUpdate) {
+       BindVertexBuffer(StreamNumber, buffer, OffsetInBytes, Stride);
++    }
+ 
+     return D3D_OK;
+   }
+@@ -7573,12 +7591,40 @@ namespace dxvk {
        if (UseProgrammableVS())
          vertexShader = m_state.vertexShader;
  
@@ -59,7 +94,7 @@ index c451009..8747596 100644
        ] (DxvkContext* ctx) {
          cIaState.streamsInstanced = cStreamsInstanced;
          cIaState.streamsUsed      = 0;
-@@ -7614,6 +7642,22 @@ namespace dxvk {
+@@ -7614,6 +7660,22 @@ namespace dxvk {
                attrib.binding = uint32_t(element.Stream);
                attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
                attrib.offset  = element.Offset;
@@ -82,7 +117,7 @@ index c451009..8747596 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
-@@ -7791,6 +7835,23 @@ namespace dxvk {
+@@ -7791,6 +7853,23 @@ namespace dxvk {
  
      D3D9ConstantSets& constSet = m_consts[ProgramType];
  
