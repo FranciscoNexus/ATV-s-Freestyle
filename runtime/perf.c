@@ -98,11 +98,24 @@ static void hint_close(void) {
     g_sess = g_sess_cs = NULL;
 }
 
+/* ---- Medição de economia (só nas versões de teste) ----
+   O que gasta menos bateria com o mesmo FPS só o celular responde. Durante a
+   corrida, a cada ECO_BLOCK s, troca entre quatro jeitos de pedir desempenho ao
+   sistema; o consumo de cada trecho sai do hud.csv. Intercalados, o celular
+   esquentar aos poucos pesa igual em todos. Imagem e som não mudam.
+   ATV_NOECO=1 desliga. */
+enum { ECO_BASE, ECO_MAIN_HINT, ECO_NO_HINT, ECO_BIG, ECO_N };
+enum { ECO_BLOCK = 20 };
+static const char *const ECO_NAME[ECO_N] = {
+    "0 normal", "1 dica só na principal", "2 sem dica", "3 principal nos núcleos médios" };
+static int g_eco;
+
 static void start(double hz) {
     int32_t self = (int32_t)syscall(SYS_gettid), cs = find_thread("dxvk-cs"), tids[33];
     int n = 0;
     tids[n++] = self;
-    for (int i = 0; i < 32; i++) { int32_t t = g_aux[i]; if (t && t != self) tids[n++] = t; }
+    if (g_eco == ECO_MAIN_HINT) cs = 0;
+    else for (int i = 0; i < 32; i++) { int32_t t = g_aux[i]; if (t && t != self) tids[n++] = t; }
     cpu_set_t set;
     int nb = big_mask(&set);
     if (nb > 0 && nb < CPU_SETSIZE) {
@@ -111,6 +124,7 @@ static void start(double hz) {
         diag("ritmo", "núcleos grandes: %d (jogo %s, dxvk-cs %s)", nb, ok1 ? "ok" : "recusado", ok2 ? "ok" : cs ? "recusado" : "não achada");
     }
     hint_close();
+    if (g_eco == ECO_NO_HINT) return;
     void *mgr = ph_get ? ph_get() : NULL;
     g_target = (int64_t)(1e9 / (hz > 20 ? hz : 60));
     if (mgr && ph_create) {
@@ -131,6 +145,7 @@ typedef struct { int32_t tid; uint64_t ticks; int where; char comm[16]; int pct;
 static TInfo g_ti[96];
 static int g_nti, g_ncpu;
 static cpu_set_t g_prime, g_bigs;
+static const cpu_set_t *main_set(void) { return g_eco == ECO_BIG ? &g_bigs : &g_prime; }   /* onde a principal fica */
 static int64_t g_aff_last, g_aff_diag;
 
 static void aff_init(void) {
@@ -219,7 +234,7 @@ static void aff_tick(int64_t t) {
         else if (tid == getpid() || !strcmp(x->comm, "RenderThread")) continue;   /* interface do app: o sistema escolhe, os pequenos gastam menos */
         else if (x->pct >= 8 || is_aux(tid)) want = 2;
         else continue;
-        cpu_set_t *set = want == 1 ? &g_prime : &g_bigs;
+        const cpu_set_t *set = want == 1 ? main_set() : &g_bigs;
         /* confere de verdade a cada segundo: o HyperOS troca o cpuset do app
            (primeiro/segundo plano, economia, temperatura) e isso apaga a
            afinidade que demos; guardar "já fiz" não basta */
@@ -283,7 +298,7 @@ static int g_undo_total;
 static void aff_main_check(int where) {
     if (g_aff < 0) return;
     cpu_set_t cur; CPU_ZERO(&cur);
-    if (sched_getaffinity(0, sizeof cur, &cur) != 0 || CPU_EQUAL(&cur, &g_prime)) return;
+    if (sched_getaffinity(0, sizeof cur, &cur) != 0 || CPU_EQUAL(&cur, main_set())) return;
     g_aff_where[where]++; g_undo_total++;
     /* que núcleos o sistema impôs (cada conjunto diferente uma vez) */
     unsigned m = 0;
@@ -292,11 +307,11 @@ static void aff_main_check(int where) {
     int known = 0;
     for (int i = 0; i < ns; i++) if (seen[i] == m) known = 1;
     if (!known && ns < 8) { seen[ns++] = m; diag("núcleos", "o sistema impôs à thread principal os núcleos 0x%02x", m); }
-    if (sched_setaffinity(0, sizeof g_prime, &g_prime) != 0) {
+    if (sched_setaffinity(0, sizeof g_prime, main_set()) != 0) {
         static int once; if (!once) { once = 1; diag("núcleos", "o sistema recusou devolver a thread principal ao núcleo mais forte"); }
         return;
     }
-    if (sched_getaffinity(0, sizeof cur, &cur) == 0 && !CPU_EQUAL(&cur, &g_prime)) g_aff_where[AF_SET]++;
+    if (sched_getaffinity(0, sizeof cur, &cur) == 0 && !CPU_EQUAL(&cur, main_set())) g_aff_where[AF_SET]++;
 }
 
 /* ---- Piso de desempenho da thread principal (uclamp) ----
@@ -349,10 +364,11 @@ static void uclamp_tick(void) {
    principal não foi identificado. Uma vez por abertura, se numa corrida a máscara
    se perde em mais da metade dos quadros, a dica é fechada por 10 s: se as perdas
    caem a menos de um quinto, a culpa é dela e ela fica fechada; senão volta. */
-static int g_hint_off;
+static int g_hint_off, g_trial_done;
 static void hint_trial(int64_t t, double hz) {
     static int st, n0, u0; static int64_t t0; static double before;
     static int frames; frames++;
+    g_trial_done = st == 3;
     if (st == 3 || g_aff < 0 || (st == 0 && !g_sess)) return;
     if (!racing()) {              /* saiu da corrida no meio: recomeça na próxima */
         if (st == 2) { g_hint_off = 0; start(hz); }
@@ -396,6 +412,32 @@ static void cs_report(int64_t t) {
     ph_report(g_sess_cs, busy > 100000 ? busy : 100000);   /* zero ou negativo é recusado */
 }
 
+/* troca de trecho; fora da corrida vale o normal e a sequência continua na próxima */
+static void eco_set(int m, double hz) {
+    if (m == g_eco) return;
+    g_eco = m;
+    if (g_aff >= 0) sched_setaffinity(0, sizeof g_prime, main_set());
+    start(hz);
+}
+static void eco_tick(int64_t t, double hz) {
+    static int off = -1, next, frames; static int64_t t0;
+    if (off < 0) off = getenv("ATV_NOECO") != NULL;
+    if (off || !g_trial_done || g_hint_off || g_aff < 0) return;
+    frames++;
+    const int in = racing();
+    if (t0 && (!in || t - t0 >= ECO_BLOCK * 1000000000ll)) {
+        double s = (t - t0) / 1e9;
+        diag("economia", "fim do modo %s: %.1f s, %.1f fps", ECO_NAME[g_eco], s, frames / s);
+        t0 = 0;
+        if (!in) eco_set(ECO_BASE, hz);
+    }
+    if (in && !t0) {
+        eco_set(next, hz); next = (next + 1) % ECO_N;
+        t0 = t; frames = 0;
+        diag("economia", "começo do modo %s", ECO_NAME[g_eco]);
+    }
+}
+
 /* chamado logo antes do Present (fim do trabalho do quadro) */
 void perf_frame_end(double hz) {
     aff_start();
@@ -427,10 +469,11 @@ void perf_frame_end(double hz) {
     /* as auxiliares nascem no carregamento da fase: na largada a dica é refeita com elas */
     if (g_state == 2) {
         static int was; int r = racing();
-        if (r && !was && !g_hint_off && g_sess) start(hz);
+        if (r && !was && !g_hint_off && g_sess) start(hz);   /* aqui o modo é sempre o normal */
         was = r;
     }
     if (g_state == 2) hint_trial(t, hz);
+    if (g_state == 2) eco_tick(t, hz);
     if (g_state == 2 && g_sess && g_work0) {
         int64_t w = t - g_work0;
         if (w > 0 && w < 1000000000ll) ph_report(g_sess, w);
