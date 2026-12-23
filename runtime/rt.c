@@ -139,12 +139,14 @@ void rt_vfree(uint32_t a) {
 }
 
 /* ---- quem escreve em memória já devolvida? ----
-   Enquanto um bloco de 4 KB ou mais está na quarentena, as páginas dele ficam
+   Enquanto um bloco de 32 KB ou mais está na quarentena (os objetos do som
+   zerados estavam sempre no lugar de um desses), as páginas dele ficam
    só para leitura. Uma escrita tardia cai em rt_page_trap (chamado pelo
    tratador de falhas do diag): anota quem foi e quem tinha devolvido, solta as
    páginas e a escrita segue, sem prejuízo, porque o bloco ainda está parado. É
    assim que se acha quem zera os objetos do som. No máximo 512 proteções a cada
    0,25 s, para um pico de liberações não custar quadro. */
+#define TRAP_CLS 15   /* 2^15 = 32 KB */
 static _Atomic unsigned trap_n;
 static uint8_t trap_map[((HEAP_END - HEAP_BASE) >> 12) / 8];   /* 1 bit por página de 4 KB protegida */
 static int trap_ok = -1, trap_live;
@@ -254,11 +256,11 @@ void rt_free(uint32_t p) {
     WR32(blk, cls | 0x100);
     uint32_t old = quar[quar_pos];
     quar[quar_pos] = blk;
-    if (cls >= 12) pg_trap(blk, 1u << cls, 1);
+    if (cls >= TRAP_CLS) pg_trap(blk, 1u << cls, 1);
     quar_pos = (quar_pos + 1) % QUAR;
     if (old) {
         uint32_t oc = RD32(old) & 0xFF;
-        if (oc >= 12) pg_trap(old, 1u << oc, 0);
+        if (oc >= TRAP_CLS) pg_trap(old, 1u << oc, 0);
         WR32(old + 4, freelist[oc]);
         freelist[oc] = old;
     }
