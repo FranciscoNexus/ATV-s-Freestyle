@@ -38,9 +38,9 @@ static uint32_t new_obj(int type) {
 
 /* ---------- métodos genéricos ---------- */
 #define THIS ARG(0)
-static void m_ok(CPU *c) { RET_STD(imp_cur_data(), 0); }
-static void m_zero(CPU *c) { RET_STD(imp_cur_data(), 0); }
-static void m_one(CPU *c) { RET_STD(imp_cur_data(), 1); }
+static void m_ok(CPU *c) { RET_STD(imp_cur_data(c), 0); }
+static void m_zero(CPU *c) { RET_STD(imp_cur_data(c), 0); }
+static void m_one(CPU *c) { RET_STD(imp_cur_data(c), 1); }
 static void m_qi(CPU *c) { if (ARG(2)) WR32(ARG(2), 0); RET_STD(3, 0x80004002u); }
 static void m_addref(CPU *c) { uint32_t r = RD32(THIS + 4) + 1; WR32(THIS + 4, r); RET_STD(1, r); }
 static void m_release(CPU *c) {

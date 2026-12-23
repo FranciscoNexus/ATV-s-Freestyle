@@ -211,12 +211,53 @@ static GuestFn find_func_slow(uint32_t a, unsigned *idx) {
 /* Contas de espera da thread que desenha (a que chama Present): quanto do
    quadro ela passa parada em travas, no FMOD, em esperas e em Sleep. Vai para
    o diag.log a cada 5 s ("[espera]"). */
-__thread int rt_wait_main;
 uint64_t rt_wait_ns[RT_WAIT_N];
-uint64_t rt_mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static uint64_t clock_mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+#ifdef __aarch64__
+/* O jogo e o FMOD perguntam a hora milhares de vezes por quadro. Em vez de
+   ir ao sistema a cada vez, lê o contador do processador e soma a uma hora de
+   referência, renovada a cada 0,25 s (e depois de o celular dormir, quando o
+   contador anda e o relógio não). clk_seq fica ímpar durante a troca. */
+static uint64_t clk_cnt, clk_ns; static uint32_t clk_seq; static uint64_t clk_mult, clk_span;
+static inline uint64_t cntvct(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
+static __attribute__((noinline)) uint64_t clk_renew(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (pthread_mutex_trylock(&mu)) return clock_mono();
+    uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    if (f < 1000000u || f > 4000000000ull) { pthread_mutex_unlock(&mu); return clock_mono(); }
+    uint64_t mult = (1000000000ull << 32) / f, n = 0, v = 0, gap = ~0ull;
+    for (int i = 0; i < 8 && gap > f / 200000; i++) {   /* a thread pode ser interrompida entre as duas leituras: fica com o par mais justo */
+        uint64_t v0 = cntvct(), t = clock_mono(), v1 = cntvct();
+        if (v1 - v0 < gap) { gap = v1 - v0; n = t; v = v0 + gap / 2; }
+    }
+    uint64_t d = v - clk_cnt;
+    if (clk_mult && d < f) {   /* não deixa a hora voltar por causa do arredondamento */
+        uint64_t p = clk_ns + ((d * clk_mult) >> 32);
+        if (p > n && p - n < 1000000u) n = p;
+    }
+    __atomic_store_n(&clk_seq, clk_seq + 1, __ATOMIC_RELAXED); __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&clk_cnt, v, __ATOMIC_RELAXED); __atomic_store_n(&clk_ns, n, __ATOMIC_RELAXED);
+    __atomic_store_n(&clk_mult, mult, __ATOMIC_RELAXED); __atomic_store_n(&clk_span, f / 4, __ATOMIC_RELAXED);
+    __atomic_store_n(&clk_seq, clk_seq + 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&mu);
+    return n;
+}
+uint64_t rt_mono_ns(void) {
+    uint32_t s = __atomic_load_n(&clk_seq, __ATOMIC_ACQUIRE);
+    uint64_t c = __atomic_load_n(&clk_cnt, __ATOMIC_RELAXED), n = __atomic_load_n(&clk_ns, __ATOMIC_RELAXED);
+    uint64_t m = __atomic_load_n(&clk_mult, __ATOMIC_RELAXED), sp = __atomic_load_n(&clk_span, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    uint64_t d = cntvct() - c;
+    if (__builtin_expect((s & 1) || s != __atomic_load_n(&clk_seq, __ATOMIC_RELAXED) || d >= sp, 0)) return clk_renew();
+    return n + ((d * m) >> 32);
+}
+#else
+uint64_t rt_mono_ns(void) { return clock_mono(); }
+#endif
 static pthread_mutex_t fmod_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static int g_fmod_nolock = -1;
 static int fmod_lock(void) {
+    if (pthread_mutex_trylock(&fmod_mu) == 0) return 1;
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     dl.tv_nsec += 250000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
     if (pthread_mutex_timedlock(&fmod_mu, &dl) == 0) return 1;
@@ -319,9 +360,12 @@ void rt_call(CPU *c, uint32_t t) {
            segue sem ela em vez de travar. */
         uint32_t ra = RD32(c->esp);
         if (ra >= 0x00400000u && ra < 0x00c00000u) {
-            uint64_t t0 = rt_wait_main ? rt_mono_ns() : 0;
-            fmod_locked = fmod_lock();
-            if (t0) { uint64_t t1 = rt_mono_ns(); RT_WAIT_ADD(RT_W_FMODLOCK, t1 - t0); fmod_t0 = t1; }
+            fmod_t0 = c->wait_main ? rt_mono_ns() : 0;
+            fmod_locked = __builtin_expect(pthread_mutex_trylock(&fmod_mu) == 0, 1);
+            if (!fmod_locked) {
+                fmod_locked = fmod_lock();
+                if (fmod_t0) { uint64_t t1 = rt_mono_ns(); RT_WAIT_ADD(RT_W_FMODLOCK, t1 - fmod_t0); fmod_t0 = t1; }
+            }
         }
     }
     GuestFn f = find_func(t);
@@ -347,6 +391,10 @@ void rt_call(CPU *c, uint32_t t) {
                retorno é ignorado pelo FMOD; pular é o mesmo que já estar solto. */
             { 0x03009b0du, 4, 0u },
             { 0x03009b1eu, 4, 0u },
+            /* 0.50: fmod_event percorrendo os sons de um evento (F_3213f30,
+               vtbl[37]) com um deles já apagado. 0x36 é o que o próprio FMOD
+               devolve quando a vaga está vazia, e quem chamou já trata. */
+            { 0x03214235u, 4, 0x36u },
         };
         uint32_t ra = RD32(c->esp);
         for (unsigned i = 0; i < sizeof SAFE / sizeof SAFE[0]; i++) if (SAFE[i][0] == ra) {

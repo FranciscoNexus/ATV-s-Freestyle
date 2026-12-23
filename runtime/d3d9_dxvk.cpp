@@ -67,18 +67,40 @@ struct Obj {
     Kind kind;
     IUnknown *host;
     uint32_t guest;
+    Obj *twin = nullptr;                   /* mesmo objeto do host embrulhado antes com outro tipo */
     uint32_t shadow = 0, shadow_size = 0;  /* buffers: cópia no convidado */
     std::vector<LockRec> locks;
     std::vector<uint8_t> blob;             /* ID3DXBuffer */
     int16_t amb = -1, sky = -1, gnd = -1, dif = -1;      /* pixel shader de luz de pilotos/ATVs (versão "S") */
     int16_t amb2 = -1, sky2 = -1, gnd2 = -1, dif2 = -1;  /* as mesmas luzes sem o "S" */
 };
-static std::vector<Obj *> g_objs;
 static std::unordered_map<IUnknown *, Obj *> g_by_host;
 /* o jogo cria e libera texturas em várias threads ao mesmo tempo (carga em
-   segundo plano); a tabela de embrulhos precisa de trava */
+   segundo plano); criar e apagar embrulhos precisa de trava. Achar um embrulho
+   (toda chamada ao Direct3D, milhares por quadro) não usa trava: a tabela só
+   cresce, fica sempre no mesmo endereço, cada vaga é escrita uma vez e um Obj
+   nunca é liberado. */
 static std::recursive_mutex g_objmu;
 #define OBJLOCK std::lock_guard<std::recursive_mutex> objlock_(g_objmu)
+#define OBJ_CHUNK 4096u
+#define OBJ_CHUNKS 4096u          /* 16 milhões, mais que os embrulhos que cabem na área deles */
+static std::atomic<std::atomic<Obj *> *> g_objtab[OBJ_CHUNKS];
+static std::atomic<uint32_t> g_nobjs{0};
+static inline Obj *obj_at(uint32_t id) {
+    if (id >= OBJ_CHUNK * OBJ_CHUNKS) return nullptr;
+    std::atomic<Obj *> *t = g_objtab[id / OBJ_CHUNK].load(std::memory_order_acquire);
+    return t ? t[id % OBJ_CHUNK].load(std::memory_order_acquire) : nullptr;
+}
+/* com OBJLOCK */
+static uint32_t obj_add(Obj *o) {
+    uint32_t id = g_nobjs.load(std::memory_order_relaxed);
+    if (id >= OBJ_CHUNK * OBJ_CHUNKS) { diag("falha", "tabela de objetos D3D cheia"); _exit(12); }
+    auto &t = g_objtab[id / OBJ_CHUNK];
+    if (!t.load(std::memory_order_relaxed)) t.store(new std::atomic<Obj *>[OBJ_CHUNK](), std::memory_order_release);
+    t.load(std::memory_order_relaxed)[id % OBJ_CHUNK].store(o, std::memory_order_release);
+    g_nobjs.store(id + 1, std::memory_order_relaxed);
+    return id;
+}
 static uint32_t g_vtbl[K_COUNT];
 typedef void (*Special)(CPU *c, Obj *o);
 static std::vector<Special> g_special[K_COUNT];
@@ -86,29 +108,30 @@ static SDL_Window *g_window;
 extern "C" { unsigned g_frame; volatile int g_frozen; uint32_t rt_cs_count(void); }
 static int g_trace_d3d;
 
-static Obj *obj_of(uint32_t g) {
+static inline Obj *obj_of(uint32_t g) {
     if (!g) return nullptr;
-    OBJLOCK;
-    uint32_t id = RD32(g + 12);
-    Obj *o = id < g_objs.size() ? g_objs[id] : nullptr;
+    Obj *o = obj_at(RD32(g + 12));
     /* objeto já liberado (memória reaproveitada) ou ponteiro errado: o
        Obj guarda o endereço do convidado e o tipo; os dois têm de bater */
     if (o && (o->guest != g || !o->host || RD32(g + 8) != (uint32_t)o->kind)) return nullptr;
     return o;
 }
-static IUnknown *host_of(uint32_t g) {
+static __attribute__((noinline, cold)) void host_bad(uint32_t g) {
+    char k[40]; snprintf(k, sizeof k, "inval:%08x", g);
+    if (diag_once(k)) diag("d3d", "objeto D3D inválido 0x%08x passado ao Direct3D (já liberado?); trocado por nulo", g);
+}
+static inline IUnknown *host_of(uint32_t g) {
+    if (!g) return nullptr;
     Obj *o = obj_of(g);
-    if (!o && g) {
-        char k[40]; snprintf(k, sizeof k, "inval:%08x", g);
-        if (diag_once(k)) diag("d3d", "objeto D3D inválido 0x%08x passado ao Direct3D (já liberado?); trocado por nulo", g);
-    }
-    return o ? o->host : nullptr;
+    if (__builtin_expect(o != nullptr, 1)) return o->host;
+    host_bad(g);
+    return nullptr;
 }
 
 /* diagnóstico: 0 = não é embrulho, 1 = vivo, 2 = liberado */
 extern "C" int rt_d3d_guest_state(uint32_t g) {
     OBJLOCK;
-    for (Obj *o : g_objs) if (o->guest == g) return o->host ? 1 : 2;
+    for (uint32_t i = 0, n = g_nobjs.load(); i < n; i++) { Obj *o = obj_at(i); if (o->guest == g) return o->host ? 1 : 2; }
     return 0;
 }
 static Kind kind_of_resource(IUnknown *u) {
@@ -144,12 +167,12 @@ static uint32_t wrap(IUnknown *h, Kind k) {
     if (!h) return 0;
     OBJLOCK;
     auto it = g_by_host.find(h);
-    if (it != g_by_host.end() && it->second->kind == k) return it->second->guest;
+    if (it != g_by_host.end()) for (Obj *x = it->second; x; x = x->twin) if (x->kind == k) return x->guest;
     Obj *o = new Obj();
     o->kind = k; o->host = h;
-    uint32_t id = (uint32_t)g_objs.size();
-    g_objs.push_back(o);
+    if (it != g_by_host.end()) o->twin = it->second;
     o->guest = wrap_alloc();
+    uint32_t id = obj_add(o);
     WR32(o->guest, g_vtbl[k]); WR32(o->guest + 4, 1); WR32(o->guest + 8, (uint32_t)k); WR32(o->guest + 12, id);
     g_by_host[h] = o;
     return o->guest;
@@ -161,11 +184,13 @@ static Kind kind_from_letter(char l, IUnknown *h) {
 }
 static void forget(Obj *o) {
     OBJLOCK;
-    g_by_host.erase(o->host);
+    auto it = g_by_host.find(o->host);
+    Obj *last = it != g_by_host.end() ? it->second : nullptr;   /* o embrulho mais novo; os outros vêm por "twin" */
+    if (it != g_by_host.end()) g_by_host.erase(it);
     /* o mesmo objeto do host pode ter sido embrulhado duas vezes (tipos
        diferentes); o outro embrulho não pode ficar apontando para memória
        liberada */
-    for (Obj *x : g_objs) if (x != o && x->host == o->host) {
+    for (Obj *x = last; x; x = x->twin) if (x != o && x->host == o->host) {
         diag("d3d", "embrulho duplicado de um objeto liberado (tipo %d e %d)", (int)o->kind, (int)x->kind);
         x->host = nullptr;
     }
@@ -292,6 +317,7 @@ static uint64_t vcall(IUnknown *h, int idx, const uint64_t *a) {
    espera é feita aqui, antes do Present e sem a trava. */
 extern "C" void rt_cs_top(char *out, size_t n);
 extern "C" void rt_wait_top(char *out, size_t n);
+extern "C" void rt_bufcopy_top(char *out, size_t n, unsigned frames);
 static std::atomic<long> g_present_tid{0};
 static std::atomic<Uint64> g_bg_d3d_ms{0};
 static long cur_tid(void) { static thread_local long t; if (!t) t = (long)SDL_ThreadID(); return t; }
@@ -343,17 +369,7 @@ static void generic(CPU *c, Obj *o, int idx, const D3DSig &s) {
         case 'u': a[j] = v; break;
         case 'p': a[j] = v ? (uint64_t)(uintptr_t)(M + v) : 0; break;
         case 'i': {
-            IUnknown *hh = host_of(v);
-            /* SetTexture só aceita texturas: outro tipo derruba a DXVK */
-            if (hh && s.name[0] == 'S' && !strcmp(s.name, "SetTexture")) {
-                Obj *oo = obj_of(v);
-                if (oo->kind != K_TEX && oo->kind != K_CUBE && oo->kind != K_VTEX) {
-                    char key[48]; snprintf(key, sizeof key, "settex:%d", (int)oo->kind);
-                    if (diag_once(key)) diag("d3d", "SetTexture recebeu um objeto que não é textura (tipo %d); trocado por nulo", (int)oo->kind);
-                    hh = nullptr;
-                }
-            }
-            a[j] = (uint64_t)(uintptr_t)hh; break;
+            a[j] = (uint64_t)(uintptr_t)host_of(v); break;
         }
         case 'O': outg[nout] = v; a[j] = v ? (uint64_t)(uintptr_t)&outs[nout] : 0; nout++; break;
         case 'h': a[j] = 0; break;
@@ -391,8 +407,51 @@ static void generic(CPU *c, Obj *o, int idx, const D3DSig &s) {
     RET_STD(1 + n, r);
 }
 
+/* ---------- métodos chamados milhares de vezes por quadro ----------
+   A chamada genérica lê a assinatura letra por letra a cada vez; estes vão
+   direto. Falha continua indo para o diag, uma vez por método. */
+static __attribute__((noinline, cold)) void fast_fail(CPU *c, const char *name, uint32_t r) {
+    char key[64]; snprintf(key, sizeof key, "d3d:%s", name);
+    if (diag_once(key))
+        diag("d3d", "IDirect3DDevice9::%s(%u, %u, %u, 0x%x, 0x%x, %u) falhou: 0x%08x", name, ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), r);
+}
+#define FAST(name, nargs, call) \
+    static void f_##name(CPU *c, Obj *o) { \
+        IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host; \
+        HRESULT r = dev->name call; \
+        if (__builtin_expect((int32_t)r < 0, 0)) fast_fail(c, #name, (uint32_t)r); \
+        RET_STD(1 + nargs, r); }
+#define GP(T, n) (ARG(n) ? (const T *)(M + ARG(n)) : nullptr)
+FAST(SetRenderState, 2, ((D3DRENDERSTATETYPE)ARG(1), ARG(2)))
+FAST(SetSamplerState, 3, (ARG(1), (D3DSAMPLERSTATETYPE)ARG(2), ARG(3)))
+FAST(SetTextureStageState, 3, (ARG(1), (D3DTEXTURESTAGESTATETYPE)ARG(2), ARG(3)))
+FAST(SetVertexShaderConstantF, 3, (ARG(1), GP(float, 2), ARG(3)))
+FAST(SetVertexShader, 1, ((IDirect3DVertexShader9 *)host_of(ARG(1))))
+FAST(SetVertexDeclaration, 1, ((IDirect3DVertexDeclaration9 *)host_of(ARG(1))))
+FAST(SetIndices, 1, ((IDirect3DIndexBuffer9 *)host_of(ARG(1))))
+FAST(SetStreamSource, 4, (ARG(1), (IDirect3DVertexBuffer9 *)host_of(ARG(2)), ARG(3), ARG(4)))
+FAST(DrawPrimitive, 3, ((D3DPRIMITIVETYPE)ARG(1), ARG(2), ARG(3)))
+FAST(DrawIndexedPrimitive, 6, ((D3DPRIMITIVETYPE)ARG(1), (INT)ARG(2), ARG(3), ARG(4), ARG(5), ARG(6)))
+static __attribute__((noinline, cold)) void settex_bad(Kind k) {
+    char key[48]; snprintf(key, sizeof key, "settex:%d", (int)k);
+    if (diag_once(key)) diag("d3d", "SetTexture recebeu um objeto que não é textura (tipo %d); trocado por nulo", (int)k);
+}
+static void f_SetTexture(CPU *c, Obj *o) {
+    uint32_t g = ARG(2);
+    Obj *t = obj_of(g);
+    IUnknown *h = nullptr;
+    if (__builtin_expect(t != nullptr, 1)) {
+        /* só textura: outro tipo derruba a DXVK */
+        if (__builtin_expect(t->kind == K_TEX || t->kind == K_CUBE || t->kind == K_VTEX, 1)) h = t->host;
+        else settex_bad(t->kind);
+    } else if (g) host_bad(g);
+    HRESULT r = ((IDirect3DDevice9 *)o->host)->SetTexture(ARG(1), (IDirect3DBaseTexture9 *)h);
+    if (__builtin_expect((int32_t)r < 0, 0)) fast_fail(c, "SetTexture", (uint32_t)r);
+    RET_STD(3, r);
+}
+
 static void br_dispatch(CPU *c) {
-    uint32_t d = imp_cur_data();
+    uint32_t d = imp_cur_data(c);
     Kind k = (Kind)(d >> 8);
     int idx = (int)(d & 0xFF);
     Obj *o = obj_of(ARG(0));
@@ -406,7 +465,7 @@ static void br_dispatch(CPU *c) {
         RET_STD(1 + (int)strlen(IFACES[k].sig[idx].sig), ref ? 0u : 0x8876086Cu);
         return;
     }
-    if (g_trace_d3d) fprintf(stderr, "[d3d] %s::%s\n", IFACES[o->kind].name, IFACES[k].sig[idx].name);
+    if (__builtin_expect(g_trace_d3d, 0)) fprintf(stderr, "[d3d] %s::%s\n", IFACES[o->kind].name, IFACES[k].sig[idx].name);
     note_d3d_thread();
     Special sp = g_special[k][idx];
     if (sp) sp(c, o);
@@ -497,10 +556,13 @@ static void s_CreatePixelShader(CPU *c, Obj *o) {
 }
 static void s_SetPixelShader(CPU *c, Obj *o) {
     Obj *prev = g_cur_ps, *next = ARG(1) ? obj_of(ARG(1)) : nullptr;
-    generic(c, o, idx_SetPS, IFACES[K_DEV].sig[idx_SetPS]);
+    IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
+    if (__builtin_expect(!next && ARG(1), 0)) host_bad(ARG(1));
+    HRESULT r = dev->SetPixelShader((IDirect3DPixelShader9 *)(next ? next->host : nullptr));
+    if (__builtin_expect((int32_t)r < 0, 0)) fast_fail(c, "SetPixelShader", (uint32_t)r);
+    RET_STD(2, r);
     g_cur_ps = next;
     float k = boost_now();
-    IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
     if (ps_boosts(prev) && prev != next) ps_apply(dev, prev, 0);   /* devolve os valores originais */
     if (k > 0 && ps_boosts(next)) ps_apply(dev, next, k);
 }
@@ -510,7 +572,9 @@ static void s_SetPixelShaderConstantF(CPU *c, Obj *o) {
         uint32_t n = cnt; if (start + n > 256) n = 256 - start;
         memcpy(g_psc[start], M + data, n * 16);
     }
-    generic(c, o, idx_SetPSC, IFACES[K_DEV].sig[idx_SetPSC]);
+    HRESULT r = ((IDirect3DDevice9 *)o->host)->SetPixelShaderConstantF(start, data ? (const float *)(M + data) : nullptr, cnt);
+    if (__builtin_expect((int32_t)r < 0, 0)) fast_fail(c, "SetPixelShaderConstantF", (uint32_t)r);
+    RET_STD(4, r);
     float k = boost_now();
     Obj *s = g_cur_ps;
     if (k > 0 && ps_boosts(s)) {
@@ -929,6 +993,8 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
                 char wtop[360]; rt_wait_top(wtop, sizeof wtop);
                 diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f, disco %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s | esperas em: %s",
                      ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], w[RT_W_DISK], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
+                char cp[200]; rt_bufcopy_top(cp, sizeof cp, (unsigned)nf);
+                diag("copia", "modelos 3D gravados na memória de vídeo: %s", cp);
             }
             last = now; lastf = g_frame;
         }
@@ -1005,7 +1071,7 @@ static void s_DevPresent(CPU *c, Obj *o) {
     perf_frame_end(target_hz());
     loading_throttle();
     fps_limiter();
-    rt_wait_main = 1;
+    c->wait_main = 1;
     uint64_t pt0 = rt_mono_ns();
     HRESULT hr = dev->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                               ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr);
@@ -1020,7 +1086,7 @@ static void s_SwapPresent(CPU *c, Obj *o) {
     perf_frame_end(target_hz());
     loading_throttle();
     fps_limiter();
-    rt_wait_main = 1;
+    c->wait_main = 1;
     uint64_t pt0 = rt_mono_ns();
     HRESULT hr = sc->Present(ARG(1) ? (const RECT *)(M + ARG(1)) : nullptr,
                              ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, nullptr, nullptr, ARG(5));
@@ -1230,34 +1296,85 @@ static void s_VolUnlockBox(CPU *c, Obj *o) {
 }
 
 /* Vertex/index buffer: cópia completa e persistente na memória do convidado */
+static inline HRESULT buf_lock(Obj *o, uint32_t off, uint32_t size, void **bits, uint32_t flags) {
+    return o->kind == K_VB ? ((IDirect3DVertexBuffer9 *)o->host)->Lock(off, size, bits, flags)
+                           : ((IDirect3DIndexBuffer9 *)o->host)->Lock(off, size, bits, flags);
+}
+static inline HRESULT buf_unlock(Obj *o) {
+    return o->kind == K_VB ? ((IDirect3DVertexBuffer9 *)o->host)->Unlock() : ((IDirect3DIndexBuffer9 *)o->host)->Unlock();
+}
+/* O jogo costuma travar o buffer inteiro (0, 0) para gravar um pedaço, e a
+   cópia no Unlock levava o buffer inteiro. Nos lugares em que dá para saber o
+   pedaço só pela pilha, trava e copia só ele:
+   - 0x5633c0: marca de pneu; acrescenta 2 pontas de 48 bytes num buffer de
+     2,6 MB (0x28B000), várias vezes por quadro;
+   - 0x61c6e0: "escrever n bytes na posição p" (Lock + memcpy + Unlock).
+   Na entrada do Lock: [esp] retorno, 5 argumentos, 1 variável de quem chamou.
+   Devolve 0 quando não conhece o chamador. */
+static int buf_hint(CPU *c, uint32_t total, uint32_t *off, uint32_t *size) {
+    uint32_t ra = RD32(c->esp), a, n;
+    if (ra == 0x0061c6d1u) {
+        if (RD32(c->esp + 28) != 0x005633d1u) return 0;
+        a = (RD32(c->esi + 4) + RD32(c->esi + 8)) * 48u; n = 96;
+    } else if (ra == 0x0061c701u) {
+        n = RD32(c->esp + 24 + 0x10); a = RD32(c->esp + 24 + 0x14);
+    } else return 0;
+    if (!n || a >= total || n > total - a) return 0;   /* fora do buffer: caminho normal */
+    *off = a; *size = n;
+    return 1;
+}
+/* bytes copiados para a GPU e os 4 lugares do jogo que mais copiaram (diag) */
+static uint32_t g_cp_ra[4]; static uint64_t g_cp_b[4], g_cp_tot; static uint32_t g_cp_n;
+void rt_bufcopy_top(char *out, size_t n, unsigned frames) {
+    double q = frames ? 1.0 / frames : 1.0;
+    size_t k = (size_t)snprintf(out, n, "%.0f KB/quadro em %.1f travas", g_cp_tot * q / 1024, g_cp_n * q);
+    for (int i = 0; i < 4 && k < n; i++) if (g_cp_ra[i])
+        k += (size_t)snprintf(out + k, n - k, "%s%08x %.0f KB", i ? ", " : ": ", g_cp_ra[i], g_cp_b[i] * q / 1024);
+    memset(g_cp_ra, 0, sizeof g_cp_ra); memset(g_cp_b, 0, sizeof g_cp_b); g_cp_tot = 0; g_cp_n = 0;
+}
+static inline void cp_note(const CPU *c, uint32_t ra, uint32_t size) {
+    if (!c->wait_main) return;   /* só a thread que desenha */
+    g_cp_tot += size; g_cp_n++;
+    int j = -1, lo = 0;
+    for (int i = 0; i < 4; i++) { if (g_cp_ra[i] == ra) { j = i; break; } if (g_cp_b[i] < g_cp_b[lo]) lo = i; }
+    if (j < 0) { j = lo; g_cp_ra[j] = ra; g_cp_b[j] = 0; }
+    g_cp_b[j] += size;
+}
 static void s_BufLock(CPU *c, Obj *o) {
-    uint32_t total;
-    if (o->kind == K_VB) { D3DVERTEXBUFFER_DESC d; ((IDirect3DVertexBuffer9 *)o->host)->GetDesc(&d); total = d.Size; }
-    else { D3DINDEXBUFFER_DESC d; ((IDirect3DIndexBuffer9 *)o->host)->GetDesc(&d); total = d.Size; }
-    if (!o->shadow) { o->shadow = rt_malloc(total ? total : 4); o->shadow_size = total; memset(M + o->shadow, 0, total); }
-    uint32_t off = ARG(1), size = ARG(2), flags = ARG(4);
-    if (off > total) off = total;
-    if (!size || off + size > total) size = total - off;
+    if (!o->shadow) {
+        uint32_t t;
+        if (o->kind == K_VB) { D3DVERTEXBUFFER_DESC d; ((IDirect3DVertexBuffer9 *)o->host)->GetDesc(&d); t = d.Size; }
+        else { D3DINDEXBUFFER_DESC d; ((IDirect3DIndexBuffer9 *)o->host)->GetDesc(&d); t = d.Size; }
+        o->shadow = rt_malloc(t ? t : 4); o->shadow_size = t; memset(M + o->shadow, 0, t);
+    }
+    const uint32_t total = o->shadow_size, flags = ARG(4);
+    uint32_t hoff = ARG(1), hsize = ARG(2), off = hoff, size = hsize;
+    uint32_t gptr;                                     /* o que o jogo recebe: sempre a posição que ele pediu */
+    if (!(flags & (D3DLOCK_READONLY | D3DLOCK_DISCARD)) && !off && !size && buf_hint(c, total, &off, &size)) {
+        gptr = o->shadow; hoff = off; hsize = size;
+    } else {
+        if (off > total) off = total;
+        if (!size || size > total - off) size = total - off;
+        gptr = o->shadow + off;
+    }
     void *bits = nullptr;
-    HRESULT hr = o->kind == K_VB ? ((IDirect3DVertexBuffer9 *)o->host)->Lock(ARG(1), ARG(2), &bits, flags)
-                                 : ((IDirect3DIndexBuffer9 *)o->host)->Lock(ARG(1), ARG(2), &bits, flags);
+    HRESULT hr = buf_lock(o, hoff, hsize, &bits, flags);
     if (SUCCEEDED(hr)) {
         LockRec l{};
-        l.key = off; l.host = (uint8_t *)bits; l.size = size; l.flags = flags; l.shadow = 0;
+        l.key = off; l.host = (uint8_t *)bits; l.size = size; l.flags = flags;
+        l.shadow = 0; l.pitch = RD32(c->esp);          /* buffers: pitch guarda quem travou (diag) */
         if (flags & D3DLOCK_READONLY) memcpy(M + o->shadow + off, bits, size);
         o->locks.push_back(l);
-        WR32(ARG(3), o->shadow + off);
+        WR32(ARG(3), gptr);
     } else WR32(ARG(3), 0);
     RET_STD(5, hr);
 }
 static void s_BufUnlock(CPU *c, Obj *o) {
     if (!o->locks.empty()) {
         LockRec l = o->locks.back(); o->locks.pop_back();
-        if (!(l.flags & D3DLOCK_READONLY)) memcpy(l.host, M + o->shadow + l.key, l.size);
+        if (!(l.flags & D3DLOCK_READONLY)) { memcpy(l.host, M + o->shadow + l.key, l.size); cp_note(c, l.pitch, l.size); }
     }
-    HRESULT hr = o->kind == K_VB ? ((IDirect3DVertexBuffer9 *)o->host)->Unlock()
-                                 : ((IDirect3DIndexBuffer9 *)o->host)->Unlock();
-    RET_STD(1, hr);
+    RET_STD(1, buf_unlock(o));
 }
 
 /* ---------- vtables ---------- */
@@ -1299,6 +1416,10 @@ static void init_bridge() {
         set_special(K_DEV, "SetPixelShader", s_SetPixelShader);
         set_special(K_DEV, "SetPixelShaderConstantF", s_SetPixelShaderConstantF);
     }
+#define SF(name) set_special(K_DEV, #name, f_##name)
+    SF(SetRenderState); SF(SetSamplerState); SF(SetTextureStageState); SF(SetVertexShaderConstantF); SF(SetVertexShader);
+    SF(SetVertexDeclaration); SF(SetIndices); SF(SetStreamSource); SF(DrawPrimitive); SF(DrawIndexedPrimitive); SF(SetTexture);
+#undef SF
     if (const char *e = getenv("ATV_SHADOW_BOOST")) g_shadow_boost.store((float)atof(e));
     set_special(K_DEV, "SetNPatchMode", s_SetNPatchMode);
     set_special(K_DEV, "GetNPatchMode", s_GetNPatchMode);

@@ -122,7 +122,7 @@ void wo_waveOutRestart(CPU *c) { if (wo.open) SDL_PauseAudioDevice(wo.dev, 0); R
    Lock/Unlock. O buffer fica na memória do convidado; o callback do SDL lê a
    partir do cursor de reprodução. */
 typedef struct { const char *name; ImpFn fn; uint32_t nargs; } DsMethod;
-static void ds_ok(CPU *c) { RET_STD(imp_cur_data(), 0); }
+static void ds_ok(CPU *c) { RET_STD(imp_cur_data(c), 0); }
 static void ds_addref(CPU *c) { uint32_t r = RD32(ARG(0) + 4) + 1; WR32(ARG(0) + 4, r); RET_STD(1, r); }
 static void ds_release(CPU *c) { uint32_t r = RD32(ARG(0) + 4); if (r) r--; WR32(ARG(0) + 4, r); RET_STD(1, r); }
 static void dsb_release_fn(CPU *c);

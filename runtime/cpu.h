@@ -17,6 +17,11 @@ typedef struct CPU {
     uint32_t fs_base;
     int thread_id;
     double st[128];
+    /* dados do runtime da própria thread (evitam variáveis por thread, que no
+       Android passam pelo linker a cada leitura). O tradutor não usa. */
+    uint32_t imp_data;   /* dado extra da função importada em andamento */
+    int32_t wait_main;   /* 1 = thread que desenha (chama o Present): conta as esperas dela */
+    int32_t wd_slot;     /* vaga no vigia + 1; 0 = ainda sem vaga */
 } CPU;
 #define FPU_TOP0 64u
 

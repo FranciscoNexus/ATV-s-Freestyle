@@ -23,10 +23,8 @@ typedef struct { const char *dll, *name; ImpFn fn; uint32_t data; } Import;
 
 static Import imps[MAX_IMPORTS];
 static uint32_t nimps;
-static int trace_imports;
+static int trace_imports, impstat_from = -1;
 int g_trace;
-static __thread uint32_t cur_data;
-uint32_t imp_cur_data(void) { return cur_data; }
 
 /* ---------- utilidades ---------- */
 
@@ -40,10 +38,6 @@ volatile uint64_t g_pause_ns;
    ímpar enquanto os dois valores mudam, para ninguém ler um par misturado. */
 static volatile uint64_t g_slow_t0;
 static volatile uint32_t g_clk_seq;
-static uint64_t mono_ns(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
 static uint64_t slow_extra(uint64_t real, uint64_t t0) { return t0 && real > t0 ? (real - t0) / 8 * 7 : 0; }
 /* tempo a descontar do relógio real no instante "real" */
 static uint64_t pause_at(uint64_t real) {
@@ -56,13 +50,13 @@ static uint64_t pause_at(uint64_t real) {
 /* fim do congelamento: desconta "add" ns e, com slow=1, começa o trecho lento;
    slow=0 encerra o trecho lento que houver. Só a thread que desenha chama. */
 void rt_clock_resume(uint64_t add, int slow) {
-    uint64_t t = mono_ns();
+    uint64_t t = rt_mono_ns();
     __atomic_add_fetch(&g_clk_seq, 1, __ATOMIC_SEQ_CST);
     __atomic_store_n(&g_pause_ns, g_pause_ns + add + slow_extra(t, g_slow_t0), __ATOMIC_SEQ_CST);
     __atomic_store_n(&g_slow_t0, slow ? t : 0, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&g_clk_seq, 1, __ATOMIC_SEQ_CST);
 }
-static uint64_t now_ns(void) { uint64_t r = mono_ns(); return r - pause_at(r); }
+static uint64_t now_ns(void) { uint64_t r = rt_mono_ns(); return r - pause_at(r); }
 static uint32_t guest_strdup(const char *s) {
     uint32_t n = (uint32_t)strlen(s) + 1, p = rt_malloc(n);
     memcpy(M + p, s, n);
@@ -80,6 +74,7 @@ void rt_set_game_dir(const char *dir) {
     snprintf(user_dir, sizeof user_dir, "%s", u ? u : "./userdata");
     mkdir(user_dir, 0755);
     trace_imports = getenv("ATV_TRACE") ? atoi(getenv("ATV_TRACE")) : 0;
+    if (getenv("ATV_IMPSTAT_FROM")) impstat_from = atoi(getenv("ATV_IMPSTAT_FROM"));
     g_trace = trace_imports;
 }
 
@@ -313,7 +308,7 @@ static uint64_t cnt_freq(void) { static uint64_t f; if (!f) __asm__ volatile("mr
 static void k_QueryPerformanceCounter(CPU *c) {
     uint64_t v; __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
     /* tempo congelado pelo menu não conta */
-    uint64_t p = g_slow_t0 ? pause_at(mono_ns()) : g_pause_ns;
+    uint64_t p = g_slow_t0 ? pause_at(rt_mono_ns()) : g_pause_ns;
     if (p) v -= (uint64_t)((unsigned __int128)p * cnt_freq() / 1000000000u);
     WR64(ARG(0), v); RET_STD(1, 1);
 }
@@ -359,7 +354,7 @@ static void k_OutputDebugStringA(CPU *c) {
     if (n < 2000 && l) { n++; diag("debug", "%s", m); }
     RET_STD(1, 0);
 }
-static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); uint64_t t0 = rt_wait_main ? rt_mono_ns() : 0; if (ms) usleep(ms * 1000u); else sched_yield(); if (t0) RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0); RET_STD(1, 0); }
+static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); uint64_t t0 = c->wait_main ? rt_mono_ns() : 0; if (ms) usleep(ms * 1000u); else sched_yield(); if (t0) RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0); RET_STD(1, 0); }
 static void k_InterlockedIncrement(CPU *c) { RET_STD(1, __atomic_add_fetch(APTR(uint32_t, ARG(0)), 1, __ATOMIC_SEQ_CST)); }
 static void k_InterlockedDecrement(CPU *c) { RET_STD(1, __atomic_sub_fetch(APTR(uint32_t, ARG(0)), 1, __ATOMIC_SEQ_CST)); }
 static void k_InterlockedExchange(CPU *c) { RET_STD(2, __atomic_exchange_n(APTR(uint32_t, ARG(0)), ARG(1), __ATOMIC_SEQ_CST)); }
@@ -424,14 +419,14 @@ void rt_cs_top(char *out, size_t n) {
 }
 static void k_EnterCriticalSection(CPU *c) {
     pthread_mutex_t *m = cs_get(ARG(0));
-    if (rt_wait_main && pthread_mutex_trylock(m) != 0) {
+    if (c->wait_main && pthread_mutex_trylock(m) != 0) {
         uint64_t t0 = rt_mono_ns(); pthread_mutex_lock(m); uint64_t d = rt_mono_ns() - t0;
         RT_WAIT_ADD(RT_W_CS, d);
         uint32_t a = ARG(0); int j = -1, lo = 0;
         for (int i = 0; i < 4; i++) { if (cs_top_a[i] == a) { j = i; break; } if (cs_top_ns[i] < cs_top_ns[lo]) lo = i; }
         if (j < 0) { j = lo; cs_top_a[j] = a; cs_top_ns[j] = 0; }
         cs_top_ns[j] += d;
-    } else if (!rt_wait_main) pthread_mutex_lock(m);
+    } else if (!c->wait_main) pthread_mutex_lock(m);
     RET_STD(1, 0);
 }
 static void k_LeaveCriticalSection(CPU *c) { pthread_mutex_unlock(cs_get(ARG(0))); RET_STD(1, 0); }
@@ -575,7 +570,7 @@ static void wait_add(uint32_t a, uint64_t d) { wait_add2(a, 0, d); }
 static void k_WaitForSingleObject(CPU *c) {
     Handle *h = h_get(ARG(0));
     uint32_t ra = RD32(c->esp);
-    uint64_t t0 = rt_wait_main && ARG(1) ? rt_mono_ns() : 0;
+    uint64_t t0 = c->wait_main && ARG(1) ? rt_mono_ns() : 0;
     uint32_t cl = t0 ? wait_caller(c, ra) : 0;
     uint32_t r = h ? h_wait(h, ARG(1), c->thread_id) : 0xFFFFFFFFu;
     if (t0) wait_add2(ra, cl, rt_mono_ns() - t0);
@@ -584,7 +579,7 @@ static void k_WaitForSingleObject(CPU *c) {
 static void k_WaitForMultipleObjects_(CPU *c);
 static void k_WaitForMultipleObjects(CPU *c) {
     uint32_t ra = RD32(c->esp);
-    uint64_t t0 = rt_wait_main && ARG(3) ? rt_mono_ns() : 0;
+    uint64_t t0 = c->wait_main && ARG(3) ? rt_mono_ns() : 0;
     k_WaitForMultipleObjects_(c);
     if (t0) wait_add(ra, rt_mono_ns() - t0);
 }
@@ -622,7 +617,7 @@ static void k_CloseHandle(CPU *c) {
 typedef struct { CPU *c; uint32_t fn, arg; Handle *h; } ThreadStart;
 static __thread Handle *cur_thread_h;
 static __thread uint32_t wd_fn;
-static void wd_leave(void);
+static void wd_leave(CPU *c);
 /* mutexes que a thread ainda segurava ficam "abandonados": no Windows a próxima
    espera recebe o mutex; aqui soltamos para ninguém travar */
 static void release_abandoned(int tid) {
@@ -638,7 +633,7 @@ static void release_abandoned(int tid) {
     }
 }
 static void thread_finish(Handle *h, uint32_t code) {
-    wd_leave();
+    wd_leave(cur_cpu);
     if (cur_cpu) release_abandoned(cur_cpu->thread_id);
     if (!h) return;
     pthread_mutex_lock(&h->mu);
@@ -723,7 +718,7 @@ static size_t file_io(CPU *c, int wr) {
     if (!h) return (size_t)-1;
     uint32_t ov = ARG(4);
     if (!h->f) { if (ARG(3)) WR32(ARG(3), 0); return 0; }
-    uint64_t dt0 = rt_wait_main ? rt_mono_ns() : 0;
+    uint64_t dt0 = c->wait_main ? rt_mono_ns() : 0;
     pthread_mutex_lock(&h->mu);
     if (ov) fseeko(h->f, (off_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)), SEEK_SET);
     else if (wr) fseeko(h->f, 0, SEEK_CUR); /* troca leitura->escrita no mesmo FILE */
@@ -1462,8 +1457,8 @@ static const Stub stubs[] = {
     {NULL,0,0}
 };
 static void stub_fn(CPU *c) {
-    const Stub *s = &stubs[imp_cur_data()];
-    static unsigned char seen[256]; uint32_t i = imp_cur_data();
+    const Stub *s = &stubs[imp_cur_data(c)];
+    static unsigned char seen[256]; uint32_t i = imp_cur_data(c);
     if (i < 256 && !seen[i]) { seen[i] = 1; diag("stub", "%s (simulada, devolve %u; chamada de 0x%08x)", s->name, s->ret, RD32(c->esp)); }
     RET_STD(s->nargs, s->ret);
 }
@@ -1792,9 +1787,8 @@ uint32_t imp_register_host(const char *dll, const char *name, ImpFn fn, uint32_t
    está parado. */
 extern unsigned g_frame __attribute__((weak));
 static void impstat(CPU *c, uint32_t idx) {
-    static int from = -2, done; static struct { uint32_t idx, ret, n; } tab[4096]; static int nt;
+    static int done; const int from = impstat_from; static struct { uint32_t idx, ret, n; } tab[4096]; static int nt;
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    if (from == -2) from = getenv("ATV_IMPSTAT_FROM") ? atoi(getenv("ATV_IMPSTAT_FROM")) : -1;
     if (from < 0 || done || !&g_frame || g_frame < (unsigned)from) return;
     pthread_mutex_lock(&mu);
     if (g_frame >= (unsigned)from + 100 && !done) {
@@ -1820,9 +1814,8 @@ static void impstat(CPU *c, uint32_t idx) {
    quadro for apresentado por 6 s (fora do Start), o vigia escreve no diag.log
    o que cada thread estava fazendo. */
 #define WD_MAX 256
-static struct WdThread { CPU *c; uint32_t fn; volatile int last; volatile uint32_t ret; volatile int in; volatile uint32_t ncalls; } wd[WD_MAX];
+static struct WdThread { CPU *c; uint32_t fn; volatile int last; volatile uint32_t ret; volatile int in; volatile uint32_t ncalls; } __attribute__((aligned(64))) wd[WD_MAX];   /* uma linha de cache por thread */
 static int wd_n;
-static __thread int wd_slot = -1;
 static pthread_mutex_t wd_mu = PTHREAD_MUTEX_INITIALIZER;
 extern volatile int g_frozen __attribute__((weak));
 static void wd_dump(const char *why) {
@@ -1879,40 +1872,43 @@ static void *wd_main(void *u) {
     }
     return NULL;
 }
-static inline void wd_enter(CPU *c, uint32_t idx) {
-    if (wd_slot < 0) {
+static __attribute__((noinline, cold)) void wd_join(CPU *c) {
+    {
         pthread_mutex_lock(&wd_mu);
         static int started;
         if (!started) { started = 1; pthread_t t; pthread_create(&t, NULL, wd_main, NULL); }
         int s = -1;
         for (int i = 0; i < wd_n; i++) if (!wd[i].c) { s = i; break; } /* reaproveita vaga de thread encerrada */
         if (s < 0 && wd_n < WD_MAX) s = wd_n++;
-        if (s >= 0) { wd_slot = s; memset(&wd[s], 0, sizeof wd[s]); wd[s].c = c; wd[s].fn = wd_fn; wd[s].last = -1; }
-        else wd_slot = WD_MAX;
+        if (s >= 0) { c->wd_slot = s + 1; memset(&wd[s], 0, sizeof wd[s]); wd[s].c = c; wd[s].fn = wd_fn; wd[s].last = -1; }
+        else c->wd_slot = WD_MAX + 1;
         pthread_mutex_unlock(&wd_mu);
     }
-    if (wd_slot < WD_MAX) { struct WdThread *t = &wd[wd_slot]; t->last = (int)idx; t->ret = RD32(c->esp); t->in = 1; t->ncalls++; }
 }
 
-static void wd_leave(void) {
-    if (wd_slot >= 0 && wd_slot < WD_MAX) { pthread_mutex_lock(&wd_mu); wd[wd_slot].c = NULL; pthread_mutex_unlock(&wd_mu); }
-    wd_slot = WD_MAX;
+static void wd_leave(CPU *c) {
+    if (!c) return;
+    if (c->wd_slot > 0 && c->wd_slot <= WD_MAX) { pthread_mutex_lock(&wd_mu); wd[c->wd_slot - 1].c = NULL; pthread_mutex_unlock(&wd_mu); }
+    c->wd_slot = WD_MAX + 1;
 }
 
 void imp_dispatch(CPU *c, uint32_t idx) {
-    Import *im = &imps[idx];
-    impstat(c, idx);
-    wd_enter(c, idx);
-    if (trace_imports > 0 && !(trace_imports == 1 && strchr(im->dll, ':'))) fprintf(stderr, "[imp] %s!%s\n", im->dll, im->name);
-    cur_data = im->data;
-    if (!im->fn) {
+    const Import *im = &imps[idx];
+    if (__builtin_expect(impstat_from >= 0 || trace_imports > 0, 0)) {
+        impstat(c, idx);
+        if (trace_imports > 0 && !(trace_imports == 1 && strchr(im->dll, ':'))) fprintf(stderr, "[imp] %s!%s\n", im->dll, im->name);
+    }
+    if (__builtin_expect(!im->fn, 0)) {
         fprintf(stderr, "[rt] import não implementado: %s!%s (retorno 0x%08x)\n", im->dll, im->name, RD32(c->esp));
         diag("falha", "função do Windows não implementada: %s!%s", im->dll, im->name);
         exit(10);
     }
-    int slot = wd_slot;
-    im->fn(c);
-    if (slot >= 0 && slot < WD_MAX) wd[slot].in = 0;
+    if (__builtin_expect(!c->wd_slot, 0)) wd_join(c);
+    c->imp_data = im->data;
+    struct WdThread *t = c->wd_slot <= WD_MAX ? &wd[c->wd_slot - 1] : NULL;
+    if (t) { t->last = (int)idx; t->ret = RD32(c->esp); t->in = 1; t->ncalls++; }
+    im->fn(c);   /* a própria thread só sai do vigia por aqui; "t" continua valendo */
+    if (t) t->in = 0;
 }
 
 /* caminho Windows do jogo -> caminho no host (usado pela ponte gráfica) */
