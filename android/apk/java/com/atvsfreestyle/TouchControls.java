@@ -197,7 +197,7 @@ public class TouchControls extends View {
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!editing && !frozen && getVisibility() == VISIBLE) update();
-            ui.postDelayed(this, 50);
+            ui.postDelayed(this, getVisibility() == VISIBLE ? 50 : 200);
         }
     };
 

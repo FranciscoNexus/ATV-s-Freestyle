@@ -11,16 +11,17 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.os.BatteryManager;
 import android.os.Handler;
-import android.os.Looper;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.view.View;
-import java.io.BufferedReader;
-import java.io.FileReader;
 
 /* Painel fixo no topo da tela (estilo HUD de desempenho): CPU, GPU, RAM,
    potência em W, temperatura da bateria, FPS e o gráfico do tempo de cada
    quadro. Os tempos de quadro vêm do runtime nativo (nativeFrameStats).
-   Atualiza a cada 500 ms. Toque rápido troca linha/coluna; arrastar move. */
+   Atualiza a cada 500 ms (temperatura, RAM e bateria a cada 2 s). Os sensores
+   são lidos numa thread de segundo plano, que roda nos núcleos pequenos: até a
+   0.52 isso ocupava a thread da tela, a mesma que recebe toque e controle.
+   Toque rápido troca linha/coluna; arrastar move. */
 public class HudOverlay extends View {
     /* preenche out com os últimos tempos de quadro em ms (mais antigo
        primeiro) e devolve quantos são */
@@ -30,9 +31,8 @@ public class HudOverlay extends View {
     static native void nativeWarn(String t);   /* aviso no diag.log */
 
     /* ---------- gravador do painel (logs/hud.csv) ----------
-       A cada leitura do painel (2 por segundo) grava uma linha com tudo o que
-       ele mostra, mais a frequência de cada grupo de núcleos e da GPU, no
-       mesmo relógio do diag.log. Funciona com o painel escondido também.
+       A cada segundo grava uma linha com tudo o que ele mostra, mais a
+       frequência de cada grupo de núcleos e da GPU, no mesmo relógio do diag.log. Funciona com o painel escondido também.
        Os sensores do sistema só mudam algumas vezes por segundo; o tempo de
        cada quadro fica no quadros.bin, gravado pelo jogo. */
     static String logDir;
@@ -77,11 +77,11 @@ public class HudOverlay extends View {
     private int recLines;
     private boolean gpuNativeOk = true;
 
-    private final Handler h = new Handler(Looper.getMainLooper());
+    private final Handler h;
     private final Paint bg = new Paint(), txt = new Paint(), lbl = new Paint(), line = new Paint(), grid = new Paint();
-    private final float[] ft = new float[120];
+    private final float[] ft = new float[120], ftRead = new float[120];   /* ft: o que o desenho usa (synchronized) */
     private int nft;
-    private String cpu = "--", gpu = "--", ram = "--", pwr = "--", temp = "--", fps = "--", ctemp = "--";
+    private volatile String cpu = "--", gpu = "--", ram = "--", pwr = "--", temp = "--", fps = "--", ctemp = "--";
     private java.util.List<String> cpuZones;
     private long lastCpuTicks = -1, lastWall;
     private final int ncpu = Runtime.getRuntime().availableProcessors();
@@ -99,6 +99,9 @@ public class HudOverlay extends View {
         line.setColor(Color.rgb(40, 210, 40)); line.setStrokeWidth(1.5f * dp); line.setStyle(Paint.Style.STROKE); line.setAntiAlias(true);
         grid.setColor(Color.argb(110, 255, 255, 255)); grid.setStrokeWidth(1 * dp);
         setFocusable(false);
+        HandlerThread th = new HandlerThread("atv-painel", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        th.start();
+        h = new Handler(th.getLooper());
         h.post(tick);
     }
 
@@ -108,21 +111,24 @@ public class HudOverlay extends View {
             long now = SystemClock.uptimeMillis(), late = lastTick == 0 ? 0 : now - lastTick - 500;
             lastTick = now;
             if (late > 1000 && warns++ < 100) try { nativeWarn(String.format(java.util.Locale.US, "AVISO: o painel ficou parado por %.1f s", (late + 500) / 1000.0)); } catch (Throwable e) { }
-            update(); record(); invalidate();
+            update(ticks % 4 == 0);
+            if (ticks++ % 2 == 0) record();
+            if (getVisibility() == VISIBLE) postInvalidate();
             long took = SystemClock.uptimeMillis() - now;
             if (took > 1000 && warns++ < 100) try { nativeWarn(String.format(java.util.Locale.US, "AVISO: ler os sensores do painel levou %.1f s", took / 1000.0)); } catch (Throwable e) { }
             lastTick += took;
             h.postDelayed(this, 500);
         }
     };
+    @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); h.getLooper().quitSafely(); }
     private long lastTick;
-    private int warns;
+    private int warns, ticks;
 
-    private void update() {
+    private void update(boolean slow) {
         Context c = getContext();
         /* CPU: uso do processo do jogo em relação a todos os núcleos */
-        try (BufferedReader r = new BufferedReader(new FileReader("/proc/self/stat"))) {
-            String s = r.readLine();
+        try {
+            String s = readLine("/proc/self/stat");
             String[] f = s.substring(s.lastIndexOf(')') + 2).split(" ");
             long ticks = Long.parseLong(f[11]) + Long.parseLong(f[12]);
             long now = SystemClock.elapsedRealtime();
@@ -132,19 +138,32 @@ public class HudOverlay extends View {
             }
             lastCpuTicks = ticks; lastWall = now;
         } catch (Exception e) { cpu = "--"; }
-        /* GPU (Adreno/kgsl): várias fontes; usa a primeira que já mostrou
-           algum valor acima de zero (no HyperOS algumas ficam sempre em 0) */
+        /* GPU: o uso medido pelo DXVK; sem ele, os arquivos do sistema (Adreno/kgsl),
+           usando o primeiro que já mostrou algum valor acima de zero (no HyperOS
+           alguns ficam sempre em 0) */
         int gbest = -1;
-        for (int k = 0; k < GPU_SRC.length; k++) {
+        if (gpuNativeOk) { try { gbest = nativeGpuLoad(); } catch (Throwable e) { gpuNativeOk = false; } }
+        for (int k = 0; gbest < 0 && k < GPU_SRC.length; k++) {
             int v = gpuRead(k);
             if (v > 0) gpuSeen[k] = true;
-            if (v >= 0 && (gbest < 0 || gpuSeen[k])) { gbest = v; if (gpuSeen[k]) break; }
+            if (v >= 0 && gpuSeen[k]) gbest = v;
         }
-        /* o uso medido pelo DXVK vale mais que o do sistema (bloqueado no HyperOS) */
-        int gn = -1;
-        if (gpuNativeOk) { try { gn = nativeGpuLoad(); } catch (Throwable e) { gpuNativeOk = false; } }
-        if (gn >= 0) gbest = gn;
         gpu = gbest >= 0 ? gbest + "%" : "--";
+        if (slow) updateSlow(c);
+        /* FPS e tempos de quadro */
+        if (nativeOk) {
+            int n = 0;
+            try { n = nativeFrameStats(ftRead); } catch (Throwable e) { nativeOk = false; }
+            synchronized (ft) { System.arraycopy(ftRead, 0, ft, 0, n); nft = n; }
+            float sum = 0; int k = 0;
+            for (int i = n - 1; i >= 0 && sum < 1000f; i--) { sum += ftRead[i]; k++; }
+            if (n > 0) fps = sum > 0 ? String.valueOf(Math.round(k * 1000f / sum)) : "--";
+        }
+    }
+
+    /* o que muda devagar ou custa caro (cada um é um pedido a outro processo ou
+       dezenas de sensores) */
+    private void updateSlow(Context c) {
         /* RAM do aparelho */
         try {
             ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
@@ -156,7 +175,7 @@ public class HudOverlay extends View {
         if (cpuZones == null) {
             cpuZones = new java.util.ArrayList<>();
             for (int i = 0; i < 120; i++) {
-                String t = readLine("/sys/class/thermal/thermal_zone" + i + "/type");
+                String t = readOnce("/sys/class/thermal/thermal_zone" + i + "/type");
                 if (t == null) continue;
                 t = t.toLowerCase();
                 if (t.startsWith("cpu") || t.contains("cpuss") || t.contains("cpu-") || t.startsWith("apc") || t.contains("soc_max"))
@@ -181,15 +200,6 @@ public class HudOverlay extends View {
             double amps = cur > 20000 ? cur / 1e6 : cur / 1e3;   /* µA na maioria; alguns aparelhos dão mA */
             if (mv > 0 && cur != 0 && cur != Integer.MAX_VALUE) pwr = String.format("%.1fW", amps * mv / 1000.0);
         } catch (Exception e) { pwr = "--"; }
-        /* FPS e tempos de quadro */
-        if (nativeOk) {
-            try { nft = nativeFrameStats(ft); } catch (Throwable e) { nativeOk = false; nft = 0; }
-        }
-        if (nft > 0) {
-            float sum = 0; int n = 0;
-            for (int i = nft - 1; i >= 0 && sum < 1000f; i--) { sum += ft[i]; n++; }
-            fps = sum > 0 ? String.valueOf(Math.round(n * 1000f / sum)) : "--";
-        }
     }
 
     private static final String[] GPU_SRC = {
@@ -213,9 +223,34 @@ public class HudOverlay extends View {
         } catch (Exception e) { return -1; }
     }
 
-    private static String readLine(String path) {
-        try (BufferedReader r = new BufferedReader(new FileReader(path))) { return r.readLine(); }
+    /* Arquivos de /proc e /sys lidos sempre ficam abertos e são relidos do
+       começo: uma chamada por leitura, em vez de abrir e fechar. O que falhar 3
+       vezes seguidas (bloqueado pelo Android) não é mais tentado. Só a thread do painel usa. */
+    private final java.util.HashMap<String, java.io.RandomAccessFile> open = new java.util.HashMap<>();
+    private final java.util.HashMap<String, Integer> fails = new java.util.HashMap<>();
+    private final byte[] buf = new byte[1024];
+    private String readLine(String path) {
+        Integer bad = fails.get(path);
+        if (bad != null && bad >= 3) return null;
+        java.io.RandomAccessFile f = open.get(path);
+        try {
+            if (f == null) { f = new java.io.RandomAccessFile(path, "r"); open.put(path, f); }
+            else f.seek(0);
+            String s = firstLine(f);
+            if (s != null) { if (bad != null) fails.remove(path); return s; }
+        } catch (Exception e) { }
+        if (f != null) { open.remove(path); try { f.close(); } catch (Exception e) { } }
+        fails.put(path, bad == null ? 1 : bad + 1);
+        return null;
+    }
+    private String readOnce(String path) {
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(path, "r")) { return firstLine(f); }
         catch (Exception e) { return null; }
+    }
+    private String firstLine(java.io.RandomAccessFile f) throws java.io.IOException {
+        int n = f.read(buf), k = 0;
+        while (k < n && buf[k] != '\n') k++;
+        return n <= 0 ? null : new String(buf, 0, k, java.nio.charset.StandardCharsets.ISO_8859_1);
     }
 
     /* formato: linha ou coluna. Um toque rápido troca o formato; tocar,
@@ -303,11 +338,14 @@ public class HudOverlay extends View {
 
     /* gráfico do tempo de quadro: escala 0..50 ms */
     private void graph(Canvas cv, float gx, float gt, float gw, float gb) {
-        if (nft < 2 || !on(7)) return;
+        if (!on(7)) return;
         Path p = new Path();
-        for (int i = 0; i < nft; i++) {
+        synchronized (ft) {
+          if (nft < 2) return;
+          for (int i = 0; i < nft; i++) {
             float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * Math.min(ft[i], 50f) / 50f;
             if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
+          }
         }
         cv.drawPath(p, line);
     }

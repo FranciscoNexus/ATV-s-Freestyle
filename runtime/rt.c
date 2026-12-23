@@ -56,6 +56,9 @@ static uint8_t pg_used[PG_N];
 static uint8_t pg_owner[PG_N]; /* diagnóstico: 1 fatia, 2 bloco grande, 3 VirtualAlloc */
 static uint32_t pg_gen[PG_N];   /* quantas vezes a região foi entregue */
 static uint32_t pg_len[PG_N]; /* em páginas, no índice inicial de cada região */
+static uint32_t pg_ra[PG_N][3]; /* quem pediu cada região (retornos na pilha), para rt_heap_report */
+static uint32_t cls_live[16];   /* blocos pequenos em uso, por classe */
+static void who_asked(uint32_t ra[3]);
 static uint32_t pg_hint, pg_inuse, pg_peak;
 static pthread_mutex_t heap_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -145,6 +148,7 @@ uint32_t rt_valloc(uint32_t size) {
     pthread_mutex_lock(&heap_mu);
     uint32_t a = pg_alloc_locked(size);
     pg_owner[(a - HEAP_BASE) >> PG_SHIFT] = 3; pg_gen[(a - HEAP_BASE) >> PG_SHIFT]++;
+    who_asked(pg_ra[(a - HEAP_BASE) >> PG_SHIFT]);
     pthread_mutex_unlock(&heap_mu);
     rt_huge(M + a, size);
     memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
@@ -270,6 +274,7 @@ uint32_t rt_malloc(uint32_t size) {
         pthread_mutex_lock(&heap_mu);
         uint32_t base = pg_alloc_locked(size + 16);
         pg_owner[(base - HEAP_BASE) >> PG_SHIFT] = 2; pg_gen[(base - HEAP_BASE) >> PG_SHIFT]++;
+        who_asked(pg_ra[(base - HEAP_BASE) >> PG_SHIFT]);
         pthread_mutex_unlock(&heap_mu);
         rt_huge(M + base, size + 16);
         WR32(base + 8, BIG); WR32(base + 12, size);
@@ -285,6 +290,7 @@ uint32_t rt_malloc(uint32_t size) {
         if (slab[k].end - slab[k].cur < sz) slab_new_locked(k);
         blk = slab[k].cur; slab[k].cur += sz;
     }
+    cls_live[cls]++;
     pthread_mutex_unlock(&heap_mu);
     WR32(blk, (uint32_t)cls);
     WR32(blk + 4, size);
@@ -302,7 +308,7 @@ void rt_free(uint32_t p) {
     if (cls == BIG) { WR32(blk, BIG | 0x100); rt_vfree(p - 16); return; }
     if (cls < 4 || cls > 15) return; /* já liberado (cls | 0x100) ou não é nosso */
     pthread_mutex_lock(&heap_mu);
-    WR32(blk, cls | 0x100);
+    WR32(blk, cls | 0x100); cls_live[cls]--;
     uint32_t old;
     if (cls >= TRAP_CLS) {
         old = quar_b[quar_b_pos]; quar_b[quar_b_pos] = blk; quar_b_pos = (quar_b_pos + 1) % QUAR_BIG;
@@ -315,6 +321,44 @@ void rt_free(uint32_t p) {
         freelist[oc] = old;
     }
     pthread_mutex_unlock(&heap_mu);
+}
+/* A memória em uso crescia uns 43 MB a cada corrida (teste de 23/12) e o total
+   não dizia de quem. Uma vez por corrida: quanto há em blocos pequenos, em
+   blocos grandes e em VirtualAlloc, e quem pediu os maiores grupos de regiões. */
+static int is_ret(uint32_t v) {
+    return ((v >= 0x401000u && v < 0x7e6000u) || (v >= 0x03001000u && v < 0x030b0000u) || (v >= 0x03201000u && v < 0x03225000u))
+        && (RD8(v - 5) == 0xE8 || RD8(v - 6) == 0xFF || RD8(v - 3) == 0xFF || RD8(v - 2) == 0xFF);
+}
+static void who_asked(uint32_t ra[3]) {
+    CPU *c = rt_cur_cpu();
+    int k = 0;
+    if (c) for (int i = 0; i < 64 && k < 3; i++) { uint32_t v = RD32(c->esp + 4 * i); if (is_ret(v)) ra[k++] = v; }
+    while (k < 3) ra[k++] = 0;
+}
+void rt_heap_report(char *out, size_t n) {
+    static struct { uint32_t ra[3], pages, count; } g[512];
+    uint32_t ng = 0, own[4] = {0}; uint64_t small = 0;
+    pthread_mutex_lock(&heap_mu);
+    for (uint32_t i = 0; i < PG_N; i += pg_len[i] ? pg_len[i] : 1) {
+        if (!pg_len[i] || pg_used[i] != 1) continue;
+        own[pg_owner[i] & 3] += pg_len[i];
+        if (pg_owner[i] < 2) continue;
+        uint32_t j = 0;
+        while (j < ng && memcmp(g[j].ra, pg_ra[i], 12)) j++;
+        if (j == ng) { if (ng == 512) continue; memcpy(g[ng].ra, pg_ra[i], 12); g[ng].pages = g[ng].count = 0; ng++; }
+        g[j].pages += pg_len[i]; g[j].count++;
+    }
+    for (int k = 4; k < 16; k++) small += (uint64_t)cls_live[k] << k;
+    pthread_mutex_unlock(&heap_mu);
+    size_t o = (size_t)snprintf(out, n, "pequenos %u MB em %u MB de fatias, grandes %u MB, VirtualAlloc %u MB | quem mais pediu:",
+                                (unsigned)(small >> 20), own[1] >> 4, own[2] >> 4, own[3] >> 4);
+    for (int t = 0; t < 10 && o + 64 < n; t++) {
+        uint32_t b = 0;
+        for (uint32_t j = 1; j < ng; j++) if (g[j].pages > g[b].pages) b = j;
+        if (!ng || !g[b].pages) break;
+        o += (size_t)snprintf(out + o, n - o, " %.1f MB x%u %x<%x<%x", g[b].pages / 16.0, g[b].count, g[b].ra[0], g[b].ra[1], g[b].ra[2]);
+        g[b].pages = 0;
+    }
 }
 uint32_t rt_msize(uint32_t p) { return p ? RD32(p - 4) : 0; }
 uint32_t rt_realloc(uint32_t p, uint32_t size) {

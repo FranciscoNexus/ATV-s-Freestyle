@@ -60,7 +60,7 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
 
 /* módulo inteiro (xl_build.c) */
 #define XL_CACHE_VER 1
-#define XL_REV "xl-27"   /* mude quando o tradutor mudar: invalida os caches */
+#define XL_REV "xl-28"   /* mude quando o tradutor mudar: invalida os caches */
 typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
 typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
 int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,

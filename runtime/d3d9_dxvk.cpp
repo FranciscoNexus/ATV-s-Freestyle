@@ -1018,6 +1018,17 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
                 diag("espera", "quadro %.2f ms: entrega à tela %.2f, travas %.2f, trava do som %.2f, esperas %.2f, sleep %.2f, disco %.2f (parado %.0f%%) | dentro do FMOD %.2f | travas: %s | esperas em: %s",
                      ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], w[RT_W_DISK], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
                 char cp[200]; rt_bufcopy_top(cp, sizeof cp, (unsigned)nf);
+                {   /* uma vez por corrida, já com a pista carregada */
+                    static int was; int in = rt_race_state();
+                    if (in && !was) {
+                        char mr[900]; rt_heap_report(mr, sizeof mr); diag("memória", "%s", mr);
+                        unsigned cnt[K_COUNT] = {0}; uint64_t sh = 0;
+                        { OBJLOCK; for (uint32_t i = 0, n = g_nobjs.load(); i < n; i++) { Obj *x = obj_at(i); if (x->host) { cnt[x->kind]++; if (x->shadow) sh += x->shadow_size; } } }
+                        diag("memória", "objetos gráficos vivos: %u texturas, %u cubos, %u superfícies, %u modelos, %u índices (cópias: %u MB)",
+                             cnt[K_TEX], cnt[K_CUBE], cnt[K_SURF], cnt[K_VB], cnt[K_IB], (unsigned)(sh >> 20));
+                    }
+                    was = in;
+                }
                 diag("copia", "modelos 3D gravados na memória de vídeo: %s", cp);
                 char hp[200]; rt_heap_brief(hp, sizeof hp); diag("memória", "%s", hp);
                 static uint64_t prevt[6]; uint64_t t[6]; atv_dxvk_totals(t);
@@ -1027,7 +1038,7 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
                      100.0 - (t[4] - prevt[4]) / us, 100.0 - (t[5] - prevt[5]) / us);
                 memcpy(prevt, t, sizeof t);
                 /* retrato de um quadro da corrida, 3 vezes por sessão, com 30 s entre elas */
-                static int races; races = rt_race_state() >= 2 ? races + 1 : 0;
+                static int races; races = rt_race_state() ? races + 1 : 0;
                 if (races % 6 == 3 && pass_shots < 3) { pass_shots++; pass_shot = 1 + 1; atv_dxvk_passes(1, nullptr, 0); }
             }
             last = now; lastf = g_frame;
@@ -1105,10 +1116,14 @@ static void fps_limiter(void) {
     }
     next += period;
 }
-/* meta da dica de desempenho: a taxa da tela ou o limite de FPS, o que for menor */
+/* meta da dica de desempenho: o limite de FPS ou, sem limite, 60. Até a 0.52 era
+   a taxa da tela: 120 com o jogo a 45-60, ou seja, clock no máximo o tempo todo.
+   Não é um limite: quadros mais rápidos que isso continuam saindo. */
+enum { FREE_GOAL_FPS = 60 };
 static double target_hz(void) {
     double hz = refresh_hz(); int L = fps_limit_now();
-    return L > 0 && L < hz ? L : hz;
+    if (L <= 0) L = FREE_GOAL_FPS;
+    return L < hz ? L : hz;
 }
 static void s_DevPresent(CPU *c, Obj *o) {
     IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
@@ -1226,13 +1241,13 @@ static void region_layout(D3DFORMAT f, uint32_t w, uint32_t h, uint32_t *rows, u
 /* Trava uma região: o host devolve (pitch, bits); o convidado recebe uma
    cópia na memória dele, que volta para o host no Unlock. */
 static uint32_t lock_region(Obj *o, uint32_t key, uint8_t *bits, uint32_t pitch, uint32_t rows, uint32_t rowbytes,
-                            uint32_t slices, uint32_t slicepitch, uint32_t flags) {
+                            uint32_t slices, uint32_t slicepitch, uint32_t flags, uint32_t slack = 0) {
     LockRec l{};
     l.key = key; l.host = bits; l.pitch = pitch; l.rows = rows; l.rowbytes = rowbytes;
     l.slices = slices ? slices : 1; l.slicepitch = slicepitch; l.flags = flags;
     uint32_t span = rows ? (rows - 1) * pitch + rowbytes : 0;
     l.size = slices > 1 ? (slices - 1) * slicepitch + span : span;
-    l.shadow = rt_malloc(l.size ? l.size : 4);
+    l.shadow = rt_malloc((l.size ? l.size : 4) + slack);
     if (!(flags & D3DLOCK_DISCARD) && l.size) memcpy(M + l.shadow, bits, l.size);
     o->locks.push_back(l);
     return l.shadow;
@@ -1249,6 +1264,30 @@ static void unlock_region(Obj *o, uint32_t key) {
         return;
     }
 }
+/* Pedaço da imagem a travar. O jogo (0x5fcc88) passa direita e baixo já com 1 a
+   menos (x+w-1, y+h-1) e depois grava w x h pontos. No Windows o ponteiro é o da
+   imagem inteira e a sobra cai no lugar certo; aqui o jogo recebe uma cópia só
+   do pedaço, e a última linha era gravada por cima do bloco vizinho da memória
+   (1453 vezes num teste de 30 min) e nunca chegava à placa. O pedaço cresce 1
+   linha e 1 coluna, até a borda da imagem; o que o jogo não gravar volta igual,
+   porque a cópia começa com o conteúdo atual. Formatos em blocos de 4x4 não
+   mudam (a conta deles já arredonda para cima). */
+struct LockArea {
+    RECT rc; bool part; uint32_t w, h;
+    LockArea(uint32_t prect, D3DFORMAT f, uint32_t fullw, uint32_t fullh, uint32_t flags) : rc{}, part(prect != 0), w(fullw), h(fullh) {
+        if (!part) return;
+        rc.left = (LONG)RD32(prect); rc.top = (LONG)RD32(prect + 4); rc.right = (LONG)RD32(prect + 8); rc.bottom = (LONG)RD32(prect + 12);
+        uint32_t bb;
+        if (!is_block(f, &bb) && !(flags & D3DLOCK_DISCARD)) {
+            if (rc.right < (LONG)fullw) rc.right++;
+            if (rc.bottom < (LONG)fullh) rc.bottom++;
+        }
+        w = (uint32_t)(rc.right - rc.left); h = (uint32_t)(rc.bottom - rc.top);
+    }
+    const RECT *ptr() const { return part ? &rc : nullptr; }
+    uint32_t slack(INT pitch) const { return part ? (uint32_t)pitch : 0; }   /* folga: uma linha a mais nunca alcança o vizinho */
+};
+
 static void rect_size(uint32_t prect, uint32_t fullw, uint32_t fullh, uint32_t *w, uint32_t *h) {
     if (prect) { *w = RD32(prect + 8) - RD32(prect); *h = RD32(prect + 12) - RD32(prect + 4); }
     else { *w = fullw; *h = fullh; }
@@ -1259,11 +1298,11 @@ static void s_SurfLockRect(CPU *c, Obj *o) {
     IDirect3DSurface9 *s = (IDirect3DSurface9 *)o->host;
     D3DSURFACE_DESC d; s->GetDesc(&d);
     D3DLOCKED_RECT lr;
-    HRESULT hr = s->LockRect(&lr, ARG(2) ? (const RECT *)(M + ARG(2)) : nullptr, ARG(3));
+    LockArea a(ARG(2), d.Format, d.Width, d.Height, ARG(3));
+    HRESULT hr = s->LockRect(&lr, a.ptr(), ARG(3));
     if (SUCCEEDED(hr)) {
-        uint32_t w, h, rows, rb; rect_size(ARG(2), d.Width, d.Height, &w, &h);
-        region_layout(d.Format, w, h, &rows, &rb);
-        uint32_t g = lock_region(o, 0, (uint8_t *)lr.pBits, (uint32_t)lr.Pitch, rows, rb, 1, 0, ARG(3));
+        uint32_t rows, rb; region_layout(d.Format, a.w, a.h, &rows, &rb);
+        uint32_t g = lock_region(o, 0, (uint8_t *)lr.pBits, (uint32_t)lr.Pitch, rows, rb, 1, 0, ARG(3), a.slack(lr.Pitch));
         WR32(ARG(1), (uint32_t)lr.Pitch); WR32(ARG(1) + 4, g);
     }
     RET_STD(4, hr);
@@ -1277,11 +1316,11 @@ static void s_TexLockRect(CPU *c, Obj *o) {
     IDirect3DTexture9 *t = (IDirect3DTexture9 *)o->host;
     D3DSURFACE_DESC d; t->GetLevelDesc(ARG(1), &d);
     D3DLOCKED_RECT lr;
-    HRESULT hr = t->LockRect(ARG(1), &lr, ARG(3) ? (const RECT *)(M + ARG(3)) : nullptr, ARG(4));
+    LockArea a(ARG(3), d.Format, d.Width, d.Height, ARG(4));
+    HRESULT hr = t->LockRect(ARG(1), &lr, a.ptr(), ARG(4));
     if (SUCCEEDED(hr)) {
-        uint32_t w, h, rows, rb; rect_size(ARG(3), d.Width, d.Height, &w, &h);
-        region_layout(d.Format, w, h, &rows, &rb);
-        uint32_t g = lock_region(o, ARG(1), (uint8_t *)lr.pBits, (uint32_t)lr.Pitch, rows, rb, 1, 0, ARG(4));
+        uint32_t rows, rb; region_layout(d.Format, a.w, a.h, &rows, &rb);
+        uint32_t g = lock_region(o, ARG(1), (uint8_t *)lr.pBits, (uint32_t)lr.Pitch, rows, rb, 1, 0, ARG(4), a.slack(lr.Pitch));
         WR32(ARG(2), (uint32_t)lr.Pitch); WR32(ARG(2) + 4, g);
     }
     RET_STD(5, hr);
@@ -1295,11 +1334,11 @@ static void s_CubeLockRect(CPU *c, Obj *o) {
     IDirect3DCubeTexture9 *t = (IDirect3DCubeTexture9 *)o->host;
     D3DSURFACE_DESC d; t->GetLevelDesc(ARG(2), &d);
     D3DLOCKED_RECT lr;
-    HRESULT hr = t->LockRect((D3DCUBEMAP_FACES)ARG(1), ARG(2), &lr, ARG(4) ? (const RECT *)(M + ARG(4)) : nullptr, ARG(5));
+    LockArea a(ARG(4), d.Format, d.Width, d.Height, ARG(5));
+    HRESULT hr = t->LockRect((D3DCUBEMAP_FACES)ARG(1), ARG(2), &lr, a.ptr(), ARG(5));
     if (SUCCEEDED(hr)) {
-        uint32_t w, h, rows, rb; rect_size(ARG(4), d.Width, d.Height, &w, &h);
-        region_layout(d.Format, w, h, &rows, &rb);
-        uint32_t g = lock_region(o, ARG(1) * 64 + ARG(2), (uint8_t *)lr.pBits, (uint32_t)lr.Pitch, rows, rb, 1, 0, ARG(5));
+        uint32_t rows, rb; region_layout(d.Format, a.w, a.h, &rows, &rb);
+        uint32_t g = lock_region(o, ARG(1) * 64 + ARG(2), (uint8_t *)lr.pBits, (uint32_t)lr.Pitch, rows, rb, 1, 0, ARG(5), a.slack(lr.Pitch));
         WR32(ARG(3), (uint32_t)lr.Pitch); WR32(ARG(3) + 4, g);
     }
     RET_STD(6, hr);

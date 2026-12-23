@@ -1220,3 +1220,19 @@ index e0c48fd..4b120da 100644
      return SDL_Vulkan_CreateSurface(window, instance, pSurface)
           ? VK_SUCCESS
           : VK_ERROR_OUT_OF_HOST_MEMORY;
+diff --git a/src/util/util_flush.cpp b/src/util/util_flush.cpp
+index 17d2669..397eaa8 100644
+--- a/src/util/util_flush.cpp
++++ b/src/util/util_flush.cpp
+@@ -49,7 +49,10 @@ namespace dxvk {
+       case GpuFlushType::ImplicitWeakHint: {
+         // Aim for a higher number of chunks per submission with
+         // a weak hint in order to avoid submitting too often.
+-        if (chunkCount < 2 * minChunkCount)
++        // ATV's Freestyle: 4 em vez de 2. Aqui quem segura o quadro é o
++        // processador, e cada envio acorda duas threads e o driver: metade
++        // dos envios esquenta menos e não muda o FPS.
++        if (chunkCount < 4 * minChunkCount)
+           return false;
+ 
+         // Actual heuristic is shared with synchronization commands

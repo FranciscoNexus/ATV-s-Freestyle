@@ -288,7 +288,8 @@ public class MainActivity extends SDLActivity {
     }
 
     private void optionChanged(String key) {
-        jlog("menu: " + key);
+        Object val = prefs.getAll().get(key);
+        jlog("menu: " + key + (val != null ? " = " + val : ""));
         switch (key) {
             case "hud":
                 if (hud != null) {
@@ -500,7 +501,7 @@ public class MainActivity extends SDLActivity {
                     jlog("aviso de pular vídeo: " + (want ? "mostrado" : "escondido"));
                 }
             } catch (Throwable e) { }
-            ui.postDelayed(this, 100);
+            ui.postDelayed(this, 200);
         }
     };
 
@@ -553,12 +554,13 @@ public class MainActivity extends SDLActivity {
         if (touch != null && !menuOpen && touch.getVisibility() == View.VISIBLE && !touch.isEditing() && fromPad(e)) {
             touch.releaseAll();
             touch.setVisibility(View.GONE);
+            jlog("comando: controle (botões de toque escondidos)");
         }
     }
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (touch != null && touchWanted() && touch.getVisibility() != View.VISIBLE
-            && e.getActionMasked() == MotionEvent.ACTION_DOWN && !menuOpen) touch.setVisibility(View.VISIBLE);
+            && e.getActionMasked() == MotionEvent.ACTION_DOWN && !menuOpen) { touch.setVisibility(View.VISIBLE); jlog("comando: toque (botões de volta)"); }
         return super.dispatchTouchEvent(e);
     }
     static native void nativeSetShadowBoost(float k);

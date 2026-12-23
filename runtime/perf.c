@@ -64,26 +64,22 @@ static int big_mask(cpu_set_t *set) {
     return cnt;
 }
 
-/* threads a acompanhar: a do Present, as da DXVK e as auxiliares do próprio
-   jogo (mesmo nome da principal). Nas pistas pesadas a principal passa até 20%
-   do quadro esperando as auxiliares, que rodam com clock baixo porque ficam
-   pouco ocupadas; na mesma sessão o sistema sobe o clock delas junto. */
-static int collect(int32_t *tids, int max, int32_t self, int32_t *cs) {
-    int n = 0; *cs = 0;
-    tids[n++] = self;
-    char mine[32] = {0};
-    {
-        char p[64]; snprintf(p, sizeof p, "/proc/self/task/%d/comm", self);
-        FILE *f = fopen(p, "r");
-        if (f) { if (!fgets(mine, sizeof mine, f)) mine[0] = 0; fclose(f); }
-        mine[strcspn(mine, "\n")] = 0;
-    }
+/* Duas sessões, para o sistema só subir o clock de quem segura o quadro:
+   - caminho do quadro: a thread do Present e as auxiliares do jogo (física),
+     que ela espera várias vezes por quadro; tempo = trabalho do quadro;
+   - dxvk-cs: tempo = o que ela trabalhou de verdade no quadro. Com folga, o
+     sistema pode baixar o clock dela.
+   Até a 0.52 era uma sessão só, com som, fila e envio juntos: 14 threads com o
+   clock empurrado para cima pelo tempo da principal, e o celular esquentava. */
+static _Atomic int32_t g_aux[32];
+static void *g_sess_cs;
+static int32_t find_thread(const char *name) {
     DIR *d = opendir("/proc/self/task");
-    if (!d) return n;
-    struct dirent *e;
-    while ((e = readdir(d)) && n < max) {
+    if (!d) return 0;
+    struct dirent *e; int32_t r = 0;
+    while (!r && (e = readdir(d))) {
         int32_t t = atoi(e->d_name);
-        if (t <= 0 || t == self) continue;
+        if (t <= 0) continue;
         char p[64], comm[32] = {0};
         snprintf(p, sizeof p, "/proc/self/task/%d/comm", t);
         FILE *f = fopen(p, "r");
@@ -91,18 +87,22 @@ static int collect(int32_t *tids, int max, int32_t self, int32_t *cs) {
         if (!fgets(comm, sizeof comm, f)) comm[0] = 0;
         fclose(f);
         comm[strcspn(comm, "\n")] = 0;
-        if (!strncmp(comm, "dxvk-", 5)) {
-            tids[n++] = t;
-            if (!strcmp(comm, "dxvk-cs")) *cs = t;
-        } else if (mine[0] && !strcmp(comm, mine) && n < 12) tids[n++] = t;
+        if (!strcmp(comm, name)) r = t;
     }
     closedir(d);
-    return n;
+    return r;
+}
+static void hint_close(void) {
+    if (g_sess && ph_close) ph_close(g_sess);
+    if (g_sess_cs && ph_close) ph_close(g_sess_cs);
+    g_sess = g_sess_cs = NULL;
 }
 
 static void start(double hz) {
-    int32_t self = (int32_t)syscall(SYS_gettid), cs, tids[24];
-    int n = collect(tids, 24, self, &cs);
+    int32_t self = (int32_t)syscall(SYS_gettid), cs = find_thread("dxvk-cs"), tids[33];
+    int n = 0;
+    tids[n++] = self;
+    for (int i = 0; i < 32; i++) { int32_t t = g_aux[i]; if (t && t != self) tids[n++] = t; }
     cpu_set_t set;
     int nb = big_mask(&set);
     if (nb > 0 && nb < CPU_SETSIZE) {
@@ -110,13 +110,15 @@ static void start(double hz) {
         int ok2 = g_aff >= 0 ? 1 : cs ? sched_setaffinity(cs, sizeof set, &set) == 0 : 0;   /* quem cuida é aff_tick */
         diag("ritmo", "núcleos grandes: %d (jogo %s, dxvk-cs %s)", nb, ok1 ? "ok" : "recusado", ok2 ? "ok" : cs ? "recusado" : "não achada");
     }
-    if (g_sess && ph_close) { ph_close(g_sess); g_sess = NULL; }
+    hint_close();
     void *mgr = ph_get ? ph_get() : NULL;
     g_target = (int64_t)(1e9 / (hz > 20 ? hz : 60));
-    if (mgr && ph_create) g_sess = ph_create(mgr, tids, (size_t)n, g_target);
-    diag("ritmo", "dica de desempenho: %s (%d threads, meta %.2f ms)", g_sess ? "ativa" : "indisponível", n, g_target / 1e6);
+    if (mgr && ph_create) {
+        g_sess = ph_create(mgr, tids, (size_t)n, g_target);
+        if (g_sess && cs) g_sess_cs = ph_create(mgr, &cs, 1, g_target);
+    }
+    diag("ritmo", "dica de desempenho: %s (quadro: %d threads; dxvk-cs %s; meta %.2f ms)", g_sess ? "ativa" : "indisponível", n, g_sess_cs ? "à parte" : "sem dica", g_target / 1e6);
 }
-
 
 /* ---- Núcleos fixos (sempre ligado; ATV_AFFINITY=0 desliga) ----
    A cada 1 s, a partir da thread que desenha (a principal do jogo):
@@ -165,7 +167,6 @@ static int32_t g_main_tid;
 /* threads auxiliares do jogo (física, carga): a principal para e espera por
    elas várias vezes por quadro. Usam pouco processador, então o sistema as
    deixava nos núcleos pequenos ou com clock baixo; ficam sempre nos grandes. */
-static _Atomic int32_t g_aux[32];
 static int is_aux(int32_t t) { for (int i = 0; i < 32; i++) if (g_aux[i] == t) return 1; return 0; }
 void perf_game_thread(int on) {
     int32_t me = (int32_t)syscall(SYS_gettid);
@@ -215,6 +216,7 @@ static void aff_tick(int64_t t) {
         x->ticks = tk;
         int want;
         if (tid == self) want = 1;
+        else if (tid == getpid() || !strcmp(x->comm, "RenderThread")) continue;   /* interface do app: o sistema escolhe, os pequenos gastam menos */
         else if (x->pct >= 8 || is_aux(tid)) want = 2;
         else continue;
         cpu_set_t *set = want == 1 ? &g_prime : &g_bigs;
@@ -362,8 +364,7 @@ static void hint_trial(int64_t t, double hz) {
     if (st == 1) {
         if (rate < 0.5) { st = 3; diag("núcleos", "núcleos desfeitos em %.0f%% dos quadros da corrida; teste da dica dispensado", rate * 100); return; }
         before = rate;
-        if (g_sess && ph_close) ph_close(g_sess);
-        g_sess = NULL; g_hint_off = 1;
+        hint_close(); g_hint_off = 1;
         st = 2; t0 = t; n0 = frames; u0 = g_undo_total;
         return;
     }
@@ -372,6 +373,27 @@ static void hint_trial(int64_t t, double hz) {
          guilty ? "é ela que desfaz, fica desligada" : "não é ela, volta a ficar ligada");
     st = 3;
     if (!guilty) { g_hint_off = 0; start(hz); }
+}
+
+/* A dxvk-cs trabalha em paralelo com a principal: só segura o quadro se o
+   trabalho dela chega perto do intervalo entre dois quadros. A meta é 70% do
+   maior entre o intervalo real (média) e a meta geral: acima disso o sistema
+   sobe o clock dela, abaixo pode baixar. */
+void atv_dxvk_totals(uint64_t *out) __attribute__((weak));
+static int64_t g_cs_target;
+int64_t perf_cs_target(int64_t interval, int64_t goal) { return (interval > goal ? interval : goal) * 7 / 10; }
+static void cs_report(int64_t t) {
+    static int64_t last, avg; static uint64_t idle0;
+    if (!g_sess_cs || !atv_dxvk_totals) { last = 0; return; }
+    uint64_t v[6]; atv_dxvk_totals(v);
+    int64_t dt = t - last, busy = dt - (int64_t)(v[5] - idle0) * 1000;
+    int ok = last && dt > 0 && dt < 200000000ll;
+    last = t; idle0 = v[5];
+    if (!ok) return;
+    avg = avg ? avg + (dt - avg) / 16 : dt;
+    int64_t tg = perf_cs_target(avg, g_target), d = tg - g_cs_target;
+    if (ph_update && (d > tg / 10 || d < -tg / 10)) { g_cs_target = tg; ph_update(g_sess_cs, tg); }
+    ph_report(g_sess_cs, busy > 100000 ? busy : 100000);   /* zero ou negativo é recusado */
 }
 
 /* chamado logo antes do Present (fim do trabalho do quadro) */
@@ -413,7 +435,8 @@ void perf_frame_end(double hz) {
         int64_t w = t - g_work0;
         if (w > 0 && w < 1000000000ll) ph_report(g_sess, w);
         int64_t tg = (int64_t)(1e9 / (hz > 20 ? hz : 60));
-        if (tg != g_target && ph_update) { g_target = tg; ph_update(g_sess, tg); }
+        if (tg != g_target && ph_update) { g_target = tg; ph_update(g_sess, tg); g_cs_target = 0; }
+        cs_report(t);
         aff_main_check(AF_HINT);
     }
 }

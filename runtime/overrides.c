@@ -913,23 +913,46 @@ void F_5a29b0(CPU *c) {
     F_5a29b0_gen(c);
 }
 
-/* ---------- threads de trabalho: aviso de encerrar perdido ----------
-   0x6435f0 (thiscall; +0x20 condição, +0x24 "encerrar"): dorme até haver
-   trabalho. Quem encerra o grupo (0x643770) liga +0x24 e avisa uma vez; se a
-   thread tinha acabado de olhar +0x24 e ainda não dormia, o aviso passava e ela
-   dormia para sempre, com o jogo esperando por ela (tela preta no fim da
-   corrida). Aqui +0x24 é olhado de novo já com a trava: quem avisa precisa da
-   mesma trava, então ou vemos o pedido, ou já estamos na fila do aviso. */
-void F_6435f0_gen(CPU *c);
+/* ---------- threads de trabalho: encerramento que ninguém via ----------
+   0x6435f0 (thiscall; +0x20 condição, +0x24 "encerrar"): dorme até alguém avisar.
+   Quem encerra o grupo (0x643770) liga +0x24, avisa uma vez e espera a thread
+   sair. Duas falhas do jogo a deixavam dormindo para sempre, com a tela preta no
+   fim da corrida:
+   - o aviso saía entre a thread olhar +0x24 e dormir. Aqui +0x24 é olhado de
+     novo já com a trava, que quem avisa também precisa pegar;
+   - 0x642ed0, o laço da tarefa que espera uma cerca (ebx = tarefa, repete
+     enquanto [ebx+4] == ebp), não olha +0x24: acordava, via a cerca fechada e
+     dormia de novo. A fila já foi apagada nessa hora, então nada pode ser
+     gravado nela: mudamos só o ebp comparado, e o fim da função o restaura.
+   A cerca também pode abrir (0x643410) sem aviso; ela é olhada com a trava. */
 void F_6435f0(CPU *c) {
-    if (RD32(c->esp) != 0x64374cu) { F_6435f0_gen(c); return; }   /* os outros dois usos esperam outra coisa */
-    uint32_t t = c->ecx, esp = c->esp, lk = esp - 16, cond = RD32(t + 0x20);
+    const uint32_t t = c->ecx, esp = c->esp, lk = esp - 16, cond = RD32(t + 0x20);
+    const int fence = RD32(esp) == 0x642ef2u;
     c->esp = lk;
     WR32(lk, RD32(cond + 12)); WR32(lk + 4, 0);                    /* trava {mutex, presa} */
     c->ecx = lk; rt_guest_call(c, 0x641bd0, 0, NULL);
     WR8(lk + 4, 1);
-    if (!RD8(t + 0x24)) { c->ecx = cond; rt_guest_call(c, 0x6418b0, 1, &lk); }
+    int quit = RD8(t + 0x24);
+    if (!quit && !(fence && RD32(RD32(c->ebx + 8) + 12))) { c->ecx = cond; rt_guest_call(c, 0x6418b0, 1, &lk); quit = RD8(t + 0x24); }
     if (RD8(lk + 4)) { c->ecx = lk; rt_guest_call(c, 0x641be0, 0, NULL); }
+    if (quit && fence) c->ebp = ~RD32(c->ebx + 4);
+    c->esp = esp + 4;
+}
+
+/* 0x641a40 (thiscall): acorda quem dorme na condição. Dois destruidores do jogo
+   (0x4acaf0 e 0x4b0500) ligam "encerrar", avisam sem pegar a trava e esperam a
+   thread sair: se ela estava entre olhar o estado e dormir, o aviso se perdia e o
+   jogo parava ali. Com a trava, ou ela já dorme e acorda, ou ainda vai olhar. */
+void F_641a40_gen(CPU *c);
+void F_641a40(CPU *c) {
+    const uint32_t ra = RD32(c->esp);
+    if (ra != 0x4acb34u && ra != 0x4b0550u) { F_641a40_gen(c); return; }
+    const uint32_t cond = c->ecx, esp = c->esp, lk = esp - 8;
+    c->esp = lk;
+    WR32(lk, RD32(cond + 12)); WR32(lk + 4, 0);
+    c->ecx = lk; rt_guest_call(c, 0x641bd0, 0, NULL);
+    PUSH(c, ra); c->ecx = cond; F_641a40_gen(c);
+    c->ecx = lk; rt_guest_call(c, 0x641be0, 0, NULL);
     c->esp = esp + 4;
 }
 
