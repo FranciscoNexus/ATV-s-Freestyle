@@ -245,11 +245,72 @@ index f58b2e6..474816a 100644
          m_device->config().latencySleep == Tristate::True;
  
        if (engageLimiter)
+diff --git a/src/dxso/dxso_analysis.cpp b/src/dxso/dxso_analysis.cpp
+index 553f84c..269ab5b 100644
+--- a/src/dxso/dxso_analysis.cpp
++++ b/src/dxso/dxso_analysis.cpp
+@@ -47,6 +47,15 @@ namespace dxvk {
+      || opcode == DxsoOpcode::TexDepth)
+       m_analysis->usesDerivatives = true;
+ 
++    for (const auto& src : ctx.src) {
++      if (src.id.type != DxsoRegisterType::Const)
++        continue;
++
++      // Matrix instructions read up to four consecutive registers
++      m_analysis->floatConstBound = std::max(m_analysis->floatConstBound, src.id.num + 4u);
++      m_analysis->floatConstRelative |= src.hasRelative;
++    }
++
+     m_parentOpcode = ctx.instruction.opcode;
+   }
+ 
+diff --git a/src/dxso/dxso_analysis.h b/src/dxso/dxso_analysis.h
+index 769370f..54a232e 100644
+--- a/src/dxso/dxso_analysis.h
++++ b/src/dxso/dxso_analysis.h
+@@ -11,6 +11,12 @@ namespace dxvk {
+     bool usesDerivatives = false;
+     bool usesKill        = false;
+ 
++    // Upper bound of the float constants the shader can read, and
++    // whether any of them is addressed relatively. Used to declare
++    // a constant buffer that is only as large as necessary.
++    uint32_t floatConstBound    = 0;
++    bool     floatConstRelative = false;
++
+     std::vector<DxsoInstructionContext> coissues;
+   };
+ 
 diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
-index 7c67eed..68fb33e 100644
+index 7c67eed..51ca8a6 100644
 --- a/src/dxso/dxso_compiler.cpp
 +++ b/src/dxso/dxso_compiler.cpp
-@@ -3263,6 +3263,18 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+@@ -263,6 +263,14 @@ namespace dxvk {
+   }
+ 
+   void DxsoCompiler::emitDclConstantBuffer() {
++    // Adreno only maps constant buffers to its fast constant memory if
++    // all of them together fit into roughly 7 kB. Declaring all 256 + 224
++    // registers exceeds that, so declare what the shader can really access.
++    uint32_t floatCount = m_layout->floatCount;
++
++    if (!m_analysis->floatConstRelative)
++      floatCount = std::min(floatCount, std::max(m_analysis->floatConstBound, 1u));
++
+     std::array<uint32_t, 2> members = {
+       // int i[16 or 2048]
+       m_module.defArrayTypeUnique(
+@@ -272,7 +280,7 @@ namespace dxvk {
+       // float f[256 or 224 or 8192]
+       m_module.defArrayTypeUnique(
+         getVectorTypeId({ DxsoScalarType::Float32, 4 }),
+-        m_module.constu32(m_layout->floatCount))
++        m_module.constu32(floatCount))
+     };
+ 
+     // Decorate array strides, this is required.
+@@ -3263,6 +3271,18 @@ void DxsoCompiler::emitControlFlowGenericLoop(
  
        DxsoRegisterValue indexVal = this->emitValueLoad(inputPtr);
  
