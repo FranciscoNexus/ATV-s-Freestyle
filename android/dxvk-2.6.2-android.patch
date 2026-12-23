@@ -1,8 +1,8 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..a0f4d31 100644
+index bbfaee0..68c897d 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,13 @@
+@@ -1,5 +1,15 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
@@ -13,6 +13,8 @@ index bbfaee0..a0f4d31 100644
 +    atv_dxvk_passes;
 +    atv_dxvk_set_async;
 +    atv_dxvk_set_pacing;
++    atv_dxvk_set_period;
++    atv_dxvk_timing;
      Direct3DCreate9;
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
@@ -262,7 +264,7 @@ index 8732d7c..4ec07c0 100644
  
      template <D3D9SpecConstantId Id, typename T>
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index f58b2e6..474816a 100644
+index f58b2e6..dd90a47 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -5,6 +5,8 @@
@@ -283,7 +285,15 @@ index f58b2e6..474816a 100644
      D3D9DeviceLock lock = m_parent->LockDevice();
  
      m_parent->SetMostRecentlyUsedSwapchain(this);
-@@ -910,6 +914,13 @@ namespace dxvk {
+@@ -851,6 +855,7 @@ namespace dxvk {
+ 
+       // Bump frame ID
+       m_wctx->frameId += 1;
++      atvFrameCall(m_wctx->frameId);
+ 
+       // Present from CS thread so that we don't
+       // have to synchronize with it first.
+@@ -910,6 +915,13 @@ namespace dxvk {
  
      SyncFrameLatency();
  
@@ -297,7 +307,7 @@ index f58b2e6..474816a 100644
      DxvkLatencyStats latencyStats = { };
  
      if (m_latencyTracker && status == VK_SUCCESS) {
-@@ -1112,6 +1123,7 @@ namespace dxvk {
+@@ -1112,6 +1124,7 @@ namespace dxvk {
  
      if (frameRateOption == 0.0 && SyncInterval) {
        bool engageLimiter = SyncInterval > 1u || m_monitor ||
@@ -389,6 +399,130 @@ index 7c67eed..51ca8a6 100644
        DxsoRegisterValue workingReg;
        workingReg.type = indexVal.type;
  
+diff --git a/src/dxvk/atv_pacer.h b/src/dxvk/atv_pacer.h
+new file mode 100644
+index 0000000..a923ae7
+--- /dev/null
++++ b/src/dxvk/atv_pacer.h
+@@ -0,0 +1,106 @@
++#pragma once
++/* Entrega com hora marcada (VK_GOOGLE_display_timing).
++   A 40 quadros por segundo numa tela de 120 Hz cada quadro deve ficar 3 voltas da
++   tela. Entregue "assim que ficar pronto", um quadro que termina perto da virada
++   cai numa volta a mais ou a menos e a paisagem pula. Aqui cada quadro recebe a
++   volta em que deve aparecer, com folga para a placa terminar.
++   Sem dependência do Vulkan: tools/pacer_test.cpp testa com tempos de verdade. */
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++struct AtvPacer {
++  enum { N = 64, LEARN = 60, WINDOW = 400 };
++  enum State { Learn, On, Off };
++  struct Slot { uint64_t id, call; double target; };
++
++  State    state = Learn;
++  Slot     slot[N] = { };
++  uint64_t id = 0, lastSeen = 0;
++  int64_t  period = 0;                  /* ns; 0 = sem limite, não marca hora */
++  double   cyc = 0, vsync = 0;          /* duração da volta e uma virada recente (ns) */
++  double   u = 0, avg = 0, lead = 0;    /* relógio liso das entregas, intervalo médio, folga */
++  double   last = 0;                    /* volta marcada para o último quadro */
++  double   lat[LEARN]; int nlat = 0;
++  double   prevActual = 0; uint64_t prevId = 0;
++  int      late = 0, seen = 0, irr = 0, pairs = 0;     /* janela que decide */
++  double   minMargin = 1e18;
++  /* para o diag: desde a última leitura */
++  int      sPairs = 0, sIrr = 0, sLate = 0, sSeen = 0;
++
++  void reset() { state = Learn; nlat = 0; u = avg = lead = last = 0; prevActual = 0; clearWindow(); }
++  void clearWindow() { late = seen = irr = pairs = 0; minMargin = 1e18; }
++  void setCycle(double ns) { if (ns > 3e6 && ns < 40e6 && std::abs(ns - cyc) > 1e5) { cyc = ns; vsync = 0; reset(); } }
++
++  /* quadro entregue pelo jogo em "call": devolve a hora mínima para ele aparecer
++     (0 = assim que puder) e o número dele em id */
++  uint64_t frame(uint64_t call, int64_t per) {
++    if (per != period) { period = per; if (state != Off) reset(); }
++    Slot& s = slot[++id % N];
++    s.id = id; s.call = call; s.target = 0;
++    const double t = double(call), P = double(per);
++    double step = P;
++    if (P > 0) {
++      double real = lastCall ? t - lastCall : P;
++      if (real < 0 || real > 4 * P) { u = 0; avg = 0; }
++      else avg = avg > 0 ? avg + (real - avg) / 16 : real;
++      if (avg > P * 1.06) step = avg;             /* o jogo não alcança o limite */
++      const double p = u;
++      u += step;
++      const double e = t - u;
++      if (!p || std::abs(e) > 1.5 * step) u = t; else u += 0.05 * e;
++    }
++    lastCall = t;
++    if (state != On || !vsync || P <= 0 || P < 1.6 * cyc) { last = 0; return 0; }
++    const double want = u + lead;
++    double v = last > 0 ? last + std::round(step / cyc) * cyc : 0;
++    v = snap(v);
++    if (std::abs(want - v) > 0.8 * cyc) v = snap(want);   /* fica na mesma volta enquanto dá */
++    if (last > 0 && v < last + 0.5 * cyc) v = last + cyc;
++    last = v; s.target = v;
++    return uint64_t(v - 0.5 * cyc);
++  }
++
++  /* o que o sistema conta depois: quando apareceu e quanto antes ficou pronto */
++  void past(uint64_t pid, uint64_t actual, uint64_t margin) {
++    if (pid <= lastSeen || !actual) return;
++    lastSeen = pid;
++    const Slot& s = slot[pid % N];
++    if (s.id != pid) return;
++    const double a = double(actual);
++    if (std::abs(a - double(s.call)) > 1e9) return;      /* hora inválida */
++    if (cyc > 0) { if (!vsync) vsync = a; else { double d = a - snap(a); vsync = snap(a) + 0.1 * d; } }
++    if (prevId + 1 == pid && period > 0 && cyc > 0) {
++      const double iv = a - prevActual, real = double(s.call) - double(slot[prevId % N].call);
++      if (real < 2 * double(period)) {
++        const bool bad = std::abs(iv - double(period)) > std::max(0.6 * cyc, std::abs(double(period) - std::round(double(period) / cyc) * cyc) + 0.6 * cyc);
++        pairs++; sPairs++; irr += bad; sIrr += bad;
++      }
++    }
++    prevId = pid; prevActual = a;
++    if (state == Learn) {
++      if (period <= 0 || cyc <= 0) return;
++      lat[nlat++] = a - double(s.call);
++      if (nlat == LEARN) {
++        std::sort(lat, lat + LEARN);
++        lead = std::min(std::max(lat[LEARN * 9 / 10] + 0.3 * cyc, 1.5 * cyc), maxLead());
++        state = On; last = 0; clearWindow();
++      }
++      return;
++    }
++    if (state != On || !s.target) return;
++    const bool l = a > s.target + 0.6 * cyc;
++    seen++; sSeen++; late += l; sLate += l;
++    minMargin = std::min(minMargin, double(margin));
++    if (seen >= 40 && late * 12 > seen && lead < maxLead()) { lead = std::min(lead + 0.5 * cyc, maxLead()); clearWindow(); return; }
++    if (seen >= WINDOW) {
++      if (late * 3 > seen) { state = Off; return; }        /* não adianta neste aparelho */
++      if (!late && margin && minMargin > 1.4 * cyc + 3e6 && lead > 2.5 * cyc) lead -= cyc;
++      clearWindow();
++    }
++  }
++private:
++  double lastCall = 0;
++  double maxLead() const { return std::max(6 * cyc, 1.6 * double(period)) > 55e6 ? 55e6 : std::max(6 * cyc, 1.6 * double(period)); }
++  double snap(double t) const { return vsync + std::round((t - vsync) / cyc) * cyc; }
++};
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index f9dbae1..81e1301 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -1075,6 +1075,7 @@ namespace dxvk {
+       &devExtensions.extSwapchainMaintenance1,
+       &devExtensions.extTransformFeedback,
+       &devExtensions.extVertexAttributeDivisor,
++      &devExtensions.googleDisplayTiming,
+       &devExtensions.khrExternalMemoryWin32,
+       &devExtensions.khrExternalSemaphoreWin32,
+       &devExtensions.khrLoadStoreOpNone,
 diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
 index ee47933..85b6efc 100644
 --- a/src/dxvk/dxvk_context.cpp
@@ -516,6 +650,18 @@ index a18a5e7..5054a21 100644
 +  return dxvk::atvGpuIdleTicks();
 +}
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_totals(uint64_t* out) { dxvk::atvTotals(out); }
+diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
+index 875e143..ef3be61 100644
+--- a/src/dxvk/dxvk_extensions.h
++++ b/src/dxvk/dxvk_extensions.h
+@@ -319,6 +319,7 @@ namespace dxvk {
+     DxvkExt extHdrMetadata                    = { VK_EXT_HDR_METADATA_EXTENSION_NAME,                       DxvkExtMode::Optional };
+     DxvkExt extTransformFeedback              = { VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,                 DxvkExtMode::Optional };
+     DxvkExt extVertexAttributeDivisor         = { VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,           DxvkExtMode::Optional };
++    DxvkExt googleDisplayTiming               = { VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME,                  DxvkExtMode::Optional };
+     DxvkExt khrExternalMemoryWin32            = { VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,              DxvkExtMode::Optional };
+     DxvkExt khrExternalSemaphoreWin32         = { VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,           DxvkExtMode::Optional };
+     DxvkExt khrLoadStoreOpNone                = { VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME,                 DxvkExtMode::Optional };
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
 index ba022f9..ec09f86 100644
 --- a/src/dxvk/dxvk_graphics.cpp
@@ -641,10 +787,52 @@ index ba022f9..ec09f86 100644
  
      DxvkShaderStageInfo stageInfo(m_device);
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
-index 45da633..9d4f61b 100644
+index 45da633..f5d74fe 100644
 --- a/src/dxvk/dxvk_presenter.cpp
 +++ b/src/dxvk/dxvk_presenter.cpp
-@@ -104,6 +104,13 @@ namespace dxvk {
+@@ -5,8 +5,41 @@
+ 
+ #include "../wsi/wsi_window.h"
+ 
++/* hora em que o jogo entregou cada quadro e o intervalo pedido pelo limite de FPS */
++static std::atomic<uint64_t> g_atvCall[64];
++static std::atomic<int64_t> g_atvPeriod{0};
++static std::atomic<int> g_atvTiming[8];
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_period(int64_t ns) { g_atvPeriod.store(ns); }
++/* 0 estado (-1 sem suporte, 0 medindo, 1 ligada, 2 desligada), 1 folga e 2 volta da tela em us,
++   3 quadros medidos, 4 fora do ritmo, 5 com hora marcada, 6 atrasados (3 a 6 acumulados) */
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_timing(int* out) { for (int i = 0; i < 7; i++) out[i] = g_atvTiming[i].load(); }
++static uint64_t atvNow() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec); }
++
+ namespace dxvk {
+ 
++  void atvFrameCall(uint64_t frameId) { g_atvCall[frameId % 64].store(atvNow(), std::memory_order_relaxed); }
++
++  uint64_t Presenter::atvDesired(uint64_t frameId) {
++    if ((m_atvFrames++ & 3) == 0) {
++      VkRefreshCycleDurationGOOGLE cyc = { };
++      if ((m_atvFrames & 127) == 1 && m_vkd->vkGetRefreshCycleDurationGOOGLE(m_vkd->device(), m_swapchain, &cyc) == VK_SUCCESS)
++        m_atvPacer.setCycle(double(cyc.refreshDuration));
++      VkPastPresentationTimingGOOGLE t[16]; uint32_t n = 16;
++      VkResult vr = m_vkd->vkGetPastPresentationTimingGOOGLE(m_vkd->device(), m_swapchain, &n, t);
++      if (vr == VK_SUCCESS || vr == VK_INCOMPLETE)
++        for (uint32_t i = 0; i < n; i++) {
++          /* o número volta com 32 bits */
++          uint64_t id = m_atvPacer.id - uint32_t(uint32_t(m_atvPacer.id) - t[i].presentID);
++          m_atvPacer.past(id, t[i].actualPresentTime, t[i].presentMargin);
++        }
++      g_atvTiming[0] = m_atvPacer.state == AtvPacer::Learn ? 0 : m_atvPacer.state == AtvPacer::On ? 1 : 2;
++      g_atvTiming[1] = int(m_atvPacer.lead / 1000); g_atvTiming[2] = int(m_atvPacer.cyc / 1000);
++      g_atvTiming[3] = m_atvPacer.sPairs; g_atvTiming[4] = m_atvPacer.sIrr;
++      g_atvTiming[5] = m_atvPacer.sSeen;  g_atvTiming[6] = m_atvPacer.sLate;
++    }
++    return m_atvPacer.frame(g_atvCall[frameId % 64].load(std::memory_order_relaxed), g_atvPeriod.load(std::memory_order_relaxed));
++  }
++
+   const std::array<std::pair<VkColorSpaceKHR, VkColorSpaceKHR>, 2> Presenter::s_colorSpaceFallbacks = {{
+     { VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, VK_COLOR_SPACE_HDR10_ST2084_EXT },
+ 
+@@ -104,6 +137,13 @@ namespace dxvk {
          sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
      }
  
@@ -658,7 +846,26 @@ index 45da633..9d4f61b 100644
      // This is a normal occurence, but may be useful for
      // debugging purposes in case WSI goes wrong somehow.
      if (m_acquireStatus != VK_SUCCESS && m_swapchain)
-@@ -232,6 +239,11 @@ namespace dxvk {
+@@ -197,6 +237,18 @@ namespace dxvk {
+       fenceInfo.pNext = const_cast<void*>(std::exchange(info.pNext, &fenceInfo));
+     }
+ 
++    /* a hora em que o quadro deve aparecer (atv_pacer.h) */
++    VkPresentTimeGOOGLE atvTime = { };
++    VkPresentTimesInfoGOOGLE atvTimes = { VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE };
++    static const bool atvOff = getenv("ATV_NOTIMING") != nullptr;
++    if (!atvOff && frameId && m_vkd->vkGetPastPresentationTimingGOOGLE && m_vkd->vkGetRefreshCycleDurationGOOGLE) {
++      atvTime.desiredPresentTime = atvDesired(frameId);
++      atvTime.presentID = uint32_t(m_atvPacer.id);
++      atvTimes.swapchainCount = 1;
++      atvTimes.pTimes = &atvTime;
++      atvTimes.pNext = std::exchange(info.pNext, &atvTimes);
++    } else g_atvTiming[0] = -1;
++
+     VkResult status = m_vkd->vkQueuePresentKHR(
+       m_device->queues().graphics.queueHandle, &info);
+ 
+@@ -232,6 +284,11 @@ namespace dxvk {
  
      // On a successful present, try to acquire next image already, in
      // order to hide potential delays from the application thread.
@@ -670,7 +877,7 @@ index 45da633..9d4f61b 100644
      if (status == VK_SUCCESS) {
        PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
        waitForSwapchainFence(nextSync);
-@@ -1026,6 +1038,13 @@ namespace dxvk {
+@@ -1026,6 +1083,13 @@ namespace dxvk {
      if (formatPair.first)
        format = formatPair.first;
  
@@ -683,6 +890,36 @@ index 45da633..9d4f61b 100644
 +
      // If the desired format is supported natively, use it
      VkFormat fallback = VK_FORMAT_UNDEFINED;
+ 
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index 8e403b2..33a7010 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -20,8 +20,13 @@
+ #include "dxvk_image.h"
+ #include "dxvk_latency.h"
+ 
++#include "atv_pacer.h"
++
+ namespace dxvk {
+ 
++  /* hora em que o jogo entregou o quadro (chamada pela thread do jogo) */
++  void atvFrameCall(uint64_t frameId);
++
+   using PresenterSurfaceProc = std::function<VkResult (VkSurfaceKHR*)>;
+ 
+   class DxvkDevice;
+@@ -261,6 +266,11 @@ namespace dxvk {
+ 
+   private:
+ 
++    uint64_t atvDesired(uint64_t frameId);
++    AtvPacer m_atvPacer;
++    uint32_t m_atvFrames = 0;
++
++
+     Rc<DxvkDevice>              m_device;
+     Rc<sync::Signal>            m_signal;
  
 diff --git a/src/dxvk/dxvk_state_cache.cpp b/src/dxvk/dxvk_state_cache.cpp
 index bf669dc..bc15ae4 100644
@@ -1338,6 +1575,22 @@ index 17e9b62..1de4f44 100644
      static const std::array<const char*, 2> dllNames = {{
  #ifdef _WIN32
        "winevulkan.dll",
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index 22ce278..cd274bb 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -458,6 +458,11 @@ namespace dxvk::vk {
+     VULKAN_FN(vkWaitForPresentKHR);
+     #endif
+ 
++    #ifdef VK_GOOGLE_display_timing
++    VULKAN_FN(vkGetRefreshCycleDurationGOOGLE);
++    VULKAN_FN(vkGetPastPresentationTimingGOOGLE);
++    #endif
++
+     #ifdef VK_KHR_win32_keyed_mutex
+     // Wine additions to actually use this extension.
+     VULKAN_FN(wine_vkAcquireKeyedMutex);
 diff --git a/src/wsi/sdl2/wsi_platform_sdl2.cpp b/src/wsi/sdl2/wsi_platform_sdl2.cpp
 index 203cb6d..d8c0255 100644
 --- a/src/wsi/sdl2/wsi_platform_sdl2.cpp

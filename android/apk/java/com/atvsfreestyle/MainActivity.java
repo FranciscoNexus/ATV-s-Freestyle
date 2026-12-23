@@ -68,8 +68,16 @@ public class MainActivity extends SDLActivity {
             android.system.Os.setenv("ATV_PACING", prefs.getBoolean("pacing", false) ? "1" : "0", true);
             /* 0.47: o assíncrono passa a começar desligado, também para quem tinha a opção salva */
             if (prefs.getInt("async_ver", 0) < 47) prefs.edit().putBoolean("dxvk_async", false).putInt("async_ver", 47).apply();
+            /* 0.55: o 1% low entra ligado no painel uma vez; depois vale o que estiver no menu */
+            if (!prefs.contains("low1_ver")) prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) | 512).putInt("low1_ver", 55).apply();
             android.system.Os.setenv("DXVK_ASYNC", prefs.getBoolean("dxvk_async", false) ? "1" : "0", true);
             android.system.Os.setenv("ATV_UNLOCK_ALL", prefs.getBoolean("liberar_tudo", false) ? "1" : "0", true);
+            /* textos do jogo em português: o runtime troca cada texto na memória (assets/pt.bin) */
+            if (prefs.getBoolean("textos_pt", true)) {
+                File pt = new File(getFilesDir(), "pt.bin");
+                copyAsset("pt.bin", pt);
+                android.system.Os.setenv("ATV_TEXTS", pt.getAbsolutePath(), true);
+            } else android.system.Os.unsetenv("ATV_TEXTS");
             /* pasta de efeitos escolhida no passo 3 (senão a DXVK usa a pasta interna do app) */
             File fx = Drivers.fxDir(this);
             if (fx != null && (fx.isDirectory() || fx.mkdirs()) && fx.canWrite()) android.system.Os.setenv("DXVK_STATE_CACHE_PATH", fx.getAbsolutePath(), true);
@@ -127,16 +135,18 @@ public class MainActivity extends SDLActivity {
             addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
             hud.setColumn(prefs.getBoolean("hud_col", false));
-            hud.setListener((col, x, y) -> {
-                prefs.edit().putBoolean("hud_col", col).putFloat("hud_x", x).putFloat("hud_y", y).apply();
-                placeHeat(0);
+            hud.setListener(new HudOverlay.Listener() {
+                @Override public void onHudChanged(boolean col, float cx, float y) {
+                    prefs.edit().putBoolean("hud_col", col).putFloat("hud_cx", cx).putFloat("hud_y", y).apply();
+                    placeHeat(0);
+                }
+                @Override public void onHudMoved() { if (!menuOpen) placeHeat(0); }
             });
             /* posição salva; na primeira vez, centralizado no topo */
             hud.post(() -> {
-                View p = (View) hud.getParent();
-                float dx = p != null ? (p.getWidth() - hud.getWidth()) / 2f : 0;
-                hud.clampTo(prefs.getFloat("hud_x", dx), prefs.getFloat("hud_y", 0));
-                placeHeat(0);
+                if (!prefs.contains("hud_cx") && prefs.contains("hud_x"))
+                    prefs.edit().putFloat("hud_cx", hud.oldCenter(prefs.getFloat("hud_x", 0))).remove("hud_x").apply();
+                hudHome();
             });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
             skipIcon = new SkipView(this);
@@ -150,6 +160,13 @@ public class MainActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL2", "dxvk_d3d9", "main" };
+    }
+
+    private void copyAsset(String name, File to) {
+        try (java.io.InputStream in = getAssets().open(name); java.io.OutputStream out = new java.io.FileOutputStream(to)) {
+            byte[] b = new byte[16384];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+        } catch (java.io.IOException e) { to.delete(); }
     }
 
     /* faixa invisível na borda esquerda: arrastar para a direita abre o menu */
@@ -366,9 +383,12 @@ public class MainActivity extends SDLActivity {
         hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
         hud.post(() -> {
             if (menuOpen) return;
-            hud.backTo(prefs.getFloat("hud_x", (((View) hud.getParent()).getWidth() - hud.getWidth()) / 2f), prefs.getFloat("hud_y", 0));
-            placeHeat(0);
+            hudHome();
         });
+    }
+    private void hudHome() {
+        hud.putAt(prefs.getFloat("hud_cx", ((View) hud.getParent()).getWidth() / 2f), prefs.getFloat("hud_y", 0));
+        placeHeat(0);
     }
     private DirtDialog dialog;
     private void restart() {

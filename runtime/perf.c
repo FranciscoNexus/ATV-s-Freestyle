@@ -98,24 +98,11 @@ static void hint_close(void) {
     g_sess = g_sess_cs = NULL;
 }
 
-/* ---- Medição de economia (só nas versões de teste) ----
-   O que gasta menos bateria com o mesmo FPS só o celular responde. Durante a
-   corrida, a cada ECO_BLOCK s, troca entre quatro jeitos de pedir desempenho ao
-   sistema; o consumo de cada trecho sai do hud.csv. Intercalados, o celular
-   esquentar aos poucos pesa igual em todos. Imagem e som não mudam.
-   ATV_NOECO=1 desliga. */
-enum { ECO_BASE, ECO_MAIN_HINT, ECO_NO_HINT, ECO_BIG, ECO_N };
-enum { ECO_BLOCK = 20 };
-static const char *const ECO_NAME[ECO_N] = {
-    "0 normal", "1 dica só na principal", "2 sem dica", "3 principal nos núcleos médios" };
-static int g_eco;
-
 static void start(double hz) {
     int32_t self = (int32_t)syscall(SYS_gettid), cs = find_thread("dxvk-cs"), tids[33];
     int n = 0;
     tids[n++] = self;
-    if (g_eco == ECO_MAIN_HINT) cs = 0;
-    else for (int i = 0; i < 32; i++) { int32_t t = g_aux[i]; if (t && t != self) tids[n++] = t; }
+    for (int i = 0; i < 32; i++) { int32_t t = g_aux[i]; if (t && t != self) tids[n++] = t; }
     cpu_set_t set;
     int nb = big_mask(&set);
     if (nb > 0 && nb < CPU_SETSIZE) {
@@ -124,7 +111,6 @@ static void start(double hz) {
         diag("ritmo", "núcleos grandes: %d (jogo %s, dxvk-cs %s)", nb, ok1 ? "ok" : "recusado", ok2 ? "ok" : cs ? "recusado" : "não achada");
     }
     hint_close();
-    if (g_eco == ECO_NO_HINT) return;
     void *mgr = ph_get ? ph_get() : NULL;
     g_target = (int64_t)(1e9 / (hz > 20 ? hz : 60));
     if (mgr && ph_create) {
@@ -145,7 +131,8 @@ typedef struct { int32_t tid; uint64_t ticks; int where; char comm[16]; int pct;
 static TInfo g_ti[96];
 static int g_nti, g_ncpu;
 static cpu_set_t g_prime, g_bigs;
-static const cpu_set_t *main_set(void) { return g_eco == ECO_BIG ? &g_bigs : &g_prime; }   /* onde a principal fica */
+static volatile int g_main_big;
+static const cpu_set_t *main_set(void) { return g_main_big ? &g_bigs : &g_prime; }   /* onde a principal fica */
 static int64_t g_aff_last, g_aff_diag;
 
 static void aff_init(void) {
@@ -412,30 +399,24 @@ static void cs_report(int64_t t) {
     ph_report(g_sess_cs, busy > 100000 ? busy : 100000);   /* zero ou negativo é recusado */
 }
 
-/* troca de trecho; fora da corrida vale o normal e a sequência continua na próxima */
-static void eco_set(int m, double hz) {
-    if (m == g_eco) return;
-    g_eco = m;
-    if (g_aff >= 0) sched_setaffinity(0, sizeof g_prime, main_set());
-    start(hz);
-}
-static void eco_tick(int64_t t, double hz) {
-    static int off = -1, next, frames; static int64_t t0;
+/* Onde a principal fica. Medido na 0.54, na mesma pista a 40 FPS: nos núcleos
+   grandes ela gasta 0,12 W a menos que no mais forte e o processador fica 2 °C
+   mais frio. O trabalho do quadro passa de 80% para 88% do intervalo, sem perder
+   FPS. Se a média chega a 97%, ela volta para o mais forte por pelo menos 30 s. */
+static void eco_tick(int64_t t, int64_t work, int64_t goal) {
+    static int off = -1; static double avg; static int64_t hold;
     if (off < 0) off = getenv("ATV_NOECO") != NULL;
-    if (off || !g_trial_done || g_hint_off || g_aff < 0) return;
-    frames++;
-    const int in = racing();
-    if (t0 && (!in || t - t0 >= ECO_BLOCK * 1000000000ll)) {
-        double s = (t - t0) / 1e9;
-        diag("economia", "fim do modo %s: %.1f s, %.1f fps", ECO_NAME[g_eco], s, frames / s);
-        t0 = 0;
-        if (!in) eco_set(ECO_BASE, hz);
-    }
-    if (in && !t0) {
-        eco_set(next, hz); next = (next + 1) % ECO_N;
-        t0 = t; frames = 0;
-        diag("economia", "começo do modo %s", ECO_NAME[g_eco]);
-    }
+    if (off || g_aff < 0 || goal <= 0) return;
+    double r = (double)work / goal;
+    if (r > 3) return;                          /* carregamento */
+    avg += (r - avg) / 64;
+    int want = racing() && t > hold && (g_main_big ? avg < 0.97 : avg < 0.88);
+    if (want == g_main_big) return;
+    if (g_main_big && racing()) hold = t + 30000000000ll;
+    g_main_big = want;
+    sched_setaffinity(0, sizeof g_prime, main_set());
+    static unsigned n;
+    if (n++ < 60) diag("economia", "principal %s (trabalho do quadro: %.0f%% do intervalo)", want ? "nos núcleos grandes" : "no núcleo mais forte", avg * 100);
 }
 
 /* chamado logo antes do Present (fim do trabalho do quadro) */
@@ -469,11 +450,11 @@ void perf_frame_end(double hz) {
     /* as auxiliares nascem no carregamento da fase: na largada a dica é refeita com elas */
     if (g_state == 2) {
         static int was; int r = racing();
-        if (r && !was && !g_hint_off && g_sess) start(hz);   /* aqui o modo é sempre o normal */
+        if (r && !was && !g_hint_off && g_sess) start(hz);
         was = r;
     }
     if (g_state == 2) hint_trial(t, hz);
-    if (g_state == 2) eco_tick(t, hz);
+    if (g_state == 2 && g_work0) eco_tick(t, t - g_work0, (int64_t)(1e9 / (hz > 20 ? hz : 60)));
     if (g_state == 2 && g_sess && g_work0) {
         int64_t w = t - g_work0;
         if (w > 0 && w < 1000000000ll) ph_report(g_sess, w);

@@ -1165,3 +1165,82 @@ void F_305c2c0(CPU *c) {
 }
 #undef RI
 #undef RF
+
+/* ---------- passo do jogo por quadro ----------
+   0x61c7c0 mede o tempo desde o quadro anterior com um relógio de ms inteiros e
+   guarda o inverso em this+0x18; é por quanto o mundo anda no quadro. Um quadro
+   preparado em 28 ms seguido de um em 22 fazia a paisagem andar 28 e 22, mas a
+   tela mostra os dois por 25: em alta velocidade ela parecia pular. Aqui o passo
+   é o intervalo do limite de FPS, com correção lenta para não se afastar do
+   relógio de verdade. ATV_NOSTEP=1 volta ao original. */
+int64_t rt_frame_period(void) __attribute__((weak));
+uint64_t rt_game_ns(void);
+extern volatile int g_menu_step __attribute__((weak));
+double rt_smooth_step(double real_now, double period, int restart) {
+    static double v, last, avg;
+    double real = real_now - last;
+    last = real_now;
+    if (restart || real <= 0 || real > 250e6) { v = real_now; avg = 0; return 0; }
+    avg = avg > 0 ? avg + (real - avg) / 16 : real;
+    double step = period > 0 && avg <= period * 1.06 ? period : avg;   /* não alcança o limite: a média */
+    double p = v;
+    v += step;
+    double e = real_now - v;
+    if (e > 1.5 * step || e < -1.5 * step) v = real_now; else v += 0.05 * e;
+    if (v - p < 0.25 * step) v = p + 0.25 * step;
+    return v - p;
+}
+void F_61c7c0_gen(CPU *c);
+void F_61c7c0(CPU *c) {
+    static int off = -1;
+    uint32_t self = c->ecx;
+    F_61c7c0_gen(c);
+    if (off < 0) off = getenv("ATV_NOSTEP") != NULL;
+    if (off) return;
+    double d = rt_smooth_step((double)rt_game_ns(), rt_frame_period ? (double)rt_frame_period() : 0, &g_menu_step && g_menu_step);
+    if (d > 0) stf(self + 0x18, (float)(1e9 / d));
+}
+
+/* ---------- textos em português ----------
+   0x63ed90 acerta os ponteiros de um dicionário (.dct) recém-carregado: tabela em
+   +0xc, quantidade em +0x10, cada texto com 12 bytes {código, ponteiro, 0}. Depois
+   dela, os códigos que temos em pt.bin (ATV_TEXTS) passam a apontar para o texto
+   em português. Os arquivos do jogo não são alterados.
+   pt.bin: "ATVT", n, n x {código, posição} em ordem de código, textos com zero no fim. */
+static uint32_t pt_base, pt_n;
+static void pt_load(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    const char *p = getenv("ATV_TEXTS");
+    FILE *f = p && *p ? fopen(p, "rb") : NULL;
+    if (!f) { diag("textos", "idioma original do jogo"); return; }
+    fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
+    uint32_t a = n > 8 && n < 1 << 20 ? rt_malloc((uint32_t)n + 1) : 0;
+    if (a) rt_page_open(a, (uint32_t)n + 1);
+    if (a && fread(M + a, 1, (size_t)n, f) == (size_t)n && !memcmp(M + a, "ATVT", 4) && RD32(a + 4) < (uint32_t)n / 8) {
+        M[a + n] = 0; pt_base = a; pt_n = RD32(a + 4);
+        for (uint32_t i = 0; i < pt_n; i++) if (RD32(a + 12 + 8 * i) >= (uint32_t)n) { pt_n = 0; break; }
+    }
+    if (!pt_n) diag("textos", "arquivo dos textos em português inválido");
+    fclose(f);
+}
+static uint32_t pt_find(uint32_t h) {
+    uint32_t lo = 0, hi = pt_n;
+    while (lo < hi) { uint32_t k = (lo + hi) / 2, v = RD32(pt_base + 8 + 8 * k); if (v < h) lo = k + 1; else hi = k; }
+    return lo < pt_n && RD32(pt_base + 8 + 8 * lo) == h ? pt_base + RD32(pt_base + 12 + 8 * lo) : 0;
+}
+void F_63ed90_gen(CPU *c);
+void F_63ed90(CPU *c) {
+    uint32_t d = c->ecx;
+    F_63ed90_gen(c);
+    if (!(c->eax & 0xff)) return;
+    pt_load();
+    uint32_t t = RD32(d + 0xc), n = RD32(d + 0x10), k = 0;
+    if (!pt_n || !t || n > 100000) return;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t s = RD32(t + 12 * i + 4) ? pt_find(RD32(t + 12 * i)) : 0;
+        if (s) { WR32(t + 12 * i + 4, s); k++; }
+    }
+    diag("textos", "português: %u de %u textos trocados", k, n);
+}

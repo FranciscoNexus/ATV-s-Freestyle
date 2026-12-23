@@ -22,6 +22,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <algorithm>
+#include <functional>
 
 extern "C" {
 #include "rt.h"
@@ -834,6 +836,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_HudOverlay_nativeWarn(J
 static float g_ft[FT_N];
 static volatile unsigned g_ft_pos;
 static volatile Uint64 g_ft_last_ms;
+enum { LOW_N = 1000 };
+static float g_low[LOW_N];
+static volatile unsigned g_low_pos;
+float low1(void) {
+    unsigned n = g_low_pos < LOW_N ? g_low_pos : LOW_N, k = n / 100;
+    if (k < 2) return 0;                       /* menos de 200 quadros não diz nada */
+    std::vector<float> v(g_low, g_low + n);
+    std::nth_element(v.begin(), v.begin() + k, v.end(), std::greater<float>());
+    float s = 0; for (unsigned i = 0; i < k; i++) s += v[i];
+    return s > 0 ? 1000.f * k / s : 0;
+}
 #ifdef __ANDROID__
 extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeFrameStats(JNIEnv *env, jclass, jfloatArray out) {
     jsize cap = env->GetArrayLength(out);
@@ -848,6 +861,9 @@ extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeFrameS
     env->SetFloatArrayRegion(out, 0, (jsize)n, tmp);
     return (jint)n;
 }
+/* 1% low: a média do 1% de quadros mais lentos entre os últimos 1000 de corrida
+   (uns 25 s a 40 FPS), em FPS. Menu, carregamento e jogo congelado não entram. */
+extern "C" JNIEXPORT jfloat JNICALL Java_com_atvsfreestyle_HudOverlay_nativeLow1(JNIEnv *, jclass) { return low1(); }
 /* uso da GPU = 1 - (tempo ocioso medido pelo DXVK / tempo de relógio) */
 extern "C" unsigned long long atv_dxvk_gpu_idle_us();
 extern "C" JNIEXPORT jint JNICALL Java_com_atvsfreestyle_HudOverlay_nativeGpuLoad(JNIEnv *, jclass) {
@@ -1004,6 +1020,8 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
         if (prev) {
             double ft = (double)(now - prev) * 1000.0 / (double)SDL_GetPerformanceFrequency();
             g_ft[g_ft_pos % FT_N] = (float)ft; g_ft_pos++;
+            int rs = rt_race_state_raw();
+            if (rs >= 3 && rs <= 6 && !g_frozen && ft < 1000) { g_low[g_low_pos % LOW_N] = (float)ft; g_low_pos++; }
             frame_log(ft);
             if (!g_frozen) { stutter_check(ft); loading_check(ft); }
         }
@@ -1123,9 +1141,29 @@ static int fps_limit_now(void) {
     int L = g_fps_limit.load(std::memory_order_relaxed);
     return rt_race_state_raw() < 0 && (L <= 0 || L > MENU_FPS) ? MENU_FPS : L;
 }
+extern "C" void atv_dxvk_set_period(int64_t ns);
+extern "C" void atv_dxvk_timing(int *out);
+/* intervalo pedido entre dois quadros (ns), 0 = sem limite: usado pelo passo do
+   jogo (overrides.c) e pela entrega com hora marcada (DXVK, atv_pacer.h) */
+extern "C" int64_t rt_frame_period(void) { int L = fps_limit_now(); return L > 0 ? 1000000000ll / L : 0; }
+/* a cada 10 s de corrida, quantos quadros apareceram fora do ritmo na tela */
+static void timing_log(void) {
+    static const char *const ST[] = { "sem suporte no aparelho", "medindo", "ligada", "desligada (não ajudou)" };
+    static int st0 = -9, p[7]; static Uint64 at; static bool was;
+    int v[7]; atv_dxvk_timing(v);
+    if (v[0] != st0) { st0 = v[0]; diag("tela", "entrega com hora marcada: %s (folga %.1f ms, volta da tela %.2f ms)", ST[v[0] + 1], v[1] / 1e3, v[2] / 1e3); }
+    int st = rt_race_state_raw(); bool in = st >= 3 && st <= 6; Uint64 now = SDL_GetTicks64();
+    if (in && was && now - at < 10000) return;
+    if (was && v[3] - p[3] > 100)
+        diag("tela", "%d quadros medidos, %.1f%% fora do ritmo; %d com hora marcada, %.1f%% atrasados; folga %.1f ms", v[3] - p[3], 100.0 * (v[4] - p[4]) / (v[3] - p[3]),
+             v[5] - p[5], v[5] > p[5] ? 100.0 * (v[6] - p[6]) / (v[5] - p[5]) : 0.0, v[1] / 1e3);
+    was = in; at = now; memcpy(p, v, sizeof p);
+}
 static void fps_limiter(void) {
     static uint64_t next;
     int L = fps_limit_now();
+    atv_dxvk_set_period(rt_frame_period());
+    timing_log();
     if (L <= 0) { next = 0; return; }
     float ph = g_panel_hz.load(std::memory_order_relaxed);
     if (ph > 1.f && ph > L - 1.5f && ph < L + 1.5f) { next = 0; return; }

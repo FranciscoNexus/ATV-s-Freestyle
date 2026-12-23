@@ -57,6 +57,7 @@ void rt_clock_resume(uint64_t add, int slow) {
     __atomic_add_fetch(&g_clk_seq, 1, __ATOMIC_SEQ_CST);
 }
 static uint64_t now_ns(void) { uint64_t r = rt_mono_ns(); return r - pause_at(r); }
+uint64_t rt_game_ns(void) { return now_ns(); }
 static uint32_t guest_strdup(const char *s) {
     uint32_t n = (uint32_t)strlen(s) + 1, p = rt_malloc(n);
     memcpy(M + p, s, n);

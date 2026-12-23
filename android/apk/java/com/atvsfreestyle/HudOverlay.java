@@ -27,6 +27,7 @@ public class HudOverlay extends View {
        primeiro) e devolve quantos são */
     static native int nativeFrameStats(float[] out);
     static native int nativeGpuLoad();
+    static native float nativeLow1();   /* FPS do 1% de quadros mais lentos; 0 = ainda sem amostra */
     static native double nativeNow();
     static native void nativePresentSize(int[] out);   /* o que o jogo desenha (l, a) e o que a tela recebe (l, a) */
     static native void nativeWarn(String t);   /* aviso no diag.log */
@@ -79,7 +80,7 @@ public class HudOverlay extends View {
     private boolean gpuNativeOk = true;
 
     private final Handler h;
-    private final Paint bg = new Paint(), txt = new Paint(), lbl = new Paint(), line = new Paint(), grid = new Paint();
+    private final Paint bg = new Paint(), txt = new Paint(), lbl = new Paint(), line = new Paint(), grid = new Paint(), tiny = new Paint();
     private final float[] ft = new float[120], ftRead = new float[120];   /* ft: o que o desenho usa (synchronized) */
     private int nft;
     private volatile String cpu = "--", gpu = "--", ram = "--", pwr = "--", temp = "--", fps = "--", ctemp = "--";
@@ -99,6 +100,8 @@ public class HudOverlay extends View {
         lbl.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         line.setColor(Color.rgb(40, 210, 40)); line.setStrokeWidth(1.5f * dp); line.setStyle(Paint.Style.STROKE); line.setAntiAlias(true);
         grid.setColor(Color.argb(110, 255, 255, 255)); grid.setStrokeWidth(1 * dp);
+        tiny.setColor(Color.argb(240, 255, 255, 255)); tiny.setAntiAlias(true); tiny.setTextSize(10.5f * dp);
+        tiny.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL));
         setFocusable(false);
         HandlerThread th = new HandlerThread("atv-painel", android.os.Process.THREAD_PRIORITY_BACKGROUND);
         th.start();
@@ -114,7 +117,7 @@ public class HudOverlay extends View {
             if (late > 1000 && warns++ < 100) try { nativeWarn(String.format(java.util.Locale.US, "AVISO: o painel ficou parado por %.1f s", (late + 500) / 1000.0)); } catch (Throwable e) { }
             update(ticks % 4 == 0);
             if (ticks++ % 2 == 0) record();
-            if (getVisibility() == VISIBLE) postInvalidate();
+            if (getVisibility() == VISIBLE) { postInvalidate(); post(fit); }
             long took = SystemClock.uptimeMillis() - now;
             if (took > 1000 && warns++ < 100) try { nativeWarn(String.format(java.util.Locale.US, "AVISO: ler os sensores do painel levou %.1f s", took / 1000.0)); } catch (Throwable e) { }
             lastTick += took;
@@ -152,6 +155,7 @@ public class HudOverlay extends View {
         gpu = gbest >= 0 ? gbest + "%" : "--";
         if (slow) updateSlow(c);
         if (on(8)) updateRes();
+        if (slow && on(9)) try { float l = nativeLow1(); low = l > 0 ? String.valueOf(Math.round(l)) : "--"; } catch (Throwable e) { }
         /* FPS e tempos de quadro */
         if (nativeOk) {
             int n = 0;
@@ -160,6 +164,9 @@ public class HudOverlay extends View {
             float sum = 0; int k = 0;
             for (int i = n - 1; i >= 0 && sum < 1000f; i--) { sum += ftRead[i]; k++; }
             if (n > 0) fps = sum > 0 ? String.valueOf(Math.round(k * 1000f / sum)) : "--";
+            sum = 0; k = 0;
+            for (int i = n - 1; i >= 0 && sum < 500f; i--) { sum += ftRead[i]; k++; }
+            if (k > 0) ms = sum / k < 100 ? String.format("%.1f ms", sum / k) : Math.round(sum / k) + " ms";
         }
     }
 
@@ -263,18 +270,17 @@ public class HudOverlay extends View {
        segurar e arrastar move o painel, que fica onde for solto. Formato e
        posição ficam salvos. */
     private boolean column;
-    public void setColumn(boolean c) { column = c; requestLayout(); invalidate(); }
+    public void setColumn(boolean c) { column = c; resize(); }
     public boolean isColumn() { return column; }
     private float rowH() { return 20 * dp; }
-    private static final String[] TPL = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120", "1080→1220 SGSR" };
 
     /* o que mostrar (menu lateral, 0.43): bits 0..6 = GPU, CPU, RAM, PWR,
-       CPU °C, BAT °C, FPS; bit 7 = gráfico do tempo de quadro (FT); bit 8 = resolução (RES) */
+       CPU °C, BAT °C, FPS; bit 7 = gráfico do tempo de quadro (FT); bit 8 = resolução (RES); bit 9 = 1% low */
     private int mask = 0xFF;
-    public void setMask(int m) { mask = m; requestLayout(); invalidate(); }
+    public void setMask(int m) { mask = m; resize(); }
     private boolean on(int i) { return (mask & (1 << i)) != 0; }
-    private boolean item(int i) { return on(i < 7 ? i : 8); }   /* linhas de texto: 0..6 e RES */
-    private volatile String res = "--";
+    private boolean item(int i) { return on(i < 7 ? i : i == 7 ? 9 : 8); }   /* linhas de texto: 0..6, 1% low e RES */
+    private volatile String low = "--", res = "--";
     static volatile boolean sgsr;            /* SGSR 1 ligado no menu */
     private final int[] size = new int[4];
     private int resKey;
@@ -289,22 +295,66 @@ public class HudOverlay extends View {
     /* temperatura da bateria para o emoji, a cada 2 s, com o painel escondido também */
     interface Heat { void temp(float t); }
     volatile Heat heat;
-    private int nRows() { int n = 0; for (int i = 0; i < 8; i++) if (item(i)) n++; return n; }
+    private int nRows() { int n = 0; for (int i = 0; i < 9; i++) if (item(i)) n++; return n; }
 
-    private float rowWidth() {
-        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "RES " };
-        float gap = 7 * dp, total = 0;
-        for (int i = 0; i < lab.length; i++) if (item(i)) total += lbl.measureText(lab[i]) + txt.measureText(TPL[i]) + 2 * gap;
-        return total + (on(7) ? 70 * dp : 0) + 16 * dp;
+    private static final String[] LAB = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "1% LOW ", "RES " };
+    private String[] vals() { return new String[] { gpu, cpu, ram, pwr, ctemp, temp, fps, low, res }; }
+    private float graphW() { return 60 * dp; }
+
+    /* a barra tem o tamanho do que está escrito nela */
+    private float wantW() {
+        String[] v = vals();
+        float gap = 5 * dp, pad = 7 * dp, sum = 0, max = 0;
+        for (int i = 0; i < LAB.length; i++) if (item(i)) {
+            float w = lbl.measureText(LAB[i]) + txt.measureText(v[i]);
+            sum += w + 2 * gap; max = Math.max(max, w);
+        }
+        float g = on(7) ? graphW() + msW() : 0;
+        if (column) return Math.max(max, g) + 2 * (pad + dp);
+        return Math.max(0, sum - (on(7) ? 0 : 2 * gap)) + g + 2 * pad;
+    }
+
+    /* A largura acompanha o texto: cresce na hora e só encolhe depois de 5 s
+       sobrando, para a barra não ficar pulsando. O centro fica no lugar. */
+    private int fitW;
+    private long wideSince;
+    private float cx = -1, topY;        /* onde o painel foi deixado: centro e topo */
+    private final Runnable fit = () -> {
+        int w = (int) Math.ceil(wantW());
+        long now = SystemClock.uptimeMillis();
+        if (w >= fitW) wideSince = 0;
+        else if (wideSince == 0) wideSince = now;
+        if (w > fitW || (wideSince != 0 && now - wideSince > 5000)) resize();
+    };
+    private void resize() { fitW = 0; wideSince = 0; requestLayout(); invalidate(); }
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        if (cx >= 0 && !locked && !dragging) post(() -> { if (!locked && !dragging) { place(); if (listener != null) listener.onHudMoved(); } });
+    }
+    private void place() { clampTo(cx - getWidth() / 2f, topY); }
+    void putAt(float centerX, float y) { cx = centerX; topY = y; locked = false; setScaleX(1); setScaleY(1); place(); }
+    float centerX() { return getX() + getWidth() / 2f; }
+    /* até a 0.54 a barra tinha largura fixa e sobrava espaço: acha o centro dela na posição salva */
+    float oldCenter(float x) {
+        String[] tpl = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120", "", "1080→1220 SGSR" };
+        if (column) return x + getWidth() / 2f;
+        float w = (on(7) ? 70 * dp : 0) + 16 * dp;
+        for (int i = 0; i < LAB.length; i++) if (i != 7 && item(i)) w += lbl.measureText(LAB[i]) + txt.measureText(tpl[i]) + 14 * dp;
+        return x + w / 2;
     }
 
     @Override protected void onMeasure(int w, int hs) {
-        if (column) setMeasuredDimension((int) ((on(8) ? 190 : 150) * dp), (int) (nRows() * rowH() + (on(7) ? rowH() : 0) + 14 * dp));
-        else setMeasuredDimension((int) rowWidth(), (int) (22 * dp));
+        if (fitW == 0) fitW = (int) Math.ceil(wantW());
+        int fit = fitW;
+        if (column) setMeasuredDimension(fit, (int) (nRows() * rowH() + (on(7) ? rowH() : 0) + 10 * dp));
+        else setMeasuredDimension(fit, (int) (22 * dp));
     }
 
     /* ---------- toque: arrastar ou trocar o formato ---------- */
-    public interface Listener { void onHudChanged(boolean column, float x, float y); }
+    public interface Listener {
+        void onHudChanged(boolean column, float centerX, float y);   /* o jogador mexeu: salvar */
+        default void onHudMoved() { }                                /* só mudou de largura */
+    }
     private Listener listener;
     public void setListener(Listener l) { listener = l; setClickable(true); }
     private float downX, downY, startX, startY;
@@ -330,7 +380,6 @@ public class HudOverlay extends View {
         setPivotX(0); setPivotY(0); setScaleX(k); setScaleY(k);
         setX(menuW + (room - getWidth() * k) / 2); setY(6 * dp);
     }
-    public void backTo(float x, float y) { locked = false; setScaleX(1); setScaleY(1); clampTo(x, y); }
 
     @Override public boolean onTouchEvent(android.view.MotionEvent e) {
         if (listener == null || locked) return false;
@@ -349,14 +398,22 @@ public class HudOverlay extends View {
             if (!dragging && SystemClock.uptimeMillis() - downT < 350) {
                 setColumn(!column);
                 /* depois do novo tamanho, ajusta para não sair da tela */
-                post(() -> { clampTo(getX(), getY()); listener.onHudChanged(column, getX(), getY()); });
-            } else listener.onHudChanged(column, getX(), getY());
+                post(() -> { place(); listener.onHudChanged(column, cx, topY); });
+            } else {
+                dragging = false; cx = centerX(); topY = getY();
+                listener.onHudChanged(column, cx, topY);
+            }
             return true;
         case android.view.MotionEvent.ACTION_CANCEL:
+            dragging = false;
             return true;
         }
         return true;
     }
+
+    /* número discreto no fim do gráfico: tempo médio dos quadros do último meio segundo */
+    private volatile String ms = "-- ms";
+    private float msW() { return tiny.measureText(ms) + 4 * dp; }
 
     /* gráfico do tempo de quadro: escala 0..50 ms */
     private void graph(Canvas cv, float gx, float gt, float gw, float gb) {
@@ -370,12 +427,13 @@ public class HudOverlay extends View {
           }
         }
         cv.drawPath(p, line);
+        cv.drawText(ms, gx + gw + 4 * dp, (gt + gb) / 2 - (tiny.descent() + tiny.ascent()) / 2, tiny);
     }
 
     private void drawColumn(Canvas cv, String[] lab, String[] val, int[] col) {
-        float W = getWidth(), H = getHeight(), pad = 10 * dp, rh = rowH();
+        float W = getWidth(), H = getHeight(), pad = 8 * dp, rh = rowH();
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 9 * dp, 9 * dp, bg);
-        float y0 = 7 * dp; int r = 0;
+        float y0 = 5 * dp; int r = 0;
         for (int i = 0; i < lab.length; i++) {
             if (!item(i)) continue;
             float y = y0 + rh * r++ + rh / 2 - (txt.descent() + txt.ascent()) / 2;
@@ -383,29 +441,30 @@ public class HudOverlay extends View {
             cv.drawText(lab[i], pad, y, lbl);
             cv.drawText(val[i], pad + lbl.measureText(lab[i]), y, txt);
         }
-        float gt = y0 + rh * r + 3 * dp, gb = H - 6 * dp, gx = pad, gw = W - 2 * pad;
+        float gt = y0 + rh * r + 3 * dp, gb = H - 5 * dp, gx = pad, gw = graphW();
         graph(cv, gx, gt, gw, gb);
     }
 
     private static final int C_GPU = Color.rgb(90, 220, 90), C_CPU = Color.rgb(240, 160, 30), C_RAM = Color.rgb(70, 170, 240),
-        C_PWR = Color.rgb(190, 120, 240), C_TMP = Color.rgb(235, 70, 70), C_FPS = Color.rgb(240, 230, 70), C_RES = Color.rgb(80, 215, 205);
+        C_PWR = Color.rgb(190, 120, 240), C_TMP = Color.rgb(235, 70, 70), C_FPS = Color.rgb(240, 230, 70), C_RES = Color.rgb(80, 215, 205), C_LOW = Color.rgb(255, 170, 110);
 
     @Override protected void onDraw(Canvas cv) {
         float H = getHeight(), W = getWidth();
-        float gw = 70 * dp;                        /* largura do gráfico */
-        String[] lab = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "RES " };
-        String[] val = { gpu, cpu, ram, pwr, ctemp, temp, fps, res };
-        int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS, C_RES };
+        float gw = graphW();                       /* largura do gráfico */
+        String[] lab = LAB, val = vals();
+        int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS, C_LOW, C_RES };
         if (column) { drawColumn(cv, lab, val, col); return; }
-        float gap = 7 * dp, pad = 8 * dp, x0 = pad;
+        float gap = 5 * dp, pad = 7 * dp, x0 = pad;
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 7 * dp, 7 * dp, bg);
         float y = H / 2 - (txt.descent() + txt.ascent()) / 2, x = x0;
+        int last = on(7) ? lab.length : 0;   /* sem o gráfico, o último item não tem risco depois dele */
+        if (!on(7)) for (int i = 0; i < lab.length; i++) if (item(i)) last = i;
         for (int i = 0; i < lab.length; i++) {
             if (!item(i)) continue;
             lbl.setColor(col[i]);
             cv.drawText(lab[i], x, y, lbl); x += lbl.measureText(lab[i]);
             cv.drawText(val[i], x, y, txt); x += txt.measureText(val[i]) + gap;
-            cv.drawLine(x, 5 * dp, x, H - 5 * dp, grid); x += gap;
+            if (i < last) { cv.drawLine(x, 5 * dp, x, H - 5 * dp, grid); x += gap; }
         }
         float gx = x, gt = 5 * dp, gb = H - 5 * dp;
         graph(cv, gx, gt, gw, gb);

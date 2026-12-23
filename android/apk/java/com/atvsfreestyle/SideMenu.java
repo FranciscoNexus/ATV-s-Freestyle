@@ -350,16 +350,15 @@ final class SideMenu {
         switch (key) {
             case "painel": {
                 sub("O que mostrar");
-                String[] n = { "GPU", "CPU", "RAM", "PWR", "CPU °C", "BAT °C", "FPS", "FT" },
-                    d = { "uso da placa de vídeo", "uso do processador", "memória ocupada", "consumo em watts", "calor do processador", "calor da bateria", "quadros por segundo", "tempo de cada quadro" };
+                String[] n = { "GPU", "CPU", "RAM", "PWR", "CPU °C", "BAT °C", "FPS", "1% low", "Frame Time", "RES" },
+                    d = { "uso da placa de vídeo", "uso do processador", "memória ocupada", "consumo em watts", "calor do processador", "calor da bateria", "quadros por segundo", "FPS nos piores momentos", "tempo de cada quadro", "resolução do jogo e da tela" };
+                int[] b = { 0, 1, 2, 3, 4, 5, 6, 9, 7, 8 };   /* bit de cada item em hud_mask */
                 int m = prefs.getInt("hud_mask", 0xFF);
                 for (int i = 0; i < n.length; i++) {
-                    final int bit = 1 << i;
-                    row(new Opt("hud" + i, n[i], 150, (m & bit) != 0, v -> {
+                    final int bit = 1 << b[i];
+                    row(new Opt("hud" + b[i], n[i], 246, (m & bit) != 0, v -> {
                         prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) ^ bit).apply(); host.changed("hud"); }).desc(d[i]));
                 }
-                row(new Opt("hud8", "RES", 150, (m & 256) != 0, v -> {
-                    prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) ^ 256).apply(); host.changed("hud"); }).desc("resolução do jogo e da tela"));
                 gap(12);
                 sub("Formato");
                 note("Linha: medidor deitado. Coluna: medidor em pé.");
@@ -431,6 +430,9 @@ final class SideMenu {
                 note("A corrida em andamento é perdida.");
                 break; }
             case "adv":
+                sub("Textos em português");
+                note("Menus, dicas e mensagens do jogo em português do Brasil. Vale na próxima vez que o jogo abrir.");
+                toggle("textos_pt", true, null);
                 sub("Medir uso do processador");
                 note("Grava nos logs onde o jogo gasta tempo, para achar lentidão. Deixa o jogo mais lento.");
                 toggle("prof", false, null);

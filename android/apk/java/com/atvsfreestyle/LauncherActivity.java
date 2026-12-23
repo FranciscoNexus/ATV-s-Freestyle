@@ -363,11 +363,11 @@ public class LauncherActivity extends Activity {
             break;
         case ST_TRAD:
             question("Tradução", "Deseja traduzir todos os textos do jogo para português do Brasil?",
-                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português.", "Próximo passo", v -> show(ST_DUB));
+                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Avançado.", "Próximo passo", "textos_pt", v -> show(ST_DUB));
             break;
         case ST_DUB:
             question("Dublagem", "Deseja dublar as vozes do narrador do jogo para português do Brasil?",
-                     "A dublagem é feita por inteligência artificial, a partir das falas originais do narrador.", "Iniciar jogo",
+                     "A dublagem é feita por inteligência artificial, a partir das falas originais do narrador.", "Iniciar jogo", null,
                      v -> { step = -1; startGame(); });
             break;
         }
@@ -489,13 +489,20 @@ public class LauncherActivity extends Activity {
     }
 
     /* passos 6 e 7: ainda não disponíveis */
-    private void question(String title, String q, String tip, String go, View.OnClickListener l) {
+    /* key: opção que o Sim/Não grava; null = ainda não existe ("Em breve") */
+    private void question(String title, String q, String tip, String go, String key, View.OnClickListener l) {
         text(title, 25, Color.WHITE, true);
         text(q, 17, Color.WHITE, false).setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         text(tip, 14, C_GRAY, false);
         gap(4);
-        buttons2("Sim", false, false, null, "Não", false, false, null, 36);
-        text("Em breve", 13, Color.rgb(255, 196, 90), true);
+        if (key != null) {
+            boolean yes = prefs.getBoolean(key, true);
+            buttons2("Sim", yes, true, v -> { prefs.edit().putBoolean(key, true).apply(); show(step); },
+                     "Não", !yes, true, v -> { prefs.edit().putBoolean(key, false).apply(); show(step); }, 36);
+        } else {
+            buttons2("Sim", false, false, null, "Não", false, false, null, 36);
+            text("Em breve", 13, Color.rgb(255, 196, 90), true);
+        }
         button(go, true, l).requestFocus();
     }
 
