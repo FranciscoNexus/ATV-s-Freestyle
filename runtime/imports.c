@@ -64,6 +64,7 @@ static uint32_t guest_strdup(const char *s) {
 }
 static uint32_t last_error;
 static __thread CPU *cur_cpu;
+CPU *rt_cur_cpu(void) { return cur_cpu; }
 
 /* ---------- caminhos ---------- */
 
@@ -399,7 +400,7 @@ static void k_VirtualAlloc(CPU *c) {
 void rt_vfree(uint32_t a);
 /* VirtualFree(addr, size, tipo): MEM_RELEASE (0x8000) devolve a região */
 static void k_VirtualFree(CPU *c) { if (ARG(2) & 0x8000u) rt_vfree(ARG(0)); RET_STD(3, 1); }
-static void k_LocalFree(CPU *c) { rt_free(ARG(0)); RET_STD(1, 0); }
+static void k_LocalFree(CPU *c) { rt_free_note(c, ARG(0)); rt_free(ARG(0)); RET_STD(1, 0); }
 
 /* seções críticas: o índice do mutex do host fica guardado no próprio CRITICAL_SECTION */
 #define MAX_CS 65536
@@ -1121,7 +1122,7 @@ static void c__CxxThrowException(CPU *c) {
 
 static void c_malloc(CPU *c) { RET_C(rt_malloc(ARG(0))); }
 static void c_free(CPU *c) { rt_free_note(c, ARG(0)); rt_free(ARG(0)); RET_C(0); }
-static void c_realloc(CPU *c) { RET_C(rt_realloc(ARG(0), ARG(1))); }
+static void c_realloc(CPU *c) { rt_free_note(c, ARG(0)); RET_C(rt_realloc(ARG(0), ARG(1))); }
 static void c__aligned_malloc(CPU *c) {
     uint32_t al = ARG(1) < 8 ? 8 : ARG(1);
     uint32_t raw = rt_malloc(ARG(0) + al + 4);
@@ -1129,7 +1130,7 @@ static void c__aligned_malloc(CPU *c) {
     WR32(p - 4, raw);
     RET_C(p);
 }
-static void c__aligned_free(CPU *c) { if (ARG(0)) rt_free(RD32(ARG(0) - 4)); RET_C(0); }
+static void c__aligned_free(CPU *c) { if (ARG(0)) { uint32_t raw = RD32(ARG(0) - 4); rt_free_note(c, raw); rt_free(raw); } RET_C(0); }
 static void c_memset(CPU *c) { memset(M + ARG(0), (int)ARG(1), ARG(2)); RET_C(ARG(0)); }
 static void c_memcpy(CPU *c) { memmove(M + ARG(0), M + ARG(1), ARG(2)); RET_C(ARG(0)); }
 static void c_memmove(CPU *c) { memmove(M + ARG(0), M + ARG(1), ARG(2)); RET_C(ARG(0)); }

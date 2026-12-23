@@ -912,3 +912,233 @@ void F_5a29b0(CPU *c) {
 #endif
     F_5a29b0_gen(c);
 }
+
+/* ---------- threads de trabalho: aviso de encerrar perdido ----------
+   0x6435f0 (thiscall; +0x20 condição, +0x24 "encerrar"): dorme até haver
+   trabalho. Quem encerra o grupo (0x643770) liga +0x24 e avisa uma vez; se a
+   thread tinha acabado de olhar +0x24 e ainda não dormia, o aviso passava e ela
+   dormia para sempre, com o jogo esperando por ela (tela preta no fim da
+   corrida). Aqui +0x24 é olhado de novo já com a trava: quem avisa precisa da
+   mesma trava, então ou vemos o pedido, ou já estamos na fila do aviso. */
+void F_6435f0_gen(CPU *c);
+void F_6435f0(CPU *c) {
+    if (RD32(c->esp) != 0x64374cu) { F_6435f0_gen(c); return; }   /* os outros dois usos esperam outra coisa */
+    uint32_t t = c->ecx, esp = c->esp, lk = esp - 16, cond = RD32(t + 0x20);
+    c->esp = lk;
+    WR32(lk, RD32(cond + 12)); WR32(lk + 4, 0);                    /* trava {mutex, presa} */
+    c->ecx = lk; rt_guest_call(c, 0x641bd0, 0, NULL);
+    WR8(lk + 4, 1);
+    if (!RD8(t + 0x24)) { c->ecx = cond; rt_guest_call(c, 0x6418b0, 1, &lk); }
+    if (RD8(lk + 4)) { c->ecx = lk; rt_guest_call(c, 0x641be0, 0, NULL); }
+    c->esp = esp + 4;
+}
+
+/* Daqui para baixo as contas do FMOD têm de sair iguais às do original: sem
+   juntar multiplicação e soma numa instrução só, que arredonda diferente. */
+#pragma STDC FP_CONTRACT OFF
+
+/* ---------- FMOD: mudança de taxa das vozes ----------
+   0x305288f (cdecl; saída float, n, dados, formato 1 a 5 = 8/16/24/32 bits e
+   float, posição 32.32, passo 32.32, canais): interpola entre duas amostras. O
+   original faz em x87, uma voz por vez, e era 1/6 do gasto do som. Mesmas contas
+   em double, com o arredondamento para float nos mesmos pontos: resultado
+   idêntico bit a bit. As barreiras guardam a ordem de memória que o FMOD supõe. */
+static inline int32_t smp(const uint8_t *p, int f) {
+    if (f == 1) return (int8_t)*p;
+    if (f == 2) { int16_t v; memcpy(&v, p, 2); return v; }
+    if (f == 3) return (int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) >> 8;
+    int32_t v; memcpy(&v, p, 4); return v;
+}
+static inline __attribute__((always_inline)) uint64_t resample(uint32_t out, uint32_t n, uint32_t in, int f, uint64_t pos, uint64_t step, uint32_t ch, double k, double scale) {
+    const uint32_t sz = f == 5 ? 4 : (uint32_t)f;
+    for (; n; n--, pos += step) {
+        const double b = (float)((double)(uint32_t)pos * k), a = 1.0 - b;
+        uint32_t p = in + (uint32_t)(pos >> 32) * ch * sz;
+        for (uint32_t i = 0; i < ch; i++, p += sz, out += 4) {
+            double x, y;
+            if (f == 5) { x = ldf(p); y = ldf(p + 4 * ch); }
+            else { x = (float)(smp(M + p, f) * scale); y = (float)(smp(M + p + sz * ch, f) * scale); }
+            float r = (float)(x * a + y * b);
+            memcpy(M + out, &r, 4);
+        }
+    }
+    return pos;
+}
+void F_305288f_gen(CPU *c);
+void F_305288f(CPU *c) {
+    uint32_t e = c->esp, out = RD32(e + 4), n = RD32(e + 8), in = RD32(e + 12), f = RD32(e + 16), pp = RD32(e + 20), sp = RD32(e + 24), ch = RD32(e + 28);
+    if (f < 1 || f > 5 || ch < 1 || ch > 16 || n > 0x100000u) { F_305288f_gen(c); return; }
+    static const uint32_t sc[6] = { 0, 0x3095c10, 0x3095c18, 0x3095c20, 0x3096b80, 0 };
+    double k, scale = 0;
+    memcpy(&k, M + 0x3096b78, 8); if (sc[f]) memcpy(&scale, M + sc[f], 8);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    uint64_t pos = RD64(pp), step = RD64(sp);
+#define RS(F, C) resample(out, n, in, F, pos, step, C, k, scale)
+    if (f == 2) pos = ch == 1 ? RS(2, 1) : ch == 2 ? RS(2, 2) : RS(2, ch);
+    else if (f == 5) pos = ch == 1 ? RS(5, 1) : RS(5, ch);
+    else pos = f == 1 ? RS(1, ch) : f == 3 ? RS(3, ch) : RS(4, ch);
+#undef RS
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    WR64(pp, pos);
+    c->esp += 4;
+}
+
+/* ---------- FMOD: som comprimido (IMA ADPCM) ----------
+   0x307c7b0 (cdecl; entrada, saída, blocos, pulo entre blocos, amostras por
+   bloco, distância entre amostras da saída): 4 bits viram 16. As tabelas são as
+   do próprio FMOD. Devolve 0, ou 0x13 se o bloco vier estragado. */
+void F_307c7b0_gen(CPU *c);
+void F_307c7b0(CPU *c) {
+    uint32_t e = c->esp, in = RD32(e + 4), out = RD32(e + 8), nb = RD32(e + 12), skip = RD32(e + 16), spb = RD32(e + 20), st = 2 * RD32(e + 24), r = 0;
+    if (!spb || spb > 0x100000u) { F_307c7b0_gen(c); return; }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    for (; nb; nb--, in += skip) {
+        uint32_t h = RD32(in), p = in + 4;
+        int s = (int16_t)h, ix = h >> 16 & 0xFF;
+        if (ix > 88) { r = 0x13; break; }
+        WR16(out, s); out += st;
+        uint32_t b = 0;
+        for (uint32_t i = 0; i < spb - 1; i++, out += st) {
+            uint32_t d = i & 1 ? b >> 4 : (b = RD8(p++)) & 15;
+            int q = (int16_t)RD16(0x3097d48 + 2 * ix), v = q >> 3;
+            if (d & 1) v += q >> 2;
+            if (d & 2) v += q >> 1;
+            if (d & 4) v += q;
+            s += d & 8 ? -v : v;
+            if (s != (int16_t)s) s = s < -32768 ? -32768 : 32767;
+            ix += (int32_t)RD32(0x3097d08 + 4 * d);
+            ix = ix < 0 ? 0 : ix > 88 ? 88 : ix;
+            WR16(out, s);
+        }
+    }
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    c->eax = r; c->esp += 4;
+}
+
+/* ---------- FMOD: eco do ambiente ----------
+   0x305c2c0 (thiscall; entrada, saída, canais, n, ganho, ganho seco, canais com
+   eco): filtro de entrada, dois passa-tudo, até 8 linhas de atraso com mistura
+   em borboleta e soma na saída. Era a parte mais cara do som. Cada conta é feita
+   em double e arredondada para float onde o original guardava em memória, então
+   o resultado é o mesmo bit a bit. Parâmetro que mudou vai do valor antigo ao
+   novo ao longo do bloco (MIX). */
+#define RI(o) RD32(t + (o))
+#define RF(o) ldf(t + (o))
+static inline uint32_t back(uint32_t a, uint32_t mask) { uint32_t i = (RD32(a) - 1) & mask; WR32(a, i); return i; }
+static void ramp(uint32_t t, uint32_t src, uint32_t now, uint32_t flag, uint32_t old, uint32_t prev) {
+    uint32_t v = RI(src); WR32(t + now, v);
+    if (ldf(t + now) == RF(prev)) { WR8(t + flag, 0); return; }
+    WR8(t + flag, 1); WR32(t + old, RI(prev)); WR32(t + prev, v);
+}
+static void reverb_params(uint32_t t) {
+    uint32_t w = RI(0x4bc), mask = RI(0x4b8);
+    for (uint32_t k = 0; k < 9; k++) {
+        uint32_t a = t + 0x460 + 4 * k, cur = RD32(a), old = RD32(a + 0x24);
+        WR32(a + 0x60, (cur + w - 1) & mask);
+        WR8(t + 0x4a8 + k, cur != old);
+        if (cur != old) { WR32(a + 0x84, (old + w - 1) & mask); WR32(a + 0x24, cur); }
+    }
+    for (uint32_t j = 0; j < 8; j++) {
+        uint32_t a = t + 0x30c + 4 * j, fl = t + 0x38c + j, m = RD32(a + 0x88), p = RD32(a + 0xa8), cur = RD32(a), old = RD32(a + 0x20);
+        WR32(a + 0xc8, (cur + p - 1) & m); WR32(a + 0x108, (RD32(a + 0x40) + p - 1) & m);
+        WR8(fl, cur != old);
+        if (cur != old) { WR32(a + 0xe8, (p + old - 1) & m); WR32(a + 0x20, cur); }
+        uint32_t v = RD32(a - 0x118); WR32(a - 0xf8, v);
+        if (ldf(a - 0xf8) == ldf(a - 0xd8)) WR32(a - 0xb8, v);
+        else {
+            if (!RD8(fl)) { WR8(fl, 1); WR32(a + 0xe8, (p + RD32(a + 0x20) - 1) & m); }
+            WR32(a - 0xb8, RD32(a - 0xd8)); WR32(a - 0xd8, v);
+        }
+        v = RD32(a - 0x2c8); WR32(a - 0x2a0, v); stf(a - 0x280, 1.0 - ldf(a - 0x2a0));
+        fl = t + 0x64 + j;
+        if (ldf(a - 0x2a0) == ldf(a - 0x240)) WR8(fl, 0);
+        else { WR8(fl, 1); WR32(a - 0x260, RD32(a - 0x240)); WR32(a - 0x240, v); }
+    }
+    ramp(t, 0x28c, 0x294, 0x290, 0x298, 0x29c); ramp(t, 0x288, 0x2a4, 0x2a0, 0x2a8, 0x2ac);
+    ramp(t, 8, 0x10, 0xc, 0x14, 0x18); ramp(t, 0x274, 0x27c, 0x278, 0x280, 0x284);
+    ramp(t, 0x2b0, 0x2b8, 0x2b4, 0x2bc, 0x2c0);
+}
+void F_305c2c0_gen(CPU *c);
+void F_305c2c0(CPU *c) {
+    const uint32_t t = c->ecx, e = c->esp, in = RD32(e + 4), out = RD32(e + 8), n = RD32(e + 16), wet = RD16(e + 28), dryb = RD32(e + 24);
+    const int32_t nch = (int32_t)RD32(e + 12), lines = (int32_t)RI(0x2c8);
+    if (nch < 1 || nch > 8 || lines > 8 || !n || n > 0x100000u) { F_305c2c0_gen(c); return; }
+    float dry; memcpy(&dry, &dryb, 4);
+    double tiny; memcpy(&tiny, M + 0x3096fa8, 8);
+    for (uint32_t i = 0; i < n; i++)
+        for (int32_t k = 0; k < nch; k++) { uint32_t o = 4 * (i * nch + k); stf(out + o, i & 1 ? ldf(in + o) - tiny : ldf(in + o) + tiny); }
+    uint32_t a4[4] = { n, (uint32_t)nch, out, RD32(e + 20) };
+    rt_guest_call(c, 0x305bd9c, 4, a4);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    reverb_params(t);
+    const double inv = (float)(1.0 / n);
+    const uint32_t mono = RI(0), pre = RI(0x434), pmask = RI(0x4b8), er = RI(0x508), emask = RI(0x548), P = RI(0x1ec), Q = RI(0x1f0);
+    const double ap = RF(0x2c4);
+    const int biq = !(RF(0x38) == 0), per = 8 / nch;
+#define MIX(flag, old, now) (float)(RD8(t + (flag)) ? ((double)RF(old) * rem + pos * RF(now)) * inv : RF(now))
+    for (uint32_t i = 0; i < n; i++) {
+        const double pos = i, rem = n - i;
+        float L[8];
+        /* entrada: dois passa-baixas e, se ligado, um filtro de segunda ordem */
+        const double k = MIX(0xc, 0x14, 0x10), g = MIX(0x278, 0x280, 0x27c), decay = MIX(0x2b4, 0x2bc, 0x2b8), k1 = (float)(1.0 - k);
+        double y = (float)(k * ldf(mono + 4 * i) + k1 * RF(0x1c)); stf(t + 0x1c, y);
+        y = (float)(RF(0x20) * k1 + y * k); stf(t + 0x20, y);
+        if (biq) {
+            double o = (float)((double)RF(0x24) * y + RF(0x3c));
+            stf(t + 0x3c, ((double)RF(0x28) * y + RF(0x40)) + RF(0x30) * o);
+            stf(t + 0x40, y * RF(0x2c) + RF(0x34) * o);
+            y = o;
+        }
+        stf(pre + 4 * back(t + 0x4bc, pmask), y);
+        /* primeiras reflexões */
+        double ge = MIX(0x2a0, 0x2a8, 0x2a4), v = (float)(ldf(pre + 4 * back(t + 0x4c0, pmask)) * ge);
+        if (RD8(t + 0x4a8)) v = (float)(((double)(float)(ldf(pre + 4 * back(t + 0x4e4, pmask)) * ge) * rem + pos * v) * inv);
+        for (uint32_t a = t + 0x58c; a < t + 0x594; a += 4) {
+            uint32_t m = RD32(a), b = RD32(a - 0x20), w = back(a + 8, m), r = back(a + 16, m);
+            double u = (float)(ldf(b + 4 * r) - v * ap);
+            stf(b + 4 * w, u * ap + v); v = u;
+        }
+        L[0] = (float)v; stf(er + 4 * back(t + 0x54c, emask), v);
+        for (uint32_t j = 1; j < 8; j++) L[j] = ldf(er + 4 * back(t + 0x54c + 4 * j, emask));
+        /* linhas de atraso */
+        const double gl = lines > 0 ? MIX(0x290, 0x298, 0x294) : 0;
+        for (int32_t j = 0; j < lines; j++) {
+            const uint32_t o = t + 4 * j, m = RD32(o + 0x394), b = RD32(o + 0x2cc);
+            double x = ldf(pre + 4 * back(o + 0x4c4, pmask)), s;
+            if (RD8(t + 0x4a9 + j)) x = (float)((ldf(pre + 4 * back(o + 0x4e8, pmask)) * rem + pos * x) * inv);
+            x = (float)(gl * x);
+            s = (double)ldf(b + 4 * back(o + 0x3d4, m)) * ldf(o + 0x214);
+            if (RD8(t + 0x38c + j)) s = ((float)s * pos + (float)((double)ldf(b + 4 * back(o + 0x3f4, m)) * ldf(o + 0x254)) * rem) * inv;
+            x = (float)(decay * (float)(s + x));
+            const double z = ldf(P + 4 * j), now = ldf(o + 0x6c);
+            if (RD8(t + 0x64 + j)) { double q = (float)((ldf(o + 0xac) * rem + now * pos) * inv); stf(P + 4 * j, (float)(1.0 - q) * z + q * x); }
+            else stf(P + 4 * j, now * x + ldf(o + 0x8c) * z);
+            back(o + 0x3b4, m);
+        }
+        /* mistura em borboleta: três passadas de 8 */
+        float q[32]; memcpy(q, M + P, 32);
+        for (int s = 0, h = 1; s < 3; s++, h *= 2)
+            for (int j = 0; j < 8; j++) {
+                const double lo = q[8 * s + (j & ~h)], hi = q[8 * s + (j | h)];
+                q[8 * s + 8 + j] = (float)(j & h ? hi - lo * g : hi * g + lo);
+            }
+        memcpy(M + Q, q + 8, 96);
+        for (uint32_t j = 0; j < 8; j++) stf(RI(0x2cc + 4 * j) + 4 * RI(0x3b4 + 4 * j), q[24 + ((j + 1) & 7)]);
+        /* saída */
+        for (int32_t ch = 0; ch < nch; ch++) {
+            const uint32_t o = 4 * (i * nch + ch);
+            if (!(wet >> ch & 1)) { WR32(out + o, RD32(in + o)); continue; }
+            float l = 0, r = 0;
+            for (int32_t j = ch, z = 0; z < per; z++, j += nch) {
+                l = (float)((double)ldf(RI(0x2cc + 4 * j) + 4 * back(t + 0x414 + 4 * j, RI(0x394 + 4 * j))) + l);
+                r = (float)((double)L[j] + r);
+            }
+            stf(out + o, dry == 0 ? (double)r + l : (double)ldf(in + o) * dry + r + l);
+        }
+    }
+#undef MIX
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    c->eax = n; c->esp = e + 4 + 0x1c;
+}
+#undef RI
+#undef RF

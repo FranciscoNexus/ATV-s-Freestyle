@@ -613,7 +613,11 @@ public class TouchControls extends View {
                 break;
         }
         send();
-        if (visualChanged()) invalidate();   /* redesenhar custa GPU: só quando algo muda */
+        /* redesenhar custa: só quando algo muda, e a bolinha do analógico andando
+           (o caso de todo quadro da corrida) no máximo 30 vezes por segundo */
+        boolean stickMoved = visualStick();
+        if (visualChanged()) { removeCallbacks(redraw); redrawSet = false; redrawAt = SystemClock.uptimeMillis(); invalidate(); }
+        else if (stickMoved && !redrawSet) { redrawSet = true; postDelayed(redraw, Math.max(0, redrawAt + 33 - SystemClock.uptimeMillis())); }
         return true;
     }
 
@@ -725,11 +729,18 @@ public class TouchControls extends View {
         ui.postDelayed(this::send, 95);
     }
 
-    private int lastVis = -1;
+    private int lastVis = -1, lastStick;
+    private long redrawAt; private boolean redrawSet;
+    private final Runnable redraw = () -> { redrawSet = false; redrawAt = SystemClock.uptimeMillis(); invalidate(); };
+    private boolean visualStick() {
+        int h = Math.round(stickX * 40) * 101 + Math.round(stickY * 40);
+        if (h == lastStick) return false;
+        lastStick = h;
+        return true;
+    }
     private boolean visualChanged() {
         int h = 17;
         for (Btn b : all) h = h * 31 + (b.down ? 1 : 0);
-        h = h * 31 + Math.round(stickX * 40); h = h * 101 + Math.round(stickY * 40);
         for (int i = 0; i < zone.length; i++) h = h * 31 + zone[i] * 2 + (variation[i] ? 1 : 0);
         h = h * 31 + stickPtr;
         if (h == lastVis) return false;

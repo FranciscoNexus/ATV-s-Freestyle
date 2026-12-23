@@ -224,7 +224,12 @@ int rt_page_trap(void *addr, uint64_t pc, uint64_t lr, const uint64_t *x) {
         char st[128], who[256], fn[160]; st[0] = who[0] = fn[0] = 0;
         uint32_t start = a & ~4095u;
         if (rt_xl_describe) rt_xl_describe((uintptr_t)pc, fn, sizeof fn);
+        CPU *c = rt_cur_cpu();
         if (fn[0] && x) rt_stack_brief((uint32_t)x[27], st, sizeof st);      /* esp do jogo fica em w27 */
+        else if (c) {   /* cópia feita pelo runtime a pedido do jogo: o retorno está no topo da pilha */
+            int k0 = snprintf(st, sizeof st, " [%08x]", RD32(c->esp));
+            rt_stack_brief(c->esp, st + k0, sizeof st - (size_t)k0);
+        }
         for (int i = 0; i < 16 && !rt_free_who(start + 8, who, sizeof who) && !rt_free_who(start + 16, who, sizeof who); i++) start -= 4096;
         diag("memória", "escrita em memória já devolvida: 0x%08x, de %s (host %llx, volta %llx) | pilha:%s%s | vez %u", a, fn[0] ? fn : "runtime",
              (unsigned long long)pc, (unsigned long long)lr, st, who, k + 1);
@@ -287,6 +292,10 @@ uint32_t rt_malloc(uint32_t size) {
 }
 #define QUAR 4096
 static uint32_t quar[QUAR], quar_pos;
+/* os de 32 KB têm fila própria: são os que recebem escrita tardia, e na fila
+   comum os blocos pequenos os empurravam de volta ao uso em pouco tempo */
+#define QUAR_BIG 512   /* 16 MB */
+static uint32_t quar_b[QUAR_BIG], quar_b_pos;
 void rt_free(uint32_t p) {
     if (!p) return;
     uint32_t blk = p - 8, cls = RD32(blk);
@@ -294,10 +303,11 @@ void rt_free(uint32_t p) {
     if (cls < 4 || cls > 15) return; /* já liberado (cls | 0x100) ou não é nosso */
     pthread_mutex_lock(&heap_mu);
     WR32(blk, cls | 0x100);
-    uint32_t old = quar[quar_pos];
-    quar[quar_pos] = blk;
-    if (cls >= TRAP_CLS) pg_trap(blk, 1u << cls, 1);
-    quar_pos = (quar_pos + 1) % QUAR;
+    uint32_t old;
+    if (cls >= TRAP_CLS) {
+        old = quar_b[quar_b_pos]; quar_b[quar_b_pos] = blk; quar_b_pos = (quar_b_pos + 1) % QUAR_BIG;
+        pg_trap(blk, 1u << cls, 1);
+    } else { old = quar[quar_pos]; quar[quar_pos] = blk; quar_pos = (quar_pos + 1) % QUAR; }
     if (old) {
         uint32_t oc = RD32(old) & 0xFF;
         if (oc >= TRAP_CLS) pg_trap(old, 1u << oc, 0);

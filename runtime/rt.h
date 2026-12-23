@@ -24,6 +24,7 @@ int rt_free_who(uint32_t addr, char *out, size_t n);
 uint32_t rt_realloc(uint32_t p, uint32_t size);
 uint32_t rt_msize(uint32_t p);
 uint32_t rt_guest_call(CPU *c, uint32_t fn, int nargs, const uint32_t *args);
+CPU *rt_cur_cpu(void);   /* CPU do jogo da thread atual; NULL nas threads que não são dele */
 void rt_callback_return(CPU *c, uint32_t t);
 void rt_cpu_init(CPU *c, uint32_t stack_size);
 void rt_set_game_dir(const char *dir);

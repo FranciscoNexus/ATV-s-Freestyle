@@ -486,6 +486,7 @@ static uint8_t g_psk[256];
 static Obj *g_cur_ps;
 /* o realce vale só durante a corrida: nos menus a imagem fica original */
 extern "C" int rt_race_state(void);
+extern "C" int rt_race_state_raw(void);
 static float boost_now(void) {
     float k = g_shadow_boost.load();
     if (k <= 0) return 0.0f;
@@ -1083,9 +1084,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetP
     if (old < hz - 0.5f || old > hz + 0.5f) diag("fps", "tela do celular a %.0f Hz", (double)hz);
 }
 #endif
+/* fora da corrida (menus, garagem, abertura) mais que 60 só esquenta o celular */
+enum { MENU_FPS = 60 };
+static int fps_limit_now(void) {
+    int L = g_fps_limit.load(std::memory_order_relaxed);
+    return rt_race_state_raw() < 0 && (L <= 0 || L > MENU_FPS) ? MENU_FPS : L;
+}
 static void fps_limiter(void) {
     static uint64_t next;
-    int L = g_fps_limit.load(std::memory_order_relaxed);
+    int L = fps_limit_now();
     if (L <= 0) { next = 0; return; }
     float ph = g_panel_hz.load(std::memory_order_relaxed);
     if (ph > 1.f && ph > L - 1.5f && ph < L + 1.5f) { next = 0; return; }
@@ -1100,7 +1107,7 @@ static void fps_limiter(void) {
 }
 /* meta da dica de desempenho: a taxa da tela ou o limite de FPS, o que for menor */
 static double target_hz(void) {
-    double hz = refresh_hz(); int L = g_fps_limit.load(std::memory_order_relaxed);
+    double hz = refresh_hz(); int L = fps_limit_now();
     return L > 0 && L < hz ? L : hz;
 }
 static void s_DevPresent(CPU *c, Obj *o) {
@@ -1166,7 +1173,7 @@ static void s_SetNPatchMode(CPU *c, Obj *o) {
 static void s_GetNPatchMode(CPU *c, Obj *o) {
     /* retorno float vai para ST(0) no x86 */
     float f = ((IDirect3DDevice9 *)o->host)->GetNPatchMode();
-    c->top = (c->top - 1) & 7; c->st[c->top] = f;
+    c->top--; c->st[c->top] = f;
     c->esp += 8;
 }
 static void s_GetContainer(CPU *c, Obj *o) {
@@ -1235,6 +1242,8 @@ static void unlock_region(Obj *o, uint32_t key) {
         LockRec &l = o->locks[i];
         if (l.key != key) continue;
         if (!(l.flags & D3DLOCK_READONLY) && l.size) memcpy(l.host, M + l.shadow, l.size);
+        /* o ponteiro que o jogo recebeu no Lock morre aqui; se ele ainda escrever nele, a armadilha de rt.c diz quem fez este Unlock */
+        if (CPU *c = rt_cur_cpu()) rt_free_note(c, l.shadow);
         rt_free(l.shadow);
         o->locks.erase(o->locks.begin() + (long)i);
         return;

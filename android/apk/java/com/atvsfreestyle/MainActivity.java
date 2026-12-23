@@ -571,10 +571,10 @@ public class MainActivity extends SDLActivity {
 
     /* ---------- limite de FPS ----------
        O jogo espera até a hora certa de cada quadro (frametime fixo) e a tela
-       do celular é pedida na taxa que combina: 24, 30, 60 e 120 numa tela de
+       do celular é pedida na taxa que combina: 24, 30, 40, 60 e 120 numa tela de
        120 Hz; 45 numa de 90 Hz. Quando a tela fica exatamente na taxa do
        limite, quem segura o ritmo é a própria tela (vsync), sem espera extra. */
-    private static final int[] FPS_OPTS = { 120, 60, 45, 30, 24, 0 };
+    private static final int[] FPS_OPTS = { 120, 60, 45, 40, 30, 24, 0 };
     static native void nativeSetFpsLimit(int fps);
     static native void nativeSetPanelHz(float hz);
     private void applyFps() {
