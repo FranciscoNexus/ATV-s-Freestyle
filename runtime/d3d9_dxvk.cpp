@@ -71,8 +71,8 @@ struct Obj {
     uint32_t shadow = 0, shadow_size = 0;  /* buffers: cópia no convidado */
     std::vector<LockRec> locks;
     std::vector<uint8_t> blob;             /* ID3DXBuffer */
-    int16_t amb = -1, sky = -1, gnd = -1, dif = -1;      /* pixel shader de luz de pilotos/ATVs (versão "S") */
-    int16_t amb2 = -1, sky2 = -1, gnd2 = -1, dif2 = -1;  /* as mesmas luzes sem o "S" */
+    struct { int16_t reg, sun; } light[6]; /* pixel shader de pilotos/ATVs: constantes de luz ambiente e a do sol de cada uma (-1 = não tem) */
+    uint8_t nlight = 0;
 };
 static std::unordered_map<IUnknown *, Obj *> g_by_host;
 /* o jogo cria e libera texturas em várias threads ao mesmo tempo (carga em
@@ -480,9 +480,10 @@ static void br_dispatch(CPU *c) {
    têm light_ambientS (e light_skyS / light_groundS) somamos uma parte da cor
    do sol (light_diffuseS) ao ambiente, só enquanto esses shaders estão em uso. */
 static std::atomic<float> g_shadow_boost{0.0f};
-static float g_psc[256][4];
+static float g_psc[256][4];            /* o que o jogo pediu */
+static float g_psd[256][4];            /* o que está na placa (com o realce), quando g_psk = 1 */
+static uint8_t g_psk[256];
 static Obj *g_cur_ps;
-static int idx_CreatePS = -1, idx_SetPS = -1, idx_SetPSC = -1;
 extern "C" void rt_set_shadow_boost(float v) { g_shadow_boost.store(v); }
 /* o realce vale só durante a corrida: nos menus a imagem fica original */
 extern "C" int rt_race_state(void);
@@ -496,6 +497,9 @@ static float boost_now(void) {
 
 static void ps_parse_ctab(Obj *s, uint32_t fn) {
     if (!fn) return;
+    static const char *const NAMES[8] = { "light_ambientS", "light_skyS", "light_groundS", "light_diffuseS",
+                                          "light_ambient", "light_sky", "light_ground", "light_diffuse" };
+    int16_t r[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
     uint32_t p = fn + 4;
     for (int guard = 0; guard < 64; guard++) {
         uint32_t t = RD32(p);
@@ -510,47 +514,45 @@ static void ps_parse_ctab(Obj *s, uint32_t fn) {
                 if (set != 2 || no >= sz || reg >= 224) continue; /* D3DXRS_FLOAT4 */
                 const char *nm = (const char *)(M + ct + no);
                 if (getenv("ATV_CTAB_DUMP")) fprintf(stderr, "[ctab] ps%p c%u %s\n", (void *)s, reg, nm);
-                if (!strcmp(nm, "light_ambientS")) s->amb = reg;
-                else if (!strcmp(nm, "light_skyS")) s->sky = reg;
-                else if (!strcmp(nm, "light_groundS")) s->gnd = reg;
-                else if (!strcmp(nm, "light_diffuseS")) s->dif = reg;
-                else if (!strcmp(nm, "light_ambient")) s->amb2 = reg;
-                else if (!strcmp(nm, "light_sky")) s->sky2 = reg;
-                else if (!strcmp(nm, "light_ground")) s->gnd2 = reg;
-                else if (!strcmp(nm, "light_diffuse")) s->dif2 = reg;
+                for (int k = 0; k < 8; k++) if (!strcmp(nm, NAMES[k])) r[k] = (int16_t)reg;
             }
+            /* os shaders de pilotos e ATVs têm as duas versões das luzes (com e
+               sem "S") e as duas recebem o realce; o cenário não tem as "S" */
+            if (r[0] >= 0 || r[1] >= 0 || r[2] >= 0)
+                for (int k = 0; k < 8; k++) if ((k & 3) != 3 && r[k] >= 0) s->light[s->nlight++] = { r[k], r[k | 3] };
             return;
         }
         p += 4 + n * 4;
     }
 }
-static bool ps_boosts(const Obj *s) { return s && (s->amb >= 0 || s->sky >= 0 || s->gnd >= 0); }
 /* luz ambiente += k x luz do sol (ou x(1+3k) se o shader não tem a do sol) */
-static void ps_put(IDirect3DDevice9 *dev, int reg, int dif, float k) {
-    if (reg < 0) return;
-    float v[4]; memcpy(v, g_psc[reg], sizeof v);
-    if (k > 0) {
-        if (dif >= 0) for (int i = 0; i < 3; i++) v[i] += k * g_psc[dif][i];
-        else for (int i = 0; i < 3; i++) v[i] *= 1.0f + 3.0f * k;
-    }
-    dev->SetPixelShaderConstantF(reg, v, 1);
+static void ps_boosted(float *v, int reg, int sun, float k) {
+    memcpy(v, g_psc[reg], 16);
+    for (int i = 0; i < 3; i++) if (sun >= 0) v[i] += k * g_psc[sun][i]; else v[i] *= 1.0f + 3.0f * k;
 }
-/* os shaders de pilotos e ATVs têm as duas versões das luzes (com e sem "S");
-   os dois conjuntos recebem o realce. O cenário (sem as versões "S") fica igual. */
-static void ps_apply(IDirect3DDevice9 *dev, const Obj *s, float k) {
-    ps_put(dev, s->amb, s->dif, k); ps_put(dev, s->sky, s->dif, k); ps_put(dev, s->gnd, s->dif, k);
-    ps_put(dev, s->amb2, s->dif2, k); ps_put(dev, s->sky2, s->dif2, k); ps_put(dev, s->gnd2, s->dif2, k);
+static void ps_put(IDirect3DDevice9 *dev, int reg, const float *v) {
+    if (g_psk[reg] && !memcmp(g_psd[reg], v, 16)) return;
+    dev->SetPixelShaderConstantF(reg, v, 1);
+    memcpy(g_psd[reg], v, 16); g_psk[reg] = 1;
+}
+/* algo mudou as constantes sem passar por aqui (Reset, bloco de estados) */
+static void ps_forget(void) { memset(g_psk, 0, sizeof g_psk); }
+static void s_StateBlock(CPU *c, Obj *o) {
+    int idx = (int)(imp_cur_data(c) & 0xFF);
+    generic(c, o, idx, IFACES[o->kind].sig[idx]);
+    ps_forget();
 }
 static void s_CreatePixelShader(CPU *c, Obj *o) {
     uint32_t fn = ARG(1), pp = ARG(2);
-    generic(c, o, idx_CreatePS, IFACES[K_DEV].sig[idx_CreatePS]);
+    int idx = (int)(imp_cur_data(c) & 0xFF);
+    generic(c, o, idx, IFACES[K_DEV].sig[idx]);
     if (c->eax == 0 && pp) {
         Obj *s = obj_of(RD32(pp));
         if (s) {
             ps_parse_ctab(s, fn);
             static int total, hits;
             total++;
-            if (ps_boosts(s)) { hits++; if (hits <= 5) diag("sombra", "pixel shader com luz ambiente (amb c%d céu c%d chão c%d sol c%d); %d de %d", s->amb, s->sky, s->gnd, s->dif, hits, total); }
+            if (s->nlight) { hits++; if (hits <= 5) diag("sombra", "pixel shader com %d luzes ambientes (primeira c%d, sol c%d); %d de %d", s->nlight, s->light[0].reg, s->light[0].sun, hits, total); }
         }
     }
 }
@@ -563,23 +565,41 @@ static void s_SetPixelShader(CPU *c, Obj *o) {
     RET_STD(2, r);
     g_cur_ps = next;
     float k = boost_now();
-    if (ps_boosts(prev) && prev != next) ps_apply(dev, prev, 0);   /* devolve os valores originais */
-    if (k > 0 && ps_boosts(next)) ps_apply(dev, next, k);
+    int nn = k > 0 && next ? next->nlight : 0;
+    for (int i = 0; prev && i < prev->nlight; i++) {   /* devolve o valor original, menos onde o próximo também realça */
+        int reg = prev->light[i].reg, j = 0;
+        while (j < nn && next->light[j].reg != reg) j++;
+        if (j == nn) ps_put(dev, reg, g_psc[reg]);
+    }
+    for (int i = 0; i < nn; i++) {
+        float v[4]; ps_boosted(v, next->light[i].reg, next->light[i].sun, k);
+        ps_put(dev, next->light[i].reg, v);
+    }
 }
 static void s_SetPixelShaderConstantF(CPU *c, Obj *o) {
     uint32_t start = ARG(1), data = ARG(2), cnt = ARG(3);
-    if (data && start < 256) {
-        uint32_t n = cnt; if (start + n > 256) n = 256 - start;
-        memcpy(g_psc[start], M + data, n * 16);
+    IDirect3DDevice9 *dev = (IDirect3DDevice9 *)o->host;
+    const float *src = data ? (const float *)(M + data) : nullptr;
+    const bool ok = src && start < 256 && cnt <= 256 - start;
+    const Obj *s = g_cur_ps;
+    float k = s && s->nlight ? boost_now() : 0;
+    auto in = [&](int r) { return r >= 0 && (uint32_t)r - start < cnt; };
+    if (ok) {
+        memcpy(g_psc[start], src, cnt * 16);
+        memcpy(g_psd[start], src, cnt * 16);
+        if (k > 0) {   /* o realce já vai junto */
+            bool any = false;
+            for (int i = 0; i < s->nlight; i++) if (in(s->light[i].reg)) { ps_boosted(g_psd[s->light[i].reg], s->light[i].reg, s->light[i].sun, k); any = true; }
+            if (any) src = g_psd[start];
+        }
     }
-    HRESULT r = ((IDirect3DDevice9 *)o->host)->SetPixelShaderConstantF(start, data ? (const float *)(M + data) : nullptr, cnt);
+    HRESULT r = dev->SetPixelShaderConstantF(start, src, cnt);
     if (__builtin_expect((int32_t)r < 0, 0)) fast_fail(c, "SetPixelShaderConstantF", (uint32_t)r);
+    if (ok) memset(g_psk + start, SUCCEEDED(r), cnt);
     RET_STD(4, r);
-    float k = boost_now();
-    Obj *s = g_cur_ps;
-    if (k > 0 && ps_boosts(s)) {
-        auto in = [&](int r) { return r >= 0 && (uint32_t)r >= start && (uint32_t)r < start + cnt; };
-        if (in(s->amb) || in(s->sky) || in(s->gnd) || in(s->dif) || in(s->amb2) || in(s->sky2) || in(s->gnd2) || in(s->dif2)) ps_apply((IDirect3DDevice9 *)o->host, s, k);
+    if (k > 0) for (int i = 0; i < s->nlight; i++) if (in(s->light[i].sun) && !in(s->light[i].reg)) {   /* mudou só o sol */
+        float v[4]; ps_boosted(v, s->light[i].reg, s->light[i].sun, k);
+        ps_put(dev, s->light[i].reg, v);
     }
 }
 
@@ -683,6 +703,7 @@ static void s_GetAdapterDisplayMode(CPU *c, Obj *o) {
 static void s_Reset(CPU *c, Obj *o) {
     D3DPRESENT_PARAMETERS pp; pp_in(ARG(1), &pp);
     HRESULT hr = ((IDirect3DDevice9 *)o->host)->Reset(&pp);
+    ps_forget();
     if (SUCCEEDED(hr)) pp_out(ARG(1), &pp);
     RET_STD(2, hr);
 }
@@ -1404,19 +1425,13 @@ static void init_bridge() {
     set_special(K_D3D, "EnumAdapterModes", s_EnumAdapterModes);
     set_special(K_D3D, "GetAdapterDisplayMode", s_GetAdapterDisplayMode);
     set_special(K_DEV, "Reset", s_Reset);
+    set_special(K_DEV, "EndStateBlock", s_StateBlock);
+    set_special(K_SB, "Apply", s_StateBlock);
     set_special(K_DEV, "Present", s_DevPresent);
     set_special(K_DEV, "Clear", s_Clear);
-    for (int i = 0; i < IFACES[K_DEV].n; i++) {
-        const char *nm = IFACES[K_DEV].sig[i].name;
-        if (!strcmp(nm, "CreatePixelShader")) idx_CreatePS = i;
-        else if (!strcmp(nm, "SetPixelShader")) idx_SetPS = i;
-        else if (!strcmp(nm, "SetPixelShaderConstantF")) idx_SetPSC = i;
-    }
-    if (idx_CreatePS >= 0 && idx_SetPS >= 0 && idx_SetPSC >= 0) {
-        set_special(K_DEV, "CreatePixelShader", s_CreatePixelShader);
-        set_special(K_DEV, "SetPixelShader", s_SetPixelShader);
-        set_special(K_DEV, "SetPixelShaderConstantF", s_SetPixelShaderConstantF);
-    }
+    set_special(K_DEV, "CreatePixelShader", s_CreatePixelShader);
+    set_special(K_DEV, "SetPixelShader", s_SetPixelShader);
+    set_special(K_DEV, "SetPixelShaderConstantF", s_SetPixelShaderConstantF);
 #define SF(name) set_special(K_DEV, #name, f_##name)
     SF(SetRenderState); SF(SetSamplerState); SF(SetTextureStageState); SF(SetVertexShaderConstantF); SF(SetVertexShader);
     SF(SetVertexDeclaration); SF(SetIndices); SF(SetStreamSource); SF(DrawPrimitive); SF(DrawIndexedPrimitive); SF(SetTexture);
