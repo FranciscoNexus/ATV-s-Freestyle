@@ -33,6 +33,12 @@ public class MainActivity extends SDLActivity {
     static native void nativeSetOption(int what, int v);
     static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4;
 
+    /* o SDL liga o acelerômetro sozinho e a interface acordava a cada leitura
+       (~50 por segundo) durante a corrida; o jogo não usa esse sensor */
+    @Override protected org.libsdl.app.SDLSurface createSDLSurface(android.content.Context c) {
+        return new org.libsdl.app.SDLSurface(c) { @Override public void enableSensor(int type, boolean on) { } };
+    }
+
     private HudOverlay hud;
     private TouchControls touch;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());

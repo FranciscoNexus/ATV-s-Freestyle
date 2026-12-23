@@ -301,6 +301,17 @@ public class HudOverlay extends View {
         return true;
     }
 
+    /* gráfico do tempo de quadro: escala 0..50 ms */
+    private void graph(Canvas cv, float gx, float gt, float gw, float gb) {
+        if (nft < 2 || !on(7)) return;
+        Path p = new Path();
+        for (int i = 0; i < nft; i++) {
+            float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * Math.min(ft[i], 50f) / 50f;
+            if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
+        }
+        cv.drawPath(p, line);
+    }
+
     private void drawColumn(Canvas cv, String[] lab, String[] val, int[] col) {
         float W = getWidth(), H = getHeight(), pad = 10 * dp, rh = rowH();
         cv.drawRoundRect(1 * dp, 1 * dp, W - 1 * dp, H - 1 * dp, 9 * dp, 9 * dp, bg);
@@ -313,15 +324,7 @@ public class HudOverlay extends View {
             cv.drawText(val[i], pad + lbl.measureText(lab[i]), y, txt);
         }
         float gt = y0 + rh * r + 3 * dp, gb = H - 6 * dp, gx = pad, gw = W - 2 * pad;
-        if (nft > 1 && on(7)) {
-            Path p = new Path();
-            for (int i = 0; i < nft; i++) {
-                float v = Math.min(ft[i], 50f);
-                float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * v / 50f;
-                if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
-            }
-            cv.drawPath(p, line);
-        }
+        graph(cv, gx, gt, gw, gb);
     }
 
     private static final int C_GPU = Color.rgb(90, 220, 90), C_CPU = Color.rgb(240, 160, 30), C_RAM = Color.rgb(70, 170, 240),
@@ -344,16 +347,7 @@ public class HudOverlay extends View {
             cv.drawText(val[i], x, y, txt); x += txt.measureText(val[i]) + gap;
             cv.drawLine(x, 5 * dp, x, H - 5 * dp, grid); x += gap;
         }
-        /* gráfico do tempo de quadro: escala 0..50 ms */
         float gx = x, gt = 5 * dp, gb = H - 5 * dp;
-        if (nft > 1 && on(7)) {
-            Path p = new Path();
-            for (int i = 0; i < nft; i++) {
-                float v = Math.min(ft[i], 50f);
-                float px = gx + gw * i / (ft.length - 1), py = gb - (gb - gt) * v / 50f;
-                if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
-            }
-            cv.drawPath(p, line);
-        }
+        graph(cv, gx, gt, gw, gb);
     }
 }
