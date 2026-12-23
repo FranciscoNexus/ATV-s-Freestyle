@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <pthread.h>
 #include "rt.h"
 #include "diag.h"
@@ -225,7 +226,7 @@ static int fmod_lock(void) {
 
 /* Possíveis endereços de retorno na pilha (jogo e FMOD), para saber quem
    chamou quando algo falha lá dentro: até 10, procurando em 2 KB. */
-static void rt_stack_brief(uint32_t esp, char *out, size_t n) {
+void rt_stack_brief(uint32_t esp, char *out, size_t n) {
     size_t o = 0; int found = 0;
     out[0] = 0;
     for (int i = 1; i < 512 && found < 10 && o + 16 < n; i++) {
@@ -286,7 +287,18 @@ int rt_free_who(uint32_t addr, char *out, size_t n) {
 }
 
 int g_trace_calls;
+/* topo da pilha x87 longe do meio da faixa (valores deixados na pilha ou
+   tirados a mais): traz de volta, com os 8 registradores juntos */
+static __attribute__((noinline, cold)) void fpu_recenter(CPU *c) {
+    double v[8];
+    static _Atomic unsigned n; unsigned k = n++;
+    if (k < 5 || (k & (k - 1)) == 0) diag("fpu", "topo da pilha x87 em %u (thread %d); recolocado no meio, vez %u", c->top, c->thread_id, k + 1);
+    if (c->top <= sizeof c->st / sizeof *c->st - 8) memcpy(v, &c->st[c->top], sizeof v); else memset(v, 0, sizeof v);
+    memcpy(&c->st[FPU_TOP0], v, sizeof v);
+    c->top = FPU_TOP0;
+}
 void rt_call(CPU *c, uint32_t t) {
+    if (__builtin_expect(c->top - 24u > 80u, 0)) fpu_recenter(c);
     if (__builtin_expect(g_fmod_nolock < 0, 0)) g_fmod_nolock = getenv("ATV_FMOD_NOLOCK") != NULL;
     if (g_trace_calls) fprintf(stderr, "[call] %08x esp=%08x\n", t, c->esp);
     if (t >= THUNK_BASE && t < THUNK_BASE + 4 * MAX_IMPORTS) {
@@ -552,7 +564,26 @@ void rt_cpu_init(CPU *c, uint32_t stack_size) {
     c->fs_base = teb;
     c->esp = stack + stack_size - 16;
     c->fcw = 0x27F; /* precisão dupla, como o CRT do MSVC */
-    c->top = 0;
+    c->top = FPU_TOP0;
+}
+
+/* Memória do jogo: 4 GB, com 64 KB a mais em cada ponta espelhando a outra
+   ponta. O código traduzido soma deslocamentos pequenos em 64 bits (sem dar a
+   volta nos 4 GB); com o espelho, um ponteiro inválido perto da borda lê e
+   escreve no mesmo lugar em que daria a volta. */
+#define EDGE 65536u
+static uint8_t *guest_map(void) {
+    uint8_t *b = mmap(NULL, (1ull << 32) + 2 * EDGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (b == MAP_FAILED) return NULL;
+    uint8_t *lo = b + EDGE, *hi = lo + (1ull << 32);
+    /* começo e fim dos 4 GB, cada um visto dos dois lados */
+    const struct { uint8_t *at; off_t off; } V[4] = { { lo, 0 }, { hi, 0 }, { hi - EDGE, EDGE }, { b, EDGE } };
+    int fd = (int)syscall(__NR_memfd_create, "atv-borda", 0), ok = fd >= 0 && ftruncate(fd, 2 * EDGE) == 0;
+    for (int i = 0; i < 4 && ok; i++)
+        ok = mmap(V[i].at, EDGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, V[i].off) != MAP_FAILED;
+    if (!ok) diag("aviso", "borda da memória sem espelho");
+    if (fd >= 0) close(fd);
+    return lo;
 }
 
 #if defined(__ANDROID__) && !defined(ATV_HEADLESS)
@@ -607,9 +638,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     diag_open(NULL);
-    M = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (M == MAP_FAILED) { perror("mmap"); return 1; }
+    M = guest_map();
+    if (!M) { perror("mmap"); return 1; }
     rt_set_game_dir(argv[1]);
     g_trace_calls = getenv("ATV_TRACE_CALLS") != NULL;
     char exe[4096];

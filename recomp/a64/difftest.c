@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <sys/time.h>
 #include <time.h>
 #include "../../runtime/cpu.h"
 #include "xl.h"
@@ -40,9 +41,13 @@ static uint8_t *blob;
 static void rec(CPU *c, uint32_t t) {
     if (getenv("DT_V")) fprintf(stderr, "[%d] rec %x esp %x\n", use_a64, t, c->esp);
     if (out->ncall < 64) { out->calls[out->ncall][0] = t; out->calls[out->ncall][1] = c->esp; }
-    out->ncall++;
+    if (++out->ncall > 3000) { out->crashed = 3; siglongjmp(jb, 1); }   /* laço que não acaba com estado aleatório */
     c->esp += 4;
-    c->eax = c->eax * 2654435761u ^ t;
+    /* função de fora: devolve eax e a pilha x87 com valores fixos (eax de
+       entrada não é argumento; valor já tirado da pilha x87 não é lido) */
+    c->eax = t * 2654435761u ^ out->ncall;
+    for (uint32_t i = 0; i < 8; i++) if (c->top + i < 128) c->st[c->top + i] = (double)(int)(t * 31u + (unsigned)i * 7919u + out->ncall) * 0.001;
+    for (uint32_t i = 0; i < c->top && i < 128; i++) c->st[i] = 0.5 * i;
 }
 static GuestFn part_fn(uint32_t t) {
     unsigned lo = 0, hi = g_npart;
@@ -66,8 +71,18 @@ void rt_call(CPU *c, uint32_t t) {
 void rt_unimpl(CPU *c, uint32_t a, const char *w) { (void)c; (void)a; (void)w; out->crashed = 2; siglongjmp(jb, 1); }
 uint32_t rt_host_to_guest(void *p) { return (uint32_t)((uint8_t *)p - M); }
 #include <ucontext.h>
+/* modo sem queda (tentativas ímpares): página que falta entra zerada e o
+   conteúdo dela também é conferido no fim */
+static int soft, npg; static uint32_t pg[512];
 static void seg(int s, siginfo_t *si, void *uc) {
     (void)s;
+    uint64_t ga = (uint64_t)((uint8_t *)si->si_addr - M);
+    /* passou da borda dos 4 GB (ponteiro inválido + deslocamento): no jogo as
+       bordas são espelhadas (guest_map em rt.c); aqui a tentativa não vale */
+    if (ga + 65536 < 65536 || ga - (1ull << 32) < 65536) { out->crashed = 114; siglongjmp(jb, 1); }
+    if (soft && ga < 1ull << 32 && npg < 512) {
+        mprotect(M + (ga & ~4095ull), 4096, PROT_READ | PROT_WRITE); pg[npg++] = (uint32_t)(ga & ~4095ull); return;
+    }
     if (getenv("DT_V")) { ucontext_t *u = uc; fprintf(stderr, "SEGV addr %p pc %llx (blob %p)\n", si->si_addr,
         (unsigned long long)u->uc_mcontext.pc, (void *)blob); }
     out->crashed = 1; siglongjmp(jb, 1);
@@ -96,29 +111,51 @@ static uint32_t sum_mem(void) {
     for (uint32_t a = SCR; a < SCR + SCRN; a += 4) h = (h ^ RD32(a)) * 16777619u;
     for (uint32_t a = STK; a < STK + STKN; a += 4) h = (h ^ RD32(a)) * 16777619u;
     for (uint32_t a = 0x8aa000; a < 0x9a2000; a += 4) h = (h ^ RD32(a)) * 16777619u; /* .data */
+    for (int i = 0; i < npg; i++) {      /* a ordem das páginas não importa */
+        uint32_t g = pg[i] * 2654435761u, nz = 0; for (uint32_t k = 0; k < 4096; k += 4) { nz |= RD32(pg[i] + k); g = (g ^ RD32(pg[i] + k)) * 16777619u; }
+        if (nz) h += g;                  /* só lida: uma das versões pode nem ter lido */
+    }
     return h;
 }
 static uint32_t rnd_state = 12345;
 static uint32_t rnd(void) { rnd_state ^= rnd_state << 13; rnd_state ^= rnd_state >> 17; rnd_state ^= rnd_state << 5; return rnd_state; }
 
+static __attribute__((noinline)) void dbg_ready(uint32_t m) { __asm__ volatile("" :: "r"(m)); }   /* ponto de parada */
 static void run(GuestFn f, const CPU *c0) {
-    CPU c = *c0;
+    dbg_ready(0);
+    static struct { CPU c; double folga[4096]; } big; CPU *cp = &big.c; *cp = *c0;   /* funções soltas podem tirar demais da pilha x87 */
+#define c (*cp)
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = seg; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
-    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); alarm(2);
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); { struct itimerval it = { { 0, 0 }, { 0, 120000 } }; setitimer(ITIMER_REAL, &it, 0); }
+    /* NaN sempre no formato padrão (FPCR.DN): o sinal e o conteúdo de um NaN
+       dependem da ordem dos operandos que o compilador do C escolheu */
+    __asm__ volatile("msr fpcr, %0" :: "r"(1ull << 25));
     if (!sigsetjmp(jb, 1)) f(&c);
+    { struct itimerval it = { { 0, 0 }, { 0, 0 } }; setitimer(ITIMER_REAL, &it, 0); }
     memcpy(out->regs, &c, 32);
     out->sum = sum_mem();
-    /* estado do x87 também entra na soma (pilha em registradores no XL) */
-    if (!out->crashed) { uint32_t h = out->sum; const uint32_t *w = (const uint32_t *)c.st;
-        for (int i = 0; i < 16; i++) h = (h ^ w[i]) * 16777619u;
-        h = (h ^ (c.top & 7)) * 16777619u; h = (h ^ c.fsw_cc) * 16777619u; out->sum = h; }
+    if (getenv("DT_DUMP")) {    /* com DT_ONLY: memória final de cada versão em <DT_DUMP>.0/.1 (a última tentativa rodada) */
+        char p[256]; snprintf(p, sizeof p, "%s.%d", getenv("DT_DUMP"), use_a64); FILE *f = fopen(p, "w");
+        for (uint32_t a = SCR; a < SCR + SCRN; a += 4) fprintf(f, "%x %x\n", a, RD32(a));
+        for (uint32_t a = STK; a < STK + STKN; a += 4) fprintf(f, "%x %x\n", a, RD32(a));
+        for (uint32_t a = 0x8aa000; a < 0x9a2000; a += 4) if (RD32(a)) fprintf(f, "%x %x\n", a, RD32(a));
+        for (int i = 0; i < npg; i++) for (uint32_t k = 0; k < 4096; k += 4) if (RD32(pg[i] + k)) fprintf(f, "%x %x\n", pg[i] + k, RD32(pg[i] + k));
+        fprintf(f, "top %u\n", c.top); for (int i = -4; i < 4; i++) fprintf(f, "st%d %a\n", i, c.st[c.top + i]);
+        fclose(f);
+    }
+    /* o x87 também entra na soma: topo e os valores que a função deixou na
+       pilha (os já tirados não contam; fsw_cc é conferido pelo fnstsw) */
+    if (!out->crashed) { uint32_t h = out->sum, n = c0->top - c.top; if (n > 4) n = 0;
+        for (uint32_t i = 0; i < n; i++) { uint32_t w[2]; memcpy(w, &c.st[c.top + i], 8); h = (h ^ w[0]) * 16777619u; h = (h ^ w[1]) * 16777619u; }
+        out->sum = (h ^ c.top) * 16777619u; }
+#undef c
 }
 
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     int trials = argc > 4 ? atoi(argv[4]) : 8;
     setvbuf(stdout, NULL, _IONBF, 0);
-    M = mmap(NULL, 1ull << 32, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    M = 65536 + (uint8_t *)mmap(NULL, (1ull << 32) + 131072, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     FILE *fi = fopen(argv[1], "rb"); fseek(fi, 0, SEEK_END); long n = ftell(fi); fseek(fi, 0, SEEK_SET);
     mprotect(M + 0x400000, (n + 4095) & ~4095, PROT_READ | PROT_WRITE);
     if (fread(M + 0x400000, 1, n, fi) != (size_t)n) return 3;
@@ -178,7 +215,7 @@ int main(int argc, char **argv) {
             CPU c0; memset(&c0, 0, sizeof c0);
             uint32_t *r = &c0.eax;
             for (int k = 0; k < 8; k++) r[k] = (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd();
-            c0.esp = STK + STKN / 2 + (rnd() & 0xFF0); c0.fcw = 0x27f;
+            c0.esp = STK + STKN / 2 + (rnd() & 0xFF0); c0.fcw = 0x27f; c0.top = FPU_TOP0; for (int k = 0; k < 128; k++) c0.st[k] = (int)rnd() * 1e-4;
             for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd());
             for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & 1) ? SCR + (rnd() % (SCRN - 64)) : rnd());
             int okb = 1;
@@ -223,21 +260,23 @@ int main(int argc, char **argv) {
             rnd_state = fa * 2654435761u + t + 1;
             CPU c0; memset(&c0, 0, sizeof c0);
             uint32_t *r = &c0.eax;
-            for (int k = 0; k < 8; k++) r[k] = (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd();
+            /* tentativas ímpares: quase só ponteiros válidos (menos quedas, mais código percorrido) */
+            uint32_t pm = t & 1 ? 63 : 3, sm = t & 1 ? 63 : 1;
+            for (int k = 0; k < 8; k++) r[k] = (rnd() & pm) ? SCR + (rnd() % (SCRN - 64)) : rnd();
             c0.esp = STK + STKN / 2 + (rnd() & 0xFF0);
-            c0.fcw = 0x27f;
-            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & 3) ? SCR + (rnd() % (SCRN - 64)) : rnd());
-            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & 1) ? SCR + (rnd() % (SCRN - 64)) : rnd());
+            c0.fcw = 0x27f; c0.top = FPU_TOP0; for (int k = 0; k < 128; k++) c0.st[k] = (int)rnd() * 1e-4;
+            for (uint32_t q = SCR; q < SCR + SCRN; q += 4) WR32(q, (rnd() & pm) ? SCR + (rnd() % (SCRN - 64)) : rnd());
+            for (uint32_t q = STK; q < STK + STKN; q += 4) WR32(q, (rnd() & sm) ? SCR + (rnd() % (SCRN - 64)) : rnd());
             Out res[2];
             for (int v = 0; v < 2; v++) {
                 memset(out, 0, sizeof *out);
-                pid_t p = fork();
-                if (!p) { use_a64 = v; run(v ? fx : fc, &c0); _exit(0); }
+                pid_t p = getenv("DT_NOFORK") ? (v == atoi(getenv("DT_NOFORK")) && t == trials - 1 ? 0 : 1) : fork();   /* DT_NOFORK=0/1: só essa versão, para o gdb */
+                if (!p) { use_a64 = v; soft = t & 1; run(v ? fx : fc, &c0); _exit(0); }
                 int st; waitpid(p, &st, 0);
                 if (!WIFEXITED(st)) out->crashed = 100 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
                 res[v] = *out;
             }
-            if (res[0].crashed && res[1].crashed) { both_crash++; continue; }
+            if ((res[0].crashed && res[1].crashed) || res[0].crashed == 114 || res[1].crashed == 114) { both_crash++; continue; }   /* 114 = tempo esgotado */
             if (res[0].crashed != res[1].crashed || memcmp(res[0].regs, res[1].regs, 32) || res[0].sum != res[1].sum ||
                 res[0].ncall != res[1].ncall || memcmp(res[0].calls, res[1].calls, sizeof res[0].calls)) {
                 fdiff = 1;

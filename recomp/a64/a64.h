@@ -15,8 +15,10 @@ static inline void a64(Code *c, uint32_t ins) {
 enum { XZR = 31, SP = 31 };
 enum { CC_EQ, CC_NE, CC_HS, CC_LO, CC_MI, CC_PL, CC_VS, CC_VC, CC_HI, CC_LS, CC_GE, CC_LT, CC_GT, CC_LE, CC_AL };
 
-/* mov imediato de 32 bits (movz + movk) */
+/* mov imediato de 32 bits (movz + movk, ou uma só quando dá) */
 static inline void a_movw(Code *c, int rd, uint32_t v) {
+    if (v && !(v & 0xFFFF)) { a64(c, 0x52A00000u | (v >> 16) << 5 | rd); return; }     /* movz wd, hi, lsl 16 */
+    if (!(~v >> 16)) { a64(c, 0x12800000u | (~v & 0xFFFF) << 5 | rd); return; }         /* movn */
     a64(c, 0x52800000u | ((v & 0xFFFF) << 5) | rd);                 /* movz wd, lo */
     if (v >> 16) a64(c, 0x72A00000u | ((v >> 16) << 5) | rd);        /* movk wd, hi, lsl 16 */
 }
@@ -84,6 +86,8 @@ static inline void a_stp_pre(Code *c, int t1, int t2, int n, int imm) { a64(c, 0
 static inline void a_ldp_post(Code *c, int t1, int t2, int n, int imm) { a64(c, 0xA8C00000u | ((imm / 8) & 0x7F) << 15 | t2 << 10 | n << 5 | t1); }
 static inline void a_stp(Code *c, int t1, int t2, int n, int imm) { a64(c, 0xA9000000u | ((imm / 8) & 0x7F) << 15 | t2 << 10 | n << 5 | t1); }
 static inline void a_ldp(Code *c, int t1, int t2, int n, int imm) { a64(c, 0xA9400000u | ((imm / 8) & 0x7F) << 15 | t2 << 10 | n << 5 | t1); }
+static inline void a_stpw(Code *c, int t1, int t2, int n, uint32_t off) { a64(c, 0x29000000u | (off / 4) << 15 | t2 << 10 | n << 5 | t1); }
+static inline void a_ldpw(Code *c, int t1, int t2, int n, uint32_t off) { a64(c, 0x29400000u | (off / 4) << 15 | t2 << 10 | n << 5 | t1); }
 /* desvios (deslocamentos em instruções, resolvidos depois) */
 static inline void a_ret(Code *c) { a64(c, 0xD65F03C0u); }
 static inline void a_blr(Code *c, int n) { a64(c, 0xD63F0000u | n << 5); }

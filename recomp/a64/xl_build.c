@@ -33,8 +33,7 @@ int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt,
     }
     Xl *x = calloc(1, sizeof *x);
     if (xl_init(x, im->mem)) { free(c.isf); free(x); return -1; }
-    x->no_regcache = getenv("XL_NO_REGCACHE") != NULL;   /* diagnóstico */
-    x->no_flagopt = getenv("XL_NO_FLAGOPT") != NULL;
+    x->no_flagopt = getenv("XL_NO_FLAGOPT") != NULL;     /* diagnóstico */
     x->no_x87inline = getenv("XL_NO_X87INLINE") != NULL;
     /* FMOD (fmodex em 0x03000000, fmod_event em 0x03200000) tem threads que
        dependem da ordem de memória do x86 */
@@ -68,7 +67,7 @@ int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt,
     for (int i = 0; i < x->nfuncs; i++) { o->funcs[i].addr = x->funcs[i].addr; o->funcs[i].off = x->funcs[i].off; }
     if (progress) progress(roots->n, roots->n);
     cs_close(&x->cs);
-    free(x->code.p); free(x->funcs); free(x->gfix); free(x->cfix); free(x); free(c.isf);
+    free(x->code.p); free(x->funcs); free(x->eaxm); free(x->cfix); free(x); free(c.isf);
     return 0;
 }
 
@@ -141,7 +140,7 @@ uint32_t xl_cache_id(const char *exe, uint32_t base, const char *an) {
 
 /* funções trocadas pelo runtime (OVERRIDES do gen.py):
    chamadas para elas sempre passam pelo rt_call */
-const uint32_t XL_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x3008fdb, 0x3009083, 0x4e17b0, 0x42af80, 0x3210d00, 0x3209e60, 0x3219c30, 0x3210e40, 0x32144d0, 0x41f350, 0x420790, 0x41ff60, 0x629740, 0x59f880, 0x497a40, 0x497df0, 0x46ab10, 0x4f7b40, 0x5f9930, 0x423060, 0x496ef0, 0 };
+const uint32_t XL_OVR[] = { 0x6950c0, 0x698960, 0x494520, 0x4ca5a0, 0x646750, 0x6476a0, 0x42a790, 0x3008fdb, 0x3009083, 0x4e17b0, 0x42af80, 0x3210d00, 0x3209e60, 0x3219c30, 0x3210e40, 0x32144d0, 0x3206b40, 0x3205eb0, 0x41f350, 0x420790, 0x41ff60, 0x629740, 0x59f880, 0x497a40, 0x497df0, 0x46ab10, 0x4f7b40, 0x5f9930, 0x423060, 0x496ef0, 0 };
 int xl_is_ovr(uint32_t a) { for (int i = 0; XL_OVR[i]; i++) if (XL_OVR[i] == a) return 1; return 0; }
 
 /* tudo de uma vez: lê o exe e a análise, descobre, traduz e grava o cache */

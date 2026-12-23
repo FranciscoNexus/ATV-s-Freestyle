@@ -295,9 +295,9 @@ DEF_CMPXCHG(32, uint32_t, 0xFFFFFFFFu)
     while (!__atomic_compare_exchange_n(_p, &_o, _n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); } while (0)
 
 /* ---------- FPU x87 ---------- */
-#define ST(i) (c->st[(c->top + (i)) & 7u])
-static inline void FPUSH(CPU *c, double v) { c->top = (c->top - 1) & 7u; c->st[c->top] = v; }
-static inline void FPOP(CPU *c) { c->top = (c->top + 1) & 7u; }
+#define ST(i) (c->st[c->top + (i)])
+static inline void FPUSH(CPU *c, double v) { c->st[--c->top] = v; }
+static inline void FPOP(CPU *c) { c->top++; }
 #ifdef ATV_TSO
 static inline double LDF32(uint32_t a) { uint32_t u = RD32(a); float f; memcpy(&f, &u, 4); return f; }
 static inline double LDF64(uint32_t a) { uint64_t u = RD64(a); double d; memcpy(&d, &u, 8); return d; }
@@ -348,7 +348,7 @@ static inline void FCOMI(CPU *c, double a, double b) {
 }
 static inline uint16_t FSW(CPU *c) { return (uint16_t)(c->fsw_cc | ((c->top & 7u) << 11)); }
 static inline void FLDCW(CPU *c, uint16_t v) { c->fcw = v; }
-static inline void FNINIT(CPU *c) { c->fcw = 0x37F; c->fsw_cc = 0; c->top = 0; }
+static inline void FNINIT(CPU *c) { c->fcw = 0x37F; c->fsw_cc = 0; c->top = FPU_TOP0; }
 static inline double FRND(CPU *c, double v) {
     switch ((c->fcw >> 10) & 3) {
     case 0: return nearbyint(v);

@@ -24,13 +24,13 @@ struct Xl {
     uint32_t img_lo, img_hi;                                          /* imagem inteira */
     void *user;
     struct { uint32_t addr, off; } *funcs; int nfuncs, capfuncs;
-    struct { uint32_t at, kind; } *gfix; int ngfix, capgfix;
-    struct { uint32_t at, target; } *cfix; int ncfix, capcfix;       /* chamadas diretas (bl) */
+    struct { uint32_t at, target; } *cfix; int ncfix, capcfix;       /* chamadas diretas (bl) e de cauda (b) */
     int (*is_override)(Xl *, uint32_t);                               /* funções trocadas pelo runtime: sempre via rt_call */
     const char *err; uint32_t err_addr;
     int no_flagopt;                               /* 1 = sempre calcula os flags */
     int no_x87inline;                             /* 1 = x87 sempre pelos helpers */
-    int no_regcache;                              /* 1 = registradores x86 sempre no struct */
+    uint64_t *eaxm;                               /* funções que leem eax na entrada (cache) */
+    int done; uint32_t l_enter, l_disp, l_tr, tab_n, tab_at;   /* xl_link: rotinas comuns e tabela de chamadas indiretas */
     int tso;                                      /* 1 = ordem de memória do x86 (FMOD) */
     unsigned n_unimpl; const char *last_unimpl;   /* instruções que viraram aviso (como no gen.py) */
 };
@@ -38,11 +38,12 @@ struct Xl {
 int xl_init(Xl *x, const uint8_t *mem);
 int xl_func(Xl *x, uint32_t addr, uint32_t maxlen);
 void xl_add_func(Xl *x, uint32_t addr, uint32_t off);
-void xl_add_got_fix(Xl *x, uint32_t at, uint32_t kind);
 /* monta o bloco final: [GOT][código]; devolve o tamanho; got preenchida com ptrs */
 size_t xl_link(Xl *x, uint8_t *out, size_t cap, const uint64_t *got);
-size_t xl_size(const Xl *x);
+size_t xl_size(Xl *x);                 /* fecha o bloco: depois disto não entra mais função */
 size_t xl_code_offset(void);           /* onde começa o código dentro do bloco */
+/* alvos especiais: chamada indireta (alvo em w1) e entrada de fora */
+enum { XL_T_DISP = 1, XL_T_ENTER = 2 };
 void xl_add_call_fix(Xl *x, uint32_t at, uint32_t target);
 /* nomes dos helpers na ordem dos slots (para o runtime preencher a GOT) */
 extern const char *const XL_HELPER_NAMES[16];
@@ -58,7 +59,7 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
 
 /* módulo inteiro (xl_build.c) */
 #define XL_CACHE_VER 1
-#define XL_REV "xl-22"   /* mude quando o tradutor mudar: invalida os caches */
+#define XL_REV "xl-25"   /* mude quando o tradutor mudar: invalida os caches */
 typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
 typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
 int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,

@@ -452,7 +452,9 @@ void F_32144d0_gen(CPU *c);
 void F_32144d0(CPU *c) {
     uint32_t obj = c->ecx;
     uint32_t vt = obj >= 0x10000 ? RD32(obj) : 0;
-    if ((vt == 0x03225b00u || vt < 0x03200000u || vt >= 0x03240000u) && !getenv("ATV_NO_EVCHECK")) {
+    /* só a vtable do evento vivo serve: apagado fica com a da classe base
+       (0x03225b00) ou com restos (0x03220000 no crash de 22/12) */
+    if (vt != 0x03225b0cu && !getenv("ATV_NO_EVCHECK")) {
         static unsigned n;
         if (n < 5 || (n & (n - 1)) == 0)
             diag("som", "parar evento já apagado (objeto 0x%08x, vtable 0x%08x, chamado de 0x%08x); ignorado, vez %u", obj, vt, RD32(c->esp), n + 1);
@@ -462,6 +464,51 @@ void F_32144d0(CPU *c) {
         return;
     }
     F_32144d0_gen(c);
+}
+
+/* Listas circulares do FMOD (nó: próximo, anterior) que terminam quando voltam
+   ao começo. Se um evento é apagado e zerado ainda dentro da lista, o "próximo"
+   vira 0 e o FMOD gira para sempre (tela congelada, 22/12). Fecha a lista no
+   ponto quebrado antes de o FMOD percorrer: só os itens depois dele somem. */
+static void fmod_list_close(uint32_t head, const char *what) {
+    uint32_t n = head;
+    for (int i = 0; i < 65536; i++) {
+        uint32_t nx = RD32(n);
+        if (nx == head) return;
+        if (nx < 0x10000u || nx >= 0xF0000000u || (nx & 3)) {
+            static _Atomic unsigned k; unsigned v = ++k;
+            if (v <= 5 || (v & (v - 1)) == 0) {
+                char w[200]; w[0] = 0; rt_free_who(n, w, sizeof w);
+                diag("som", "lista de %s quebrada (começo 0x%08x, item %d em 0x%08x aponta para 0x%08x); fechada ali, vez %u%s", what, head, i, n, nx, v, w);
+            }
+            WR32(n, head);
+            return;
+        }
+        n = nx;
+    }
+}
+/* cria a instância de um evento: [esp+4] = evento modelo, lista em +0x14c */
+void F_3206b40_gen(CPU *c);
+void F_3206b40(CPU *c) {
+    uint32_t ev = RD32(c->esp + 4);
+    if (ev >= 0x10000u && RD32(c->esp + 8)) fmod_list_close(ev + 0x14c, "camadas do evento");
+    F_3206b40_gen(c);
+}
+/* procura um evento pelo nome: grupo em ecx, subgrupos em [+0x24]+4 (nó =
+   grupo+4) e eventos em +0x30 */
+static void fmod_group_close(uint32_t g, int depth) {
+    if (g < 0x10000u || depth > 8) return;
+    fmod_list_close(g + 0x30, "eventos do grupo");
+    uint32_t sub = RD32(g + 0x24);
+    if (sub < 0x10000u) return;
+    fmod_list_close(sub + 4, "subgrupos");
+    int k = 0;
+    for (uint32_t n = RD32(sub + 4); n != sub + 4 && k < 4096; n = RD32(n), k++) fmod_group_close(n - 4, depth + 1);
+}
+void F_3205eb0_gen(CPU *c);
+void F_3205eb0(CPU *c) {
+    fmod_group_close(c->ecx, 0);
+    F_3205eb0_gen(c);
 }
 
 /* ---------- animações do controle no treino (tutorial) ----------

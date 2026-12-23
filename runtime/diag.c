@@ -179,6 +179,7 @@ static _Unwind_Reason_Code bt_cb(struct _Unwind_Context *ctx, void *arg) {
     return b->n < b->max ? _URC_NO_REASON : _URC_END_OF_STACK;
 }
 int rt_xl_describe(uintptr_t pc, char *out, size_t n) __attribute__((weak));
+void rt_stack_brief(uint32_t esp, char *out, size_t n) __attribute__((weak));
 static void on_fatal(int sig, siginfo_t *si, void *uc) {
     (void)uc;
     if (df) {
@@ -189,6 +190,13 @@ static void on_fatal(int sig, siginfo_t *si, void *uc) {
             char w[160] = "";
             if (rt_xl_describe) rt_xl_describe(pc, w, sizeof w);
             fprintf(df, "    pc %p %s\n", (void *)pc, w);
+            if (w[0]) {   /* registradores x86 dentro do código traduzido (HR em xl.c) e a pilha do jogo */
+                const unsigned long long *r = ((ucontext_t *)uc)->uc_mcontext.regs;
+                fprintf(df, "    x86: eax=%x ecx=%x edx=%x ebx=%x esp=%x ebp=%x esi=%x edi=%x\n", (unsigned)r[23], (unsigned)r[24], (unsigned)r[25],
+                        (unsigned)r[26], (unsigned)r[27], (unsigned)r[28], (unsigned)r[21], (unsigned)r[29]);
+                char st[160] = ""; if (rt_stack_brief) rt_stack_brief((unsigned)r[27], st, sizeof st);
+                fprintf(df, "    pilha:%s\n", st);
+            }
             if (w[0] && getenv("ATV_XL_REGS")) {
                 const unsigned long long *r = ((ucontext_t *)uc)->uc_mcontext.regs;
                 for (int i = 0; i < 31; i++) fprintf(df, "    x%d=%llx%s", i, r[i], i % 4 == 3 ? "\n" : "");

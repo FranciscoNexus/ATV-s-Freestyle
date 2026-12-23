@@ -7,6 +7,9 @@ EXE=$1; AN=$2; GEN=$3; PART=$4; TR=${5:-2}
 R=$(cd "$(dirname "$0")/../.." && pwd); A=$R/recomp/a64
 W=${WORK:-/tmp/p3}; mkdir -p "$W"; cd "$W"
 B=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin; CC="$B/clang --target=aarch64-linux-android30"
+# imagem e lista de funções: iguais para todas as partes (SHARE=pasta para reaproveitar)
+S=${SHARE:-$W}; mkdir -p "$S"
+if [ ! -s "$S/fset.txt" ]; then (cd "$S"
 python3 - "$EXE" "$AN" <<'P'
 import struct, json, sys
 exe = open(sys.argv[1], 'rb').read()
@@ -20,8 +23,10 @@ jt = json.load(open(sys.argv[2]))['jump_tables']
 with open('jt.txt', 'w') as f:
     for k, v in jt.items(): f.write('%x %d %s\n' % (int(k, 16), len(v), ' '.join('%x' % t for t in v)))
 P
-ATV_DUMP_FSET=$W/fset.txt python3 "$R/recomp/gen.py" "$EXE" "$AN" "$W/gen_tmp" >/dev/null 2>&1 || true
-$CC -O1 -fno-strict-aliasing -fwrapv -w -I"$R/runtime" -c "$GEN/part_$PART.c" -o part.o
+ATV_DUMP_FSET=$S/fset.tmp python3 "$R/recomp/gen.py" "$EXE" "$AN" "$S/gen_tmp" >/dev/null 2>&1 || true
+mv fset.tmp fset.txt); fi
+# strict: sem juntar conversões float->double->float, para o NaN sair igual ao do x87
+$CC -O1 -ffp-exception-behavior=strict -fno-strict-aliasing -fwrapv -w -I"$R/runtime" -c "$GEN/part_$PART.c" -o part.o
 $B/llvm-nm -u part.o | awk '$2 ~ /^F_/ {print $2}' | python3 -c "
 import sys
 print('#include \"cpu.h\"')
@@ -37,4 +42,4 @@ print(f'const unsigned g_npart = {len(L)};')" > partfuncs.c
 echo 'void dbg_one(void) {}' > one.c
 $CC -O2 -w -I"$R/runtime" -I"$CSINC" -c stubs.c partfuncs.c one.c "$A/xl.c" "$A/xl_link.c" "$A/helpers.c" "$A/x87_helpers.c" "$A/misc_helpers.c" "$A/difftest.c"
 $CC -static -O2 part.o stubs.o partfuncs.o one.o xl.o xl_link.o helpers.o x87_helpers.o misc_helpers.o difftest.o "$CS" -lm -o difftest
-qemu-aarch64 ./difftest image.bin fset.txt jt.txt "$TR"
+qemu-aarch64 ./difftest "$S/image.bin" "$S/fset.txt" "$S/jt.txt" "$TR"

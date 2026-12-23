@@ -8,13 +8,17 @@ typedef struct CPU {
     /* flags separadas (0 ou 1); pfres guarda o byte baixo do último
        resultado, para calcular a paridade só quando ela é lida */
     uint32_t cf, zf, sf, of, df, pfres;
-    /* FPU x87: pilha de 8 registradores guardada como double */
-    double st[8];
+    /* FPU x87. A pilha de 8 registradores (guardados como double) anda numa
+       faixa maior, sem dar a volta: ST(i) = st[top + i], e o topo vazio é
+       FPU_TOP0. Assim o código traduzido chega em ST(i) com uma instrução só.
+       O rt_call traz o topo de volta para o meio se ele se afastar demais. */
     uint32_t top;
     uint16_t fcw, fsw_cc;
     uint32_t fs_base;
     int thread_id;
+    double st[128];
 } CPU;
+#define FPU_TOP0 64u
 
 typedef void (*GuestFn)(CPU *c);
 typedef struct { uint32_t addr; GuestFn fn; } FuncEntry;
