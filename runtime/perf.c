@@ -42,8 +42,9 @@ static int g_aff = -2;   /* afinidade fixa: -2 não iniciada, -1 desligada, 0 li
 
 static int64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000ll + t.tv_nsec; }
 
-static int big_mask(cpu_set_t *set) {
-    int cap[32], n = 0, mx = 0;
+/* capacidade de cada núcleo e a maior delas; devolve quantos há */
+static int cpu_caps(int cap[32], int *max) {
+    int n = 0, mx = 0;
     for (int i = 0; i < 32; i++) {
         char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
         FILE *f = fopen(p, "r"); cap[i] = 0;
@@ -52,6 +53,11 @@ static int big_mask(cpu_set_t *set) {
         fclose(f); n = i + 1;
         if (cap[i] > mx) mx = cap[i];
     }
+    *max = mx;
+    return n;
+}
+static int big_mask(cpu_set_t *set) {
+    int cap[32], mx, n = cpu_caps(cap, &mx);
     CPU_ZERO(set);
     int cnt = 0;
     for (int i = 0; i < n; i++) if (mx && cap[i] * 2 >= mx) { CPU_SET(i, set); cnt++; }
@@ -128,15 +134,7 @@ static int64_t g_aff_last, g_aff_diag;
 static void aff_init(void) {
     const char *e = getenv("ATV_AFFINITY");
     if (e && *e == '0') { g_aff = -1; return; }
-    int cap[32], n = 0, mx = 0;
-    for (int i = 0; i < 32; i++) {
-        char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
-        FILE *f = fopen(p, "r"); cap[i] = 0;
-        if (!f) continue;
-        if (fscanf(f, "%d", &cap[i]) != 1) cap[i] = 0;
-        fclose(f); n = i + 1;
-        if (cap[i] > mx) mx = cap[i];
-    }
+    int cap[32], mx, n = cpu_caps(cap, &mx);
     g_ncpu = n;
     CPU_ZERO(&g_prime); CPU_ZERO(&g_bigs);
     int np = 0, nb = 0;

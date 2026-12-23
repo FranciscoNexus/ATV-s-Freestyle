@@ -484,7 +484,6 @@ static float g_psc[256][4];            /* o que o jogo pediu */
 static float g_psd[256][4];            /* o que está na placa (com o realce), quando g_psk = 1 */
 static uint8_t g_psk[256];
 static Obj *g_cur_ps;
-extern "C" void rt_set_shadow_boost(float v) { g_shadow_boost.store(v); }
 /* o realce vale só durante a corrida: nos menus a imagem fica original */
 extern "C" int rt_race_state(void);
 static float boost_now(void) {

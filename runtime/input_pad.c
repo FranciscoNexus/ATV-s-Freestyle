@@ -168,10 +168,39 @@ static int absmax(int a, int b) { return (b < 0 ? -b : b) > (a < 0 ? -a : a) ? b
 
 static int16_t clamp16(int v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
 
+/* controle em uso: abre o primeiro que aparecer, larga o que foi desligado */
+static SDL_GameController *pad_open(void) {
+    if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = NULL; }
+    if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
+        if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
+    return pad;
+}
+/* soma o controle ao que já veio do roteiro; eixos como no SDL (Y cresce para baixo). 0 = sem controle */
+static int pad_read(uint16_t *btn, int *lx, int *ly, int *rx, int *ry, int *lt, int *rt) {
+    static const struct { SDL_GameControllerButton s; uint16_t b; } MAP[] = {
+        { SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, B_DOWN },
+        { SDL_CONTROLLER_BUTTON_DPAD_LEFT, B_LEFT }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT },
+        { SDL_CONTROLLER_BUTTON_START, B_START }, { SDL_CONTROLLER_BUTTON_BACK, B_BACK },
+        { SDL_CONTROLLER_BUTTON_LEFTSTICK, B_LTHUMB }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, B_RTHUMB },
+        { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, B_LB }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, B_RB },
+        { SDL_CONTROLLER_BUTTON_A, B_A }, { SDL_CONTROLLER_BUTTON_B, B_B },
+        { SDL_CONTROLLER_BUTTON_X, B_X }, { SDL_CONTROLLER_BUTTON_Y, B_Y } };
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER) || !pad_open()) return 0;
+    for (size_t i = 0; i < sizeof MAP / sizeof MAP[0]; i++)
+        if (SDL_GameControllerGetButton(pad, MAP[i].s)) *btn |= MAP[i].b;
+    *lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+    *ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+    *rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
+    *ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+    int a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7; if (a > *lt) *lt = a;
+    a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7; if (a > *rt) *rt = a;
+    return 1;
+}
+
 /* XINPUT_STATE: DWORD pacote; WORD botões; BYTE LT, RT; SHORT LX, LY, RX, RY */
 static void fill_state(uint32_t p) {
     static uint32_t packet;
-    uint16_t btn = 0; uint8_t lt = 0, rt = 0; int lx = 0, ly = 0, rx = 0, ry = 0;
+    uint16_t btn = 0; int lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
     if (nsteps < 0) parse_script();
     for (int i = 0; i < nsteps; i++)
         if (g_frame >= steps[i].frame && g_frame < steps[i].frame + steps[i].dur) {
@@ -179,28 +208,7 @@ static void fill_state(uint32_t p) {
             if (steps[i].lt) lt = steps[i].lt;
             if (steps[i].rt) rt = steps[i].rt;
         }
-    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER)) {
-        if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
-            if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
-        if (pad) {
-            static const struct { SDL_GameControllerButton s; uint16_t b; } MAP[] = {
-                { SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, B_DOWN },
-                { SDL_CONTROLLER_BUTTON_DPAD_LEFT, B_LEFT }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT },
-                { SDL_CONTROLLER_BUTTON_START, B_START }, { SDL_CONTROLLER_BUTTON_BACK, B_BACK },
-                { SDL_CONTROLLER_BUTTON_LEFTSTICK, B_LTHUMB }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, B_RTHUMB },
-                { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, B_LB }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, B_RB },
-                { SDL_CONTROLLER_BUTTON_A, B_A }, { SDL_CONTROLLER_BUTTON_B, B_B },
-                { SDL_CONTROLLER_BUTTON_X, B_X }, { SDL_CONTROLLER_BUTTON_Y, B_Y } };
-            for (size_t i = 0; i < sizeof MAP / sizeof MAP[0]; i++)
-                if (SDL_GameControllerGetButton(pad, MAP[i].s)) btn |= MAP[i].b;
-            lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-            ly = -SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-            rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
-            ry = -SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
-            int a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7; if (a > lt) lt = (uint8_t)a;
-            a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7; if (a > rt) rt = (uint8_t)a;
-        }
-    }
+    if (pad_read(&btn, &lx, &ly, &rx, &ry, &lt, &rt)) { ly = -ly; ry = -ry; }   /* no XInput o Y cresce para cima */
     if (SDL_WasInit(SDL_INIT_VIDEO)) {
         const Uint8 *k = SDL_GetKeyboardState(NULL);
         if (k[SDL_SCANCODE_UP]) ly = 32767;
@@ -225,11 +233,11 @@ static void fill_state(uint32_t p) {
       btn |= (uint16_t)tb;
       lx = absmax(lx, t_lx); ly = absmax(ly, -t_ly);
       rx = absmax(rx, t_rx); ry = absmax(ry, -t_ry);
-      if (t_lt > lt) lt = (uint8_t)t_lt;
-      if (t_rt > rt) rt = (uint8_t)t_rt; }
+      if (t_lt > lt) lt = t_lt;
+      if (t_rt > rt) rt = t_rt; }
     if (menu_step()) { btn = 0; lt = rt = 0; lx = ly = rx = ry = 0; }
     WR32(p, ++packet);
-    WR16(p + 4, btn); WR8(p + 6, lt); WR8(p + 7, rt);
+    WR16(p + 4, btn); WR8(p + 6, (uint8_t)lt); WR8(p + 7, (uint8_t)rt);
     WR16(p + 8, (uint16_t)clamp16(lx)); WR16(p + 10, (uint16_t)clamp16(ly));
     WR16(p + 12, (uint16_t)clamp16(rx)); WR16(p + 14, (uint16_t)clamp16(ry));
 }
@@ -290,10 +298,7 @@ static uint8_t dik_from_name(const char *name) {
    olhar (teclado numérico), L3 = preload (Ctrl), Select = Esc. Start congela. */
 static void pad_real_keys(uint8_t *keys) {
     if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) return;
-    if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
-        if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
-    if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = NULL; }
-    if (!pad) return;
+    if (!pad_open()) return;
 #define BT(x) SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_##x)
 #define AX(x) SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_##x)
     /* Agora o jogo reconhece o controle como Xbox 360 e usa o mapeamento
@@ -423,29 +428,7 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
             if (steps[i].lx) lx = steps[i].lx;
             if (steps[i].ly) ly = steps[i].ly;
         }
-    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER)) {
-        if (!pad) for (int i = 0; i < SDL_NumJoysticks(); i++)
-            if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i))) break;
-        if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = NULL; }
-        if (pad) {
-            static const struct { SDL_GameControllerButton s; uint16_t b; } MAP[] = {
-                { SDL_CONTROLLER_BUTTON_DPAD_UP, B_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, B_DOWN },
-                { SDL_CONTROLLER_BUTTON_DPAD_LEFT, B_LEFT }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, B_RIGHT },
-                { SDL_CONTROLLER_BUTTON_START, B_START }, { SDL_CONTROLLER_BUTTON_BACK, B_BACK },
-                { SDL_CONTROLLER_BUTTON_LEFTSTICK, B_LTHUMB }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, B_RTHUMB },
-                { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, B_LB }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, B_RB },
-                { SDL_CONTROLLER_BUTTON_A, B_A }, { SDL_CONTROLLER_BUTTON_B, B_B },
-                { SDL_CONTROLLER_BUTTON_X, B_X }, { SDL_CONTROLLER_BUTTON_Y, B_Y } };
-            for (size_t i = 0; i < sizeof MAP / sizeof MAP[0]; i++)
-                if (SDL_GameControllerGetButton(pad, MAP[i].s)) b |= MAP[i].b;
-            lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-            ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-            rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
-            ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
-            int a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7; if (a > lt) lt = a;
-            a = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7; if (a > rt) rt = a;
-        }
-    }
+    pad_read(&b, &lx, &ly, &rx, &ry, &lt, &rt);
     b |= (uint16_t)(t_btn & ~B_START);
     lx = absmax(lx, t_lx); ly = absmax(ly, t_ly);
     rx = absmax(rx, t_rx); ry = absmax(ry, t_ry);
