@@ -136,7 +136,7 @@ void diag_open(const char *dir) {
     fprintf(df, "ATV's Freestyle - log de diagnóstico - %s\n", ts);
     fprintf(df, "(tempo em segundos desde a abertura; q = quadro)\n");
     struct sigaction sa; memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = on_fatal; sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
+    sa.sa_sigaction = on_fatal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     static char altstack[65536];
     stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0 };
     sigaltstack(&ss, NULL);
@@ -180,8 +180,21 @@ static _Unwind_Reason_Code bt_cb(struct _Unwind_Context *ctx, void *arg) {
 }
 int rt_xl_describe(uintptr_t pc, char *out, size_t n) __attribute__((weak));
 void rt_stack_brief(uint32_t esp, char *out, size_t n) __attribute__((weak));
+int rt_page_trap(void *addr, uint64_t pc, uint64_t lr, const uint64_t *x) __attribute__((weak));
 static void on_fatal(int sig, siginfo_t *si, void *uc) {
     (void)uc;
+    if (sig == SIGSEGV && rt_page_trap && si) {      /* escrita em memória já devolvida: anota e segue (rt.c) */
+        int e = errno;
+#if defined(__aarch64__)
+        const mcontext_t *mc = &((ucontext_t *)uc)->uc_mcontext;
+        int ok = rt_page_trap(si->si_addr, mc->pc, mc->regs[30], (const uint64_t *)mc->regs);
+#else
+        int ok = rt_page_trap(si->si_addr, 0, 0, NULL);
+#endif
+        errno = e;
+        if (ok) return;
+    }
+    signal(sig, SIG_DFL);
     if (df) {
         fprintf(df, "%8.2f q%-6u [falha] sinal %d em %p\n", now_s(), &g_frame ? g_frame : 0, sig, si ? si->si_addr : 0);
 #if defined(__aarch64__)

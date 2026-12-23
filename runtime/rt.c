@@ -59,6 +59,38 @@ static uint32_t pg_len[PG_N]; /* em páginas, no índice inicial de cada região
 static uint32_t pg_hint, pg_inuse, pg_peak;
 static pthread_mutex_t heap_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/* ---- memória devolvida (quarentena) ----
+   Regiões devolvidas ficam um tempo de quarentena antes de voltar ao uso. No
+   Windows o espaço liberado raramente é reaproveitado na hora; aqui era, e um
+   acesso tardio do jogo a um bloco grande já liberado zerava objetos novos
+   colocados nas mesmas páginas (ex.: texturas do Direct3D, sons do FMOD). As
+   mais novas guardam o conteúdo; das mais antigas só o endereço fica reservado
+   (a memória volta para o sistema). */
+#define PQ_N 8192
+#define PQ_HOT_PAGES 2048u  /* 128 MB com o conteúdo */
+#define PQ_MAX_PAGES 6144u  /* 384 MB de endereços */
+static uint32_t pq_st[PQ_N], pq_head, pq_count, pq_pages, pq_hot, pq_hot_pages;   /* as pq_hot mais novas ainda têm conteúdo */
+static void pg_trap(uint32_t a, uint32_t len, int on);
+static void pg_release_locked(uint32_t st) {
+    uint32_t n = pg_len[st];
+    memset(pg_used + st, 0, n);
+    pg_len[st] = 0;
+    pg_inuse -= n;
+    if (st < pg_hint) pg_hint = st;
+}
+static void pq_cool_locked(void) {      /* a mais velha com conteúdo perde o conteúdo */
+    uint32_t o = pq_st[(pq_head + PQ_N - pq_hot) % PQ_N];
+    pq_hot--; pq_hot_pages -= pg_len[o];
+    madvise(M + HEAP_BASE + ((size_t)o << PG_SHIFT), (size_t)pg_len[o] << PG_SHIFT, MADV_DONTNEED);
+}
+static void pq_drop_locked(void) {      /* a mais velha volta ao uso */
+    uint32_t o = pq_st[(pq_head + PQ_N - pq_count) % PQ_N];
+    if (pq_hot == pq_count) { pq_hot--; pq_hot_pages -= pg_len[o]; }
+    pq_count--; pq_pages -= pg_len[o];
+    pg_trap(HEAP_BASE + (o << PG_SHIFT), pg_len[o] << PG_SHIFT, 0);
+    pg_release_locked(o);
+}
+
 static uint32_t pg_alloc_locked(uint32_t size) {
     uint32_t n = (size + (1u << PG_SHIFT) - 1) >> PG_SHIFT;
     if (!n) n = 1;
@@ -76,6 +108,7 @@ static uint32_t pg_alloc_locked(uint32_t size) {
             }
         }
     }
+    if (pq_count) { while (pq_count) pq_drop_locked(); return pg_alloc_locked(size); }
     fprintf(stderr, "sem memória do convidado (pedido %u KB, em uso %u MB, pico %u MB)\n",
             size >> 10, pg_inuse >> 4, pg_peak >> 4);
     exit(3);
@@ -88,34 +121,91 @@ uint32_t rt_valloc(uint32_t size) {
     memset(M + a, 0, (size_t)pg_len[(a - HEAP_BASE) >> PG_SHIFT] << PG_SHIFT);
     return a;
 }
-/* Regiões devolvidas ficam um tempo de quarentena antes de voltar ao uso.
-   No Windows o espaço liberado raramente é reaproveitado na hora; aqui era,
-   e um acesso tardio do jogo a um bloco grande já liberado zerava objetos
-   novos colocados nas mesmas páginas (ex.: texturas do Direct3D). */
-#define PQ_N 1024
-#define PQ_MAX_PAGES 2048u /* 128 MB */
-static uint32_t pq_st[PQ_N], pq_head, pq_count, pq_pages;
-static void pg_release_locked(uint32_t st) {
-    uint32_t n = pg_len[st];
-    memset(pg_used + st, 0, n);
-    pg_len[st] = 0;
-    pg_inuse -= n;
-    if (st < pg_hint) pg_hint = st;
-}
+static uint32_t vf_n, vf_pages;          /* regiões devolvidas desde o último resumo */
 void rt_vfree(uint32_t a) {
     if (a < HEAP_BASE || a >= HEAP_END || (a & ((1u << PG_SHIFT) - 1))) return;
     uint32_t st = (a - HEAP_BASE) >> PG_SHIFT;
     pthread_mutex_lock(&heap_mu);
     uint32_t n = pg_len[st];
     if (n && pg_used[st] == 1) {
+        vf_n++; vf_pages += n;
         pg_used[st] = 2; /* em quarentena: ainda ocupada, não libera de novo */
-        while (pq_count == PQ_N || (pq_count && pq_pages + n > PQ_MAX_PAGES)) {
-            uint32_t o = pq_st[(pq_head + PQ_N - pq_count) % PQ_N];
-            pq_count--; pq_pages -= pg_len[o];
-            pg_used[o] = 1; pg_release_locked(o);
-        }
-        pq_st[pq_head] = st; pq_head = (pq_head + 1) % PQ_N; pq_count++; pq_pages += n;
+        while (pq_count == PQ_N || (pq_count && pq_pages + n > PQ_MAX_PAGES)) pq_drop_locked();
+        while (pq_hot && pq_hot_pages + n > PQ_HOT_PAGES) pq_cool_locked();
+        pq_st[pq_head] = st; pq_head = (pq_head + 1) % PQ_N; pq_count++; pq_pages += n; pq_hot++; pq_hot_pages += n;
+        pg_trap(a, n << PG_SHIFT, 1);
     }
+    pthread_mutex_unlock(&heap_mu);
+}
+
+/* ---- quem escreve em memória já devolvida? ----
+   Enquanto um bloco de 4 KB ou mais está na quarentena, as páginas dele ficam
+   só para leitura. Uma escrita tardia cai em rt_page_trap (chamado pelo
+   tratador de falhas do diag): anota quem foi e quem tinha devolvido, solta as
+   páginas e a escrita segue, sem prejuízo, porque o bloco ainda está parado. É
+   assim que se acha quem zera os objetos do som. No máximo 512 proteções a cada
+   0,25 s, para um pico de liberações não custar quadro. */
+static _Atomic unsigned trap_n;
+static uint8_t trap_map[((HEAP_END - HEAP_BASE) >> 12) / 8];   /* 1 bit por página de 4 KB protegida */
+static int trap_ok = -1, trap_live;
+static void trap_bits(uint32_t p, uint32_t n, int on) {
+    for (uint32_t i = p; i < p + n; i++) if (on) __atomic_fetch_or(&trap_map[i >> 3], 1u << (i & 7), __ATOMIC_RELAXED);
+                                         else __atomic_fetch_and(&trap_map[i >> 3], (uint8_t)~(1u << (i & 7)), __ATOMIC_RELAXED);
+}
+static int trap_on(uint32_t p) { return __atomic_load_n(&trap_map[p >> 3], __ATOMIC_RELAXED) >> (p & 7) & 1; }
+static void pg_trap(uint32_t a, uint32_t len, int on) {
+    if (trap_ok < 0) trap_ok = sysconf(_SC_PAGESIZE) == 4096 && !getenv("ATV_NO_PGTRAP");
+    if (!trap_ok || !M || a < HEAP_BASE || a >= HEAP_END) return;
+    uint32_t p = (a - HEAP_BASE) >> 12, n = len >> 12;
+    if (on) {
+        static uint64_t t0; static unsigned used;
+        uint64_t t = rt_mono_ns();
+        if (t - t0 > 250000000u) { t0 = t; used = 0; }
+        if (used >= 512 || trap_live >= 6000) return;     /* cada proteção divide o mapa de memória; o sistema aceita 65 mil pedaços */
+        used++; trap_live++;
+        trap_bits(p, n, 1);
+        mprotect(M + a, len, PROT_READ);
+    } else {
+        int any = 0; for (uint32_t i = p; i < p + n && !any; i++) any = trap_on(i);
+        if (!any) return;                                 /* nunca protegido, ou já solto por inteiro */
+        mprotect(M + a, len, PROT_READ | PROT_WRITE);
+        trap_bits(p, n, 0); if (trap_live) trap_live--;
+    }
+}
+/* o sistema também não escreve nessas páginas: solta antes de um fread */
+void rt_page_open(uint32_t a, uint32_t len) {
+    if (a < HEAP_BASE || a >= HEAP_END || len > HEAP_END - a) return;
+    for (uint32_t p = (a - HEAP_BASE) >> 12, e = (a - HEAP_BASE + len + 4095) >> 12; p < e; p++)
+        if (trap_on(p)) { mprotect(M + HEAP_BASE + ((size_t)p << 12), 4096, PROT_READ | PROT_WRITE); trap_bits(p, 1, 0); }
+}
+int rt_xl_describe(uintptr_t pc, char *out, size_t n) __attribute__((weak));
+void rt_stack_brief(uint32_t esp, char *out, size_t n);
+int rt_page_trap(void *addr, uint64_t pc, uint64_t lr, const uint64_t *x) {
+    uint64_t g = (uint64_t)((uint8_t *)addr - M);
+    if (!M || g < HEAP_BASE || g >= HEAP_END) return 0;
+    uint32_t a = (uint32_t)g, p = (a - HEAP_BASE) >> 12;
+    static _Atomic unsigned races;
+    if (!trap_on(p)) return races++ < 100000 && mprotect(M + (a & ~4095u), 4096, PROT_READ | PROT_WRITE) == 0;   /* outra thread acabou de soltar */
+    mprotect(M + (a & ~4095u), 4096, PROT_READ | PROT_WRITE);
+    trap_bits(p, 1, 0);
+    unsigned k = trap_n++;
+    if (k < 40 || (k & (k - 1)) == 0) {
+        char st[128], who[256], fn[160]; st[0] = who[0] = fn[0] = 0;
+        uint32_t start = a & ~4095u;
+        if (rt_xl_describe) rt_xl_describe((uintptr_t)pc, fn, sizeof fn);
+        if (fn[0] && x) rt_stack_brief((uint32_t)x[27], st, sizeof st);      /* esp do jogo fica em w27 */
+        for (int i = 0; i < 16 && !rt_free_who(start + 8, who, sizeof who) && !rt_free_who(start + 16, who, sizeof who); i++) start -= 4096;
+        diag("memória", "escrita em memória já devolvida: 0x%08x, de %s (host %llx, volta %llx) | pilha:%s%s | vez %u", a, fn[0] ? fn : "runtime",
+             (unsigned long long)pc, (unsigned long long)lr, st, who, k + 1);
+    }
+    return 1;
+}
+
+void rt_heap_brief(char *out, size_t n) {
+    pthread_mutex_lock(&heap_mu);
+    snprintf(out, n, "em uso %u MB (pico %u), devolvidos desde o último aviso: %u blocos grandes, %u MB; escritas tardias até agora: %u",
+             (pg_inuse - pq_pages) >> 4, pg_peak >> 4, vf_n, vf_pages >> 4, trap_n);
+    vf_n = vf_pages = 0;
     pthread_mutex_unlock(&heap_mu);
 }
 
@@ -164,9 +254,11 @@ void rt_free(uint32_t p) {
     WR32(blk, cls | 0x100);
     uint32_t old = quar[quar_pos];
     quar[quar_pos] = blk;
+    if (cls >= 12) pg_trap(blk, 1u << cls, 1);
     quar_pos = (quar_pos + 1) % QUAR;
     if (old) {
         uint32_t oc = RD32(old) & 0xFF;
+        if (oc >= 12) pg_trap(old, 1u << oc, 0);
         WR32(old + 4, freelist[oc]);
         freelist[oc] = old;
     }
@@ -297,7 +389,7 @@ static uint32_t fw_hash(uint32_t p) { return ((p >> 3) * 0x9E3779B1u) >> 17; }
 void rt_free_note(CPU *c, uint32_t p) {
     if (!p) return;
     uint32_t ra0 = RD32(c->esp);
-    if (ra0 < 0x03000000u || ra0 >= 0x03300000u) return;
+    if ((ra0 < 0x03000000u || ra0 >= 0x03300000u) && RD32(p - 4) < 4000) return;   /* do jogo, só blocos grandes */
     static int off = -1;
     if (__builtin_expect(off < 0, 0)) off = getenv("ATV_NO_FREEWHO") != NULL;
     if (off) return;

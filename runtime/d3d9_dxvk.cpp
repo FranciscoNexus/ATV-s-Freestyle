@@ -995,6 +995,7 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
                      ft, w[RT_W_PRESENT], w[RT_W_CS], w[RT_W_FMODLOCK], w[RT_W_WAIT], w[RT_W_SLEEP], w[RT_W_DISK], ft > 0 ? 100.0 * tot / ft : 0.0, w[RT_W_FMODCALL], top[0] ? top : "-", wtop[0] ? wtop : "-");
                 char cp[200]; rt_bufcopy_top(cp, sizeof cp, (unsigned)nf);
                 diag("copia", "modelos 3D gravados na memória de vídeo: %s", cp);
+                char hp[200]; rt_heap_brief(hp, sizeof hp); diag("memória", "%s", hp);
             }
             last = now; lastf = g_frame;
         }

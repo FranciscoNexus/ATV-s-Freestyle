@@ -753,6 +753,7 @@ static size_t file_io(CPU *c, int wr) {
     pthread_mutex_lock(&h->mu);
     if (ov) fseeko(h->f, (off_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)), SEEK_SET);
     else if (wr) fseeko(h->f, 0, SEEK_CUR); /* troca leitura->escrita no mesmo FILE */
+    if (!wr) rt_page_open(ARG(1), ARG(2));
     size_t n = wr ? fwrite(M + ARG(1), 1, ARG(2), h->f) : fread(M + ARG(1), 1, ARG(2), h->f);
     if (!wr && n < ARG(2)) clearerr(h->f);
     if (wr && ov) fflush(h->f);
@@ -1287,7 +1288,7 @@ static void c_fclose(CPU *c) {
     if (f && g >= HEAP_BASE) { fclose(f); gfiles[RD32(g + 8)] = NULL; rt_free(g); }
     RET_C(0);
 }
-static void c_fread(CPU *c) { FILE *f = gfile(ARG(3)); RET_C(f ? fread(M + ARG(0), ARG(1), ARG(2), f) : 0); }
+static void c_fread(CPU *c) { FILE *f = gfile(ARG(3)); if (f) rt_page_open(ARG(0), ARG(1) * ARG(2)); RET_C(f ? fread(M + ARG(0), ARG(1), ARG(2), f) : 0); }
 static void c_fwrite(CPU *c) { FILE *f = gfile(ARG(3)); RET_C(f ? fwrite(M + ARG(0), ARG(1), ARG(2), f) : 0); }
 static void c_fseek(CPU *c) { FILE *f = gfile(ARG(0)); RET_C(f ? (uint32_t)fseek(f, (int32_t)ARG(1), (int)ARG(2)) : 0xFFFFFFFFu); }
 static void c_ftell(CPU *c) { FILE *f = gfile(ARG(0)); RET_C(f ? (uint32_t)ftell(f) : 0xFFFFFFFFu); }
