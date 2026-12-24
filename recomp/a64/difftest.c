@@ -27,6 +27,22 @@ extern const unsigned g_npart;
 static uint8_t *isf;   /* bitmap de inícios de função */
 static int is_func(Xl *x, uint32_t a) { (void)x; return (isf[a >> 3] >> (a & 7)) & 1; }
 
+/* módulo testado: o Pure.exe ou, com DT_BASE=<hex>, a DLL daquele endereço (faixas lidas do cabeçalho PE) */
+static uint32_t g_base = 0x400000, g_code[2][2] = { { 0x401000, 0x401000 + 0x3e4e04 }, { 0x9d3000, 0x9d3000 + 0x46990 } }, g_data[4][2] = { { 0x8aa000, 0x9a2000 } };
+static int g_ncode = 2, g_ndata = 1;
+static uint32_t g_flim(uint32_t a, uint32_t lim) {      /* até onde a função pode ir */
+    uint32_t e = g_base == 0x400000 ? 0x7e5000 : g_code[0][1];
+    return a + lim > e ? e - a : lim;
+}
+static void read_pe(void) {
+    uint32_t pe = g_base + RD32(g_base + 0x3c), n = RD16(pe + 6), s = pe + 24 + RD16(pe + 20); g_ncode = g_ndata = 0;
+    for (; n--; s += 40) {
+        uint32_t lo = g_base + RD32(s + 12), hi = lo + RD32(s + 8), fl = RD32(s + 36);
+        if ((fl & 0x20000000u) && g_ncode < 2) { g_code[g_ncode][0] = lo; g_code[g_ncode++][1] = hi; }
+        if ((fl & 0x80000000u) && g_ndata < 4) { g_data[g_ndata][0] = lo; g_data[g_ndata++][1] = hi & ~3u; }
+    }
+}
+
 /* ---------- chamadas: as da parte rodam de verdade, as outras viram registro ---------- */
 #define SCR 0x20000000u
 #define SCRN 0x10000u
@@ -38,8 +54,17 @@ static sigjmp_buf jb;
 static int use_a64;
 static uint8_t *blob;
 
+/* as três entradas do _ftol2, em qualquer módulo (mesma assinatura de is_ftol2 em xl.c) */
+static int is_ftol(uint32_t t) {
+    static const uint8_t SIG[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x20, 0x83, 0xE4, 0xF0, 0xD9, 0xC0, 0xD9, 0x54, 0x24, 0x18 };
+    if (t < g_code[0][0] || t + 64 > g_code[0][1]) return 0;
+    const uint8_t *p = M + t;
+    if (p[0] == 0x83 && p[1] == 0x3D && !p[6] && p[7] == 0x74) p += 9 + (int8_t)p[8];
+    return !memcmp(p, SIG, sizeof SIG);
+}
+
 static void rec(CPU *c, uint32_t t) {
-    if (t == 0x7aa2e6 || t == 0x7aa2cc || t == 0x7aa2b0) {      /* _ftol2: o tradutor embute; a versão em C faz a conta aqui */
+    if (is_ftol(t)) {      /* _ftol2: o tradutor embute; a versão em C faz a conta aqui */
         double v = c->st[c->top++];
         uint64_t q = v >= -9223372036854775808.0 && v < 9223372036854775808.0 ? (uint64_t)(int64_t)v : 1ull << 63;
         c->eax = (uint32_t)q; c->edx = (uint32_t)(q >> 32); c->esp += 4; return;
@@ -115,7 +140,7 @@ static uint32_t sum_mem(void) {
     uint32_t h = 2166136261u;
     for (uint32_t a = SCR; a < SCR + SCRN; a += 4) h = (h ^ RD32(a)) * 16777619u;
     for (uint32_t a = STK; a < STK + STKN; a += 4) h = (h ^ RD32(a)) * 16777619u;
-    for (uint32_t a = 0x8aa000; a < 0x9a2000; a += 4) h = (h ^ RD32(a)) * 16777619u; /* .data */
+    for (int i = 0; i < g_ndata; i++) for (uint32_t a = g_data[i][0]; a < g_data[i][1]; a += 4) h = (h ^ RD32(a)) * 16777619u;
     for (int i = 0; i < npg; i++) {      /* a ordem das páginas não importa */
         uint32_t g = pg[i] * 2654435761u, nz = 0; for (uint32_t k = 0; k < 4096; k += 4) { nz |= RD32(pg[i] + k); g = (g ^ RD32(pg[i] + k)) * 16777619u; }
         if (nz) h += g;                  /* só lida: uma das versões pode nem ter lido */
@@ -145,7 +170,7 @@ static void run(GuestFn f, const CPU *c0) {
         char p[256]; snprintf(p, sizeof p, "%s.%d", getenv("DT_DUMP"), use_a64); FILE *f = fopen(p, "w");
         for (uint32_t a = SCR; a < SCR + SCRN; a += 4) fprintf(f, "%x %x\n", a, RD32(a));
         for (uint32_t a = STK; a < STK + STKN; a += 4) fprintf(f, "%x %x\n", a, RD32(a));
-        for (uint32_t a = 0x8aa000; a < 0x9a2000; a += 4) if (RD32(a)) fprintf(f, "%x %x\n", a, RD32(a));
+        for (int i = 0; i < g_ndata; i++) for (uint32_t a = g_data[i][0]; a < g_data[i][1]; a += 4) if (RD32(a)) fprintf(f, "%x %x\n", a, RD32(a));
         for (int i = 0; i < npg; i++) for (uint32_t k = 0; k < 4096; k += 4) if (RD32(pg[i] + k)) fprintf(f, "%x %x\n", pg[i] + k, RD32(pg[i] + k));
         fprintf(f, "top %u\n", c.top); for (int i = -4; i < 4; i++) fprintf(f, "st%d %a\n", i, c.st[c.top + i]);
         fclose(f);
@@ -164,9 +189,10 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     M = (uint8_t *)(((uintptr_t)mmap(NULL, (2ull << 32) + 131072, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) + 65536 + 0xFFFFFFFFull) & ~0xFFFFFFFFull);   /* múltiplo de 4 GB, como no jogo */
     FILE *fi = fopen(argv[1], "rb"); fseek(fi, 0, SEEK_END); long n = ftell(fi); fseek(fi, 0, SEEK_SET);
-    mprotect(M + 0x400000, (n + 4095) & ~4095, PROT_READ | PROT_WRITE);
-    if (fread(M + 0x400000, 1, n, fi) != (size_t)n) return 3;
-    fclose(fi);
+    if (getenv("DT_BASE")) g_base = (uint32_t)strtoul(getenv("DT_BASE"), 0, 16);
+    mprotect(M + g_base, (n + 4095) & ~4095, PROT_READ | PROT_WRITE);
+    if (fread(M + g_base, 1, n, fi) != (size_t)n) return 3;
+    fclose(fi); if (g_base != 0x400000) read_pe();
     mprotect(M + SCR, SCRN, PROT_READ | PROT_WRITE);
     mprotect(M + STK, STKN, PROT_READ | PROT_WRITE);
     isf = calloc(1u << 29, 1);
@@ -176,16 +202,17 @@ int main(int argc, char **argv) {
     out = mmap(NULL, 2 * sizeof(Out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
     xl_init(&X, M); X.is_func = is_func; X.tso = getenv("XL_TSO") != NULL; X.keep_ra = 1;
-    X.code_lo[0] = 0x401000; X.code_hi[0] = 0x401000 + 0x3e4e04; X.code_lo[1] = 0x9d3000; X.code_hi[1] = 0x9d3000 + 0x46990; X.ncode = 2; X.img_lo = 0x400000; X.img_hi = 0x400000 + (uint32_t)n;
+    for (int i = 0; i < g_ncode; i++) { X.code_lo[i] = g_code[i][0]; X.code_hi[i] = g_code[i][1]; }
+    X.ncode = g_ncode; X.img_lo = g_base; X.img_hi = g_base + (uint32_t)n;
     X.jt = jt_lookup; load_jt(argv[3]);
     /* traduz as funções da parte */
     int ok = 0, bad = 0;
     static int nerr[64]; static const char *errs[64]; int ne = 0;
     for (unsigned i = 0; i < g_npart; i++) {
         uint32_t fa = g_part[i].addr;
-        uint32_t lim = 0x2000; if (fa + lim > 0x7e5000) lim = 0x7e5000 - fa;
+        uint32_t lim = g_flim(fa, 0x2000);
         int r = xl_func(&X, fa, lim);
-        if (r && X.err && !strcmp(X.err, "função longa demais")) { X.err = NULL; lim = 0x20000; if (fa + lim > 0x7e5000) lim = 0x7e5000 - fa; r = xl_func(&X, fa, lim); }
+        if (r && X.err && !strcmp(X.err, "função longa demais")) { X.err = NULL; lim = g_flim(fa, 0x20000); r = xl_func(&X, fa, lim); }
         if (r == 0) ok++;
         else {
             bad++; int k; for (k = 0; k < ne; k++) if (errs[k] == X.err) break;
