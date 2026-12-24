@@ -19,7 +19,7 @@ index bbfaee0..68c897d 100644
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index c451009..8b4b3a4 100644
+index c451009..b100a5a 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
 @@ -1660,9 +1660,9 @@ namespace dxvk {
@@ -79,7 +79,30 @@ index c451009..8b4b3a4 100644
  
      return D3D_OK;
    }
-@@ -7573,12 +7592,40 @@ namespace dxvk {
+@@ -5737,16 +5756,20 @@ namespace dxvk {
+   }
+ 
+ 
+-  void D3D9DeviceEx::EmitCsChunk(DxvkCsChunkRef&& chunk) {
++  void D3D9DeviceEx::EmitCsChunk(DxvkCsChunkRef&& chunk, bool lazy) {
+     // Flush init commands so that the CS thread
+     // can processe them before the first use.
+     m_initializer->FlushCsChunk();
+ 
+-    m_csSeqNum = m_csThread.dispatchChunk(std::move(chunk));
++    m_csSeqNum = m_csThread.dispatchChunk(std::move(chunk), lazy);
+   }
+ 
+ 
+   void D3D9DeviceEx::ConsiderFlush(GpuFlushType FlushType) {
++    // This hint comes from code that polls the GPU for completion
++    if (FlushType == GpuFlushType::ImplicitSynchronization)
++      m_csThread.kick();
++
+     uint64_t chunkId = GetCurrentSequenceNumber();
+     uint64_t submissionId = m_submissionFence->value();
+ 
+@@ -7573,12 +7596,40 @@ namespace dxvk {
        if (UseProgrammableVS())
          vertexShader = m_state.vertexShader;
  
@@ -121,7 +144,7 @@ index c451009..8b4b3a4 100644
        ] (DxvkContext* ctx) {
          cIaState.streamsInstanced = cStreamsInstanced;
          cIaState.streamsUsed      = 0;
-@@ -7614,6 +7661,22 @@ namespace dxvk {
+@@ -7614,6 +7665,22 @@ namespace dxvk {
                attrib.binding = uint32_t(element.Stream);
                attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
                attrib.offset  = element.Offset;
@@ -144,7 +167,7 @@ index c451009..8b4b3a4 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
-@@ -7791,6 +7854,23 @@ namespace dxvk {
+@@ -7791,6 +7858,23 @@ namespace dxvk {
  
      D3D9ConstantSets& constSet = m_consts[ProgramType];
  
@@ -169,7 +192,7 @@ index c451009..8b4b3a4 100644
        constSet.maxChangedConstF = std::max(constSet.maxChangedConstF, StartRegister + Count);
      } else if constexpr (ConstantType == D3D9ConstantType::Int && ProgramType == DxsoProgramType::VertexShader) {
 diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
-index d1dfd39..7598052 100644
+index d1dfd39..aaa1f6d 100644
 --- a/src/d3d9/d3d9_device.h
 +++ b/src/d3d9/d3d9_device.h
 @@ -1014,6 +1014,11 @@ namespace dxvk {
@@ -184,6 +207,31 @@ index d1dfd39..7598052 100644
      const D3D9Options* GetOptions() const {
        return &m_d3d9Options;
      }
+@@ -1180,7 +1185,7 @@ namespace dxvk {
+     template<bool AllowFlush = true, typename Cmd>
+     void EmitCs(Cmd&& command) {
+       if (unlikely(!m_csChunk->push(command))) {
+-        EmitCsChunk(std::move(m_csChunk));
++        EmitCsChunk(std::move(m_csChunk), true);
+         m_csChunk = AllocCsChunk();
+ 
+         if constexpr (AllowFlush)
+@@ -1190,12 +1195,14 @@ namespace dxvk {
+       }
+     }
+ 
+-    void EmitCsChunk(DxvkCsChunkRef&& chunk);
++    void EmitCsChunk(DxvkCsChunkRef&& chunk, bool lazy = false);
+ 
+     void FlushCsChunk() {
+       if (likely(!m_csChunk->empty())) {
+         EmitCsChunk(std::move(m_csChunk));
+         m_csChunk = AllocCsChunk();
++      } else {
++        m_csThread.kick();
+       }
+     }
+ 
 diff --git a/src/d3d9/d3d9_multithread.h b/src/d3d9/d3d9_multithread.h
 index f91857b..e8f8ec8 100644
 --- a/src/d3d9/d3d9_multithread.h
@@ -602,6 +650,164 @@ index ee47933..85b6efc 100644
      // End actual rendering command
      m_cmd->cmdEndRendering();
  
+diff --git a/src/dxvk/dxvk_cs.cpp b/src/dxvk/dxvk_cs.cpp
+index 5803780..3b9cfb4 100644
+--- a/src/dxvk/dxvk_cs.cpp
++++ b/src/dxvk/dxvk_cs.cpp
+@@ -114,8 +114,11 @@ namespace dxvk {
+   }
+   
+   
+-  uint64_t DxvkCsThread::dispatchChunk(DxvkCsChunkRef&& chunk) {
++  uint64_t DxvkCsThread::dispatchChunk(DxvkCsChunkRef&& chunk, bool lazy) {
++    constexpr size_t LazyChunks = 3u;
++
+     uint64_t seq;
++    bool wake;
+ 
+     { std::unique_lock<dxvk::mutex> lock(m_mutex);
+       seq = ++m_queueOrdered.seqDispatch;
+@@ -124,13 +127,32 @@ namespace dxvk {
+       entry.chunk = std::move(chunk);
+       entry.seq = seq;
+ 
+-      m_condOnAdd.notify_one();
++      wake = m_addWaiting.load(std::memory_order_relaxed)
++          && (!lazy || m_queueOrdered.queue.size() >= LazyChunks);
+     }
++
++    // Signalling always is a system call on Android, so only do it if
++    // the worker sleeps, and outside the lock it needs to continue
++    if (wake)
++      m_condOnAdd.notify_one();
+     
+     return seq;
+   }
+ 
+ 
++  void DxvkCsThread::kickSlow() {
++    bool wake;
++
++    { std::unique_lock<dxvk::mutex> lock(m_mutex);
++      wake = m_addWaiting.load(std::memory_order_relaxed)
++          && !(m_queueOrdered.queue.empty() && m_queueHighPrio.queue.empty());
++    }
++
++    if (wake)
++      m_condOnAdd.notify_one();
++  }
++
++
+   void DxvkCsThread::injectChunk(DxvkCsQueue queue, DxvkCsChunkRef&& chunk, bool synchronize) {
+     uint64_t timeline = 0u;
+ 
+@@ -144,7 +166,8 @@ namespace dxvk {
+       entry.chunk = std::move(chunk);
+       entry.seq = timeline;
+ 
+-      m_condOnAdd.notify_one();
++      if (m_addWaiting.load(std::memory_order_relaxed))
++        m_condOnAdd.notify_one();
+ 
+       if (queue == DxvkCsQueue::HighPriority) {
+         // Worker will check this flag after executing any
+@@ -156,9 +179,11 @@ namespace dxvk {
+     if (synchronize) {
+       std::unique_lock<dxvk::mutex> lock(m_counterMutex);
+ 
++      m_syncWaiting++;
+       m_condOnSync.wait(lock, [this, queue, timeline] {
+         return getCounter(queue).load(std::memory_order_acquire) >= timeline;
+       });
++      m_syncWaiting--;
+     }
+   }
+ 
+@@ -173,12 +198,16 @@ namespace dxvk {
+       if (seq == SynchronizeAll)
+         seq = m_queueOrdered.seqDispatch;
+ 
++      kick();
++
+       auto t0 = dxvk::high_resolution_clock::now();
+ 
+       { std::unique_lock<dxvk::mutex> lock(m_counterMutex);
++        m_syncWaiting++;
+         m_condOnSync.wait(lock, [this, seq] {
+           return m_seqOrdered.load(std::memory_order_acquire) >= seq;
+         });
++        m_syncWaiting--;
+       }
+ 
+       auto t1 = dxvk::high_resolution_clock::now();
+@@ -211,9 +240,11 @@ namespace dxvk {
+           if (unlikely(!pred())) {
+             auto t0 = dxvk::high_resolution_clock::now();
+ 
++            m_addWaiting.store(true, std::memory_order_relaxed);
+             m_condOnAdd.wait(lock, [&] {
+               return pred();
+             });
++            m_addWaiting.store(false, std::memory_order_relaxed);
+ 
+             auto t1 = dxvk::high_resolution_clock::now();
+             m_device->addStatCtr(DxvkStatCounter::CsIdleTicks, std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+@@ -257,7 +288,9 @@ namespace dxvk {
+             auto& counter = isHighPrio ? m_seqHighPrio : m_seqOrdered;
+             counter.store(entry.seq, std::memory_order_release);
+ 
+-            m_condOnSync.notify_one();
++            // More than one thread may wait, for different chunks
++            if (unlikely(m_syncWaiting))
++              m_condOnSync.notify_all();
+           }
+ 
+           // Immediately free the chunk to release
+diff --git a/src/dxvk/dxvk_cs.h b/src/dxvk/dxvk_cs.h
+index 2fff2f7..9323458 100644
+--- a/src/dxvk/dxvk_cs.h
++++ b/src/dxvk/dxvk_cs.h
+@@ -529,7 +529,20 @@ namespace dxvk {
+      * \param [in] chunk The chunk to dispatch
+      * \returns Sequence number of the submission
+      */
+-    uint64_t dispatchChunk(DxvkCsChunkRef&& chunk);
++    uint64_t dispatchChunk(DxvkCsChunkRef&& chunk, bool lazy = false);
++
++    /**
++     * \brief Wakes the worker if it sleeps with work queued
++     *
++     * Chunks dispatched with \c lazy only wake the worker once a few of
++     * them have piled up: on a phone, waking a sleeping core for every
++     * single chunk costs more than the chunk saves in latency. Anything
++     * that may wait for the worker has to call this first.
++     */
++    void kick() {
++      if (m_addWaiting.load(std::memory_order_relaxed))
++        kickSlow();
++    }
+ 
+     /**
+      * \brief Injects chunk into the command stream
+@@ -583,6 +596,9 @@ namespace dxvk {
+     std::atomic<bool>           m_stopped     = { false };
+     std::atomic<bool>           m_hasHighPrio = { false };
+ 
++    std::atomic<bool>           m_addWaiting  = { false };  // worker sleeps, written with m_mutex held
++    uint32_t                    m_syncWaiting = 0u;         // threads in m_condOnSync, protected by m_counterMutex
++
+     alignas(CACHE_LINE_SIZE)
+     dxvk::mutex                 m_mutex;
+     dxvk::condition_variable    m_condOnAdd;
+@@ -603,6 +619,8 @@ namespace dxvk {
+         ? m_seqOrdered : m_seqHighPrio;
+     }
+ 
++    void kickSlow();
++
+     void threadFunc();
+     
+   };
 diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
 index a18a5e7..5054a21 100644
 --- a/src/dxvk/dxvk_device.cpp
@@ -949,6 +1155,120 @@ index 8e403b2..33a7010 100644
      Rc<DxvkDevice>              m_device;
      Rc<sync::Signal>            m_signal;
  
+diff --git a/src/dxvk/dxvk_queue.cpp b/src/dxvk/dxvk_queue.cpp
+index 6d2d153..6c259bb 100644
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -58,7 +58,13 @@ namespace dxvk {
+     entry.latency = std::move(latencyInfo);
+ 
+     m_submitQueue.push(std::move(entry));
+-    m_appendCond.notify_all();
++
++    // Only the submission thread waits here, and it needs the lock
++    bool wake = m_appendCond.hasWaiters();
++    lock.unlock();
++
++    if (wake)
++      m_appendCond.notify_all();
+   }
+ 
+ 
+@@ -74,7 +80,13 @@ namespace dxvk {
+     entry.latency = std::move(latencyInfo);
+ 
+     m_submitQueue.push(std::move(entry));
+-    m_appendCond.notify_all();
++
++    // Only the submission thread waits here, and it needs the lock
++    bool wake = m_appendCond.hasWaiters();
++    lock.unlock();
++
++    if (wake)
++      m_appendCond.notify_all();
+   }
+ 
+ 
+@@ -209,7 +221,9 @@ namespace dxvk {
+         }
+ 
+         m_submitQueue.pop();
+-        m_submitCond.notify_all();
++
++        if (m_submitCond.hasWaiters())
++          m_submitCond.notify_all();
+       }
+ 
+       // Good time to invoke allocator tasks now since we
+@@ -287,7 +301,9 @@ namespace dxvk {
+ 
+       lock.lock();
+       m_finishQueue.pop();
+-      m_finishCond.notify_all();
++
++      if (m_finishCond.hasWaiters())
++        m_finishCond.notify_all();
+       lock.unlock();
+ 
+       // Free the command list and associated objects now
+diff --git a/src/dxvk/dxvk_queue.h b/src/dxvk/dxvk_queue.h
+index 4cc63ef..a4de484 100644
+--- a/src/dxvk/dxvk_queue.h
++++ b/src/dxvk/dxvk_queue.h
+@@ -73,6 +73,40 @@ namespace dxvk {
+   };
+ 
+ 
++  /**
++   * \brief Condition variable that knows whether anyone waits
++   *
++   * Signalling a condition variable always is a system call on
++   * Android, even with nobody waiting. The mutex passed to \c wait
++   * must be held when calling \c hasWaiters.
++   */
++  class DxvkQueueCondition {
++
++  public:
++
++    template<typename Pred>
++    void wait(std::unique_lock<dxvk::mutex>& lock, const Pred& pred) {
++      m_waiters++;
++      m_cond.wait(lock, pred);
++      m_waiters--;
++    }
++
++    bool hasWaiters() const {
++      return m_waiters != 0u;
++    }
++
++    void notify_all() {
++      m_cond.notify_all();
++    }
++
++  private:
++
++    dxvk::condition_variable  m_cond;
++    uint32_t                  m_waiters = 0u;
++
++  };
++
++
+   /**
+    * \brief Submission queue
+    */
+@@ -208,9 +242,9 @@ namespace dxvk {
+     dxvk::mutex                 m_mutex;
+     dxvk::mutex                 m_mutexQueue;
+     
+-    dxvk::condition_variable    m_appendCond;
+-    dxvk::condition_variable    m_submitCond;
+-    dxvk::condition_variable    m_finishCond;
++    DxvkQueueCondition          m_appendCond;
++    DxvkQueueCondition          m_submitCond;
++    DxvkQueueCondition          m_finishCond;
+ 
+     std::queue<DxvkSubmitEntry> m_submitQueue;
+     std::queue<DxvkSubmitEntry> m_finishQueue;
 diff --git a/src/dxvk/dxvk_state_cache.cpp b/src/dxvk/dxvk_state_cache.cpp
 index bf669dc..bc15ae4 100644
 --- a/src/dxvk/dxvk_state_cache.cpp
@@ -1557,6 +1877,74 @@ index 1bb64db..2cd4675 100644
 +    std::atomic<uint32_t> m_waiters = { 0u }; // ATV: threads dormindo no futex
      
    };
+ 
+diff --git a/src/util/sync/sync_signal.h b/src/util/sync/sync_signal.h
+index dec2dfa..01dc927 100644
+--- a/src/util/sync/sync_signal.h
++++ b/src/util/sync/sync_signal.h
+@@ -74,7 +74,10 @@ namespace dxvk::sync {
+     void signal(uint64_t value) {
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
+       m_value.store(value, std::memory_order_release);
+-      m_cond.notify_all();
++
++      // Always a system call on Android, and mostly nobody waits
++      if (m_waiting)
++        m_cond.notify_all();
+     }
+     
+     void wait(uint64_t value) {
+@@ -82,9 +85,11 @@ namespace dxvk::sync {
+         return;
+ 
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
++      m_waiting++;
+       m_cond.wait(lock, [this, value] {
+         return value <= m_value.load(std::memory_order_acquire);
+       });
++      m_waiting--;
+     }
+ 
+   private:
+@@ -92,6 +97,7 @@ namespace dxvk::sync {
+     std::atomic<uint64_t>    m_value;
+     dxvk::mutex              m_mutex;
+     dxvk::condition_variable m_cond;
++    uint32_t                 m_waiting = 0u;  // protected by m_mutex
+ 
+   };
+ 
+@@ -119,7 +125,10 @@ namespace dxvk::sync {
+     void signal(uint64_t value) {
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
+       m_value.store(value, std::memory_order_release);
+-      m_cond.notify_all();
++
++      // Always a system call on Android, and mostly nobody waits
++      if (m_waiting)
++        m_cond.notify_all();
+ 
+       for (auto i = m_callbacks.begin(); i != m_callbacks.end(); ) {
+         if (value >= i->first) {
+@@ -136,9 +145,11 @@ namespace dxvk::sync {
+         return;
+ 
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
++      m_waiting++;
+       m_cond.wait(lock, [this, value] {
+         return value <= m_value.load(std::memory_order_acquire);
+       });
++      m_waiting--;
+     }
+ 
+     template<typename Fn>
+@@ -166,6 +177,7 @@ namespace dxvk::sync {
+     std::atomic<uint64_t>    m_value;
+     dxvk::mutex              m_mutex;
+     dxvk::condition_variable m_cond;
++    uint32_t                 m_waiting = 0u;  // protected by m_mutex
+ 
+     std::list<std::pair<uint64_t, std::function<void ()>>> m_callbacks;
  
 diff --git a/src/util/util_flush.cpp b/src/util/util_flush.cpp
 index 17d2669..8fa0d44 100644
