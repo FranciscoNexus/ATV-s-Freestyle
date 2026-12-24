@@ -1,8 +1,8 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..68c897d 100644
+index bbfaee0..72a7a0d 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,15 @@
+@@ -1,5 +1,16 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
@@ -11,6 +11,7 @@ index bbfaee0..68c897d 100644
 +    atv_dxvk_pipe_stats;
 +    atv_dxvk_totals;
 +    atv_dxvk_passes;
++    atv_dxvk_cmdpool;
 +    atv_dxvk_set_async;
 +    atv_dxvk_set_pacing;
 +    atv_dxvk_set_period;
@@ -447,6 +448,154 @@ index 7c67eed..51ca8a6 100644
        DxsoRegisterValue workingReg;
        workingReg.type = indexVal.type;
  
+diff --git a/src/dxvk/atv_cmdpool.h b/src/dxvk/atv_cmdpool.h
+new file mode 100644
+index 0000000..318012d
+--- /dev/null
++++ b/src/dxvk/atv_cmdpool.h
+@@ -0,0 +1,142 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <mutex>
++#include <time.h>
++
++namespace dxvk {
++
++  /**
++   * \brief Picks the cheapest way to recycle command buffers
++   *
++   * The Adreno driver was seen to unmap all command memory whenever a
++   * command pool is reset, and to map it again while the next frame is
++   * recorded. Whether another strategy avoids that depends on the driver,
++   * so this measures the CPU time per draw of each one during the first
++   * half minute of a race, a few times in turn, and keeps the winner.
++   * All of them are equally valid Vulkan and render the same image.
++   */
++  class AtvCmdPoolTuner {
++
++  public:
++
++    enum Mode : uint32_t {
++      ResetPool     = 0u, ///< Reset the entire pool, as DXVK does
++      ResetBuffers  = 1u, ///< Reset each buffer when it is used again
++      TransientPool = 2u, ///< Like the first one, but with a transient pool
++      ModeCount     = 3u,
++    };
++
++    static AtvCmdPoolTuner& get() {
++      static AtvCmdPoolTuner s_instance;
++      return s_instance;
++    }
++
++    /// CPU time of the current thread
++    static uint64_t cpuNs() {
++      timespec t = { };
++      clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
++      return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
++    }
++
++    bool active() const {
++      return m_active.load(std::memory_order_relaxed);
++    }
++
++    uint32_t mode() const {
++      return m_mode.load(std::memory_order_relaxed);
++    }
++
++    /// Adds one finished command list
++    void report(uint32_t mode, uint64_t ns, uint64_t draws) {
++      std::lock_guard lock(m_mutex);
++
++      // Ignore small lists, which are menus or loading screens,
++      // and any list that was created before the last switch.
++      if (!m_active.load() || draws < MinDraws || mode != m_mode.load())
++        return;
++
++      if (m_count++ < WarmUp)
++        return;
++
++      m_ns += ns;
++      m_draws += draws;
++
++      if (m_count < WarmUp + BlockSize)
++        return;
++
++      m_score[mode][m_round] = double(m_ns) / double(m_draws);
++      m_count = 0u;
++      m_ns = m_draws = 0u;
++
++      if (mode + 1u < ModeCount) {
++        m_mode.store(mode + 1u);
++        return;
++      }
++
++      if (++m_round < Rounds) {
++        m_mode.store(0u);
++        return;
++      }
++
++      std::array<double, ModeCount> median = { };
++      uint32_t best = 0u;
++
++      for (uint32_t i = 0; i < ModeCount; i++) {
++        std::sort(m_score[i].begin(), m_score[i].end());
++        median[i] = m_score[i][Rounds / 2u];
++
++        // Only leave the default behind for a clear gain
++        if (median[i] < median[best] && median[i] < 0.97 * median[0])
++          best = i;
++      }
++
++      std::snprintf(m_text.data(), m_text.size(),
++        "reciclagem de comandos: %.0f / %.0f / %.0f ns por desenho, ficou o modo %u",
++        median[0], median[1], median[2], best);
++
++      m_mode.store(best);
++      m_active.store(false);
++      m_ready.store(true, std::memory_order_release);
++    }
++
++    /// Copies the result once it is known, returns false before that
++    bool result(char* out, size_t n) const {
++      if (!n || !m_ready.load(std::memory_order_acquire))
++        return false;
++
++      std::snprintf(out, n, "%s", m_text.data());
++      return true;
++    }
++
++  private:
++
++    static constexpr uint32_t Rounds    = 5u;
++    static constexpr uint32_t WarmUp    = 16u;
++    static constexpr uint32_t BlockSize = 80u;
++    static constexpr uint64_t MinDraws  = 150u;
++
++    std::mutex            m_mutex;
++#ifdef __ANDROID__
++    std::atomic<bool>     m_active = { true };
++#else
++    std::atomic<bool>     m_active = { getenv("ATV_CMDPOOL") != nullptr };
++#endif
++    std::atomic<uint32_t> m_mode   = { ResetPool };
++    std::atomic<bool>     m_ready  = { false };
++
++    uint32_t              m_count = 0u;
++    uint32_t              m_round = 0u;
++    uint64_t              m_ns    = 0u;
++    uint64_t              m_draws = 0u;
++
++    std::array<std::array<double, Rounds>, ModeCount> m_score = { };
++    std::array<char, 160>                             m_text  = { };
++
++  };
++
++}
 diff --git a/src/dxvk/atv_pacer.h b/src/dxvk/atv_pacer.h
 new file mode 100644
 index 0000000..bbbec87
@@ -595,6 +744,165 @@ index f9dbae1..1321123 100644
        enabledFeatures.khrLoadStoreOpNone = VK_TRUE;
  
      if (devExtensions.khrMaintenance5) {
+diff --git a/src/dxvk/dxvk_cmdlist.cpp b/src/dxvk/dxvk_cmdlist.cpp
+index 4af4f02..f980ca4 100644
+--- a/src/dxvk/dxvk_cmdlist.cpp
++++ b/src/dxvk/dxvk_cmdlist.cpp
+@@ -104,11 +104,23 @@ namespace dxvk {
+   DxvkCommandPool::DxvkCommandPool(
+           DxvkDevice*           device,
+           uint32_t              queueFamily)
+-  : m_device(device) {
++  : m_device(device), m_queueFamily(queueFamily) {
++    createPool();
++  }
++
++
++  void DxvkCommandPool::createPool() {
+     auto vk = m_device->vkd();
+ 
++    m_mode = AtvCmdPoolTuner::get().mode();
++
+     VkCommandPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+-    poolInfo.queueFamilyIndex = queueFamily;
++    poolInfo.queueFamilyIndex = m_queueFamily;
++
++    if (m_mode == AtvCmdPoolTuner::ResetBuffers)
++      poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
++    else if (m_mode == AtvCmdPoolTuner::TransientPool)
++      poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+ 
+     if (vk->vkCreateCommandPool(vk->device(), &poolInfo, nullptr, &m_commandPool))
+       throw DxvkError("DxvkCommandPool: Failed to create command pool");
+@@ -140,8 +152,8 @@ namespace dxvk {
+       m_primaryBuffers.push_back(commandBuffer);
+     }
+ 
+-    // Take existing command buffer. All command buffers
+-    // will be in reset state, so we can begin it safely.
++    // Take existing command buffer. All command buffers will be in
++    // reset state or get reset implicitly, so we can begin it safely.
+     VkCommandBuffer commandBuffer = m_primaryBuffers[m_nextPrimary++];
+ 
+     VkCommandBufferBeginInfo info = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+@@ -209,8 +221,23 @@ namespace dxvk {
+   void DxvkCommandPool::reset() {
+     auto vk = m_device->vkd();
+ 
++    if (m_mode != AtvCmdPoolTuner::get().mode()) {
++      // Start over with a different kind of pool
++      vk->vkDestroyCommandPool(vk->device(), m_commandPool, nullptr);
++      m_commandPool = VK_NULL_HANDLE;
++
++      m_primaryBuffers.clear();
++      m_secondaryBuffers.clear();
++
++      m_nextPrimary = 0;
++      m_nextSecondary = 0;
++
++      createPool();
++      return;
++    }
++
+     if (m_nextPrimary || m_nextSecondary) {
+-      if (vk->vkResetCommandPool(vk->device(), m_commandPool, 0))
++      if (m_mode != AtvCmdPoolTuner::ResetBuffers && vk->vkResetCommandPool(vk->device(), m_commandPool, 0))
+         throw DxvkError("DxvkCommandPool: Failed to reset command pool");
+ 
+       m_nextPrimary = 0;
+@@ -374,6 +401,9 @@ namespace dxvk {
+   
+   
+   void DxvkCommandList::init() {
++    m_cpuTime = AtvCmdPoolTuner::get().active() ? AtvCmdPoolTuner::cpuNs() : 0u;
++    m_cpuDraws = 0u;
++
+     // Make sure the main command buffer is initialized since we can
+     // reasonably expect that to always get used. Saves some checks
+     // during command recording.
+@@ -397,6 +427,12 @@ namespace dxvk {
+ 
+     // Increment queue submission count
+     uint64_t submissionCount = m_cmdSubmissions.size();
++
++    if (m_cpuTime) {
++      m_cpuTime = AtvCmdPoolTuner::cpuNs() - m_cpuTime;
++      m_cpuDraws = m_statCounters.getCtr(DxvkStatCounter::CmdDrawCalls);
++    }
++
+     m_statCounters.addCtr(DxvkStatCounter::QueueSubmitCount, submissionCount);
+   }
+ 
+@@ -462,7 +498,17 @@ namespace dxvk {
+     m_wsiSemaphores = PresenterSync();
+ 
+     // Reset actual command buffers and pools
++    uint32_t mode = m_graphicsPool->mode();
++    uint64_t time = m_cpuDraws ? AtvCmdPoolTuner::cpuNs() : 0u;
++
+     m_graphicsPool->reset();
++
++    if (m_cpuDraws) {
++      AtvCmdPoolTuner::get().report(mode, m_cpuTime
++        + AtvCmdPoolTuner::cpuNs() - time, m_cpuDraws);
++      m_cpuDraws = 0u;
++    }
++
+     m_transferPool->reset();
+   }
+ 
+diff --git a/src/dxvk/dxvk_cmdlist.h b/src/dxvk/dxvk_cmdlist.h
+index 6d99b81..bef6cc8 100644
+--- a/src/dxvk/dxvk_cmdlist.h
++++ b/src/dxvk/dxvk_cmdlist.h
+@@ -2,6 +2,8 @@
+ 
+ #include <limits>
+ 
++#include "atv_cmdpool.h"
++
+ #include "dxvk_bind_mask.h"
+ #include "dxvk_buffer.h"
+ #include "dxvk_descriptor.h"
+@@ -194,9 +196,19 @@ namespace dxvk {
+      */
+     void reset();
+ 
++    /**
++     * \brief Queries how command buffers are recycled
++     * \returns One of \c AtvCmdPoolTuner::Mode
++     */
++    uint32_t mode() const {
++      return m_mode;
++    }
++
+   private:
+ 
+     DxvkDevice*                   m_device;
++    uint32_t                      m_queueFamily = 0u;
++    uint32_t                      m_mode        = 0u;
+ 
+     VkCommandPool                 m_commandPool = VK_NULL_HANDLE;
+ 
+@@ -206,6 +218,8 @@ namespace dxvk {
+     size_t                        m_nextPrimary   = 0u;
+     size_t                        m_nextSecondary = 0u;
+ 
++    void createPool();
++
+   };
+ 
+ 
+@@ -1170,6 +1184,9 @@ namespace dxvk {
+     Rc<vk::DeviceFn>          m_vkd;
+     Rc<vk::InstanceFn>        m_vki;
+     
++    uint64_t                  m_cpuTime = 0u;
++    uint64_t                  m_cpuDraws = 0u;
++
+     Rc<DxvkCommandPool>       m_graphicsPool;
+     Rc<DxvkCommandPool>       m_transferPool;
+ 
 diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
 index ee47933..eca7d29 100644
 --- a/src/dxvk/dxvk_context.cpp
@@ -1340,10 +1648,10 @@ index 875e143..4aa8d2f 100644
      DxvkExt khrMaintenance5                   = { VK_KHR_MAINTENANCE_5_EXTENSION_NAME,                      DxvkExtMode::Optional };
      DxvkExt khrMaintenance7                   = { VK_KHR_MAINTENANCE_7_EXTENSION_NAME,                      DxvkExtMode::Optional };
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
-index ba022f9..ec09f86 100644
+index ba022f9..a126dd5 100644
 --- a/src/dxvk/dxvk_graphics.cpp
 +++ b/src/dxvk/dxvk_graphics.cpp
-@@ -7,6 +7,63 @@
+@@ -7,6 +7,68 @@
  #include "dxvk_pipemanager.h"
  #include "dxvk_state_cache.h"
  
@@ -1389,6 +1697,11 @@ index ba022f9..ec09f86 100644
 +  if (!g_atvPassTxt.empty()) g_atvPassTxt += " | ";
 +  g_atvPassTxt += line; g_atvPassLast = line; g_atvPassRep = 1;
 +}
++/// Resultado da escolha de reciclagem de comandos; 0 enquanto não houver
++extern "C" __attribute__((visibility("default"))) int atv_dxvk_cmdpool(char* out, size_t n) {
++  return dxvk::AtvCmdPoolTuner::get().result(out, n);
++}
++
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_passes(int on, char* out, size_t n) {
 +  std::lock_guard<std::mutex> lock(g_atvPassMu);
 +  g_atvPassOn.store(on != 0);
@@ -1407,7 +1720,7 @@ index ba022f9..ec09f86 100644
  namespace dxvk {
  
    VkPrimitiveTopology determineGsInputTopology(
-@@ -1068,7 +1125,8 @@ namespace dxvk {
+@@ -1068,7 +1130,8 @@ namespace dxvk {
        if (!this->validatePipelineState(state, true))
          return DxvkGraphicsPipelineHandle();
  
@@ -1417,7 +1730,7 @@ index ba022f9..ec09f86 100644
  
      // Prevent other threads from adding new instances and check again
      std::unique_lock<dxvk::mutex> lock(useAsync ? m_asyncMutex : m_mutex);
-@@ -1080,6 +1138,7 @@ namespace dxvk {
+@@ -1080,6 +1143,7 @@ namespace dxvk {
          lock.unlock();
  
          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);
@@ -1425,7 +1738,7 @@ index ba022f9..ec09f86 100644
  
          return DxvkGraphicsPipelineHandle();
        } else {
-@@ -1087,7 +1146,10 @@ namespace dxvk {
+@@ -1087,7 +1151,10 @@ namespace dxvk {
          // Keep pipeline object locked, at worst we're going to stall
          // a state cache worker and the current thread needs priority.
          bool canCreateBasePipeline = this->canCreateBasePipeline(state);
@@ -1436,7 +1749,7 @@ index ba022f9..ec09f86 100644
  
          // Unlock here since we may dispatch the pipeline to a worker,
          // which will then acquire it to increment the use counter.
-@@ -1131,8 +1193,15 @@ namespace dxvk {
+@@ -1131,8 +1198,15 @@ namespace dxvk {
        std::unique_lock<dxvk::mutex> lock(m_mutex);
        instance = this->findInstance(state);
  
@@ -1453,7 +1766,7 @@ index ba022f9..ec09f86 100644
      }
  
      // Exit if another thread is already compiling
-@@ -1409,6 +1478,9 @@ namespace dxvk {
+@@ -1409,6 +1483,9 @@ namespace dxvk {
  
    VkPipeline DxvkGraphicsPipeline::createOptimizedPipeline(
      const DxvkGraphicsPipelineFastInstanceKey& key) const {

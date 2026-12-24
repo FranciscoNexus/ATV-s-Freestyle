@@ -1170,6 +1170,7 @@ static int fps_limit_now(void) {
 }
 extern "C" void atv_dxvk_set_period(int64_t ns);
 extern "C" void atv_dxvk_timing(int *out);
+extern "C" int atv_dxvk_cmdpool(char *out, size_t n);
 /* intervalo pedido entre dois quadros (ns), 0 = sem limite: usado pelo passo do
    jogo (overrides.c) e pela entrega com hora marcada (DXVK, atv_pacer.h) */
 extern "C" int64_t rt_frame_period(void) { int L = fps_limit_now(); return L > 0 ? 1000000000ll / L : 0; }
@@ -1179,6 +1180,8 @@ static void timing_log(void) {
     static int st0 = -9, p[8]; static Uint64 at; static bool was;
     int v[8]; atv_dxvk_timing(v);
     if (v[0] != st0) { st0 = v[0]; diag("tela", "entrega com hora marcada: %s (folga %.1f ms, volta da tela %.2f ms)", ST[v[0] + 1], v[1] / 1e3, v[2] / 1e3); }
+    static bool pool; char t[160];
+    if (!pool && atv_dxvk_cmdpool(t, sizeof t)) { pool = true; diag("placa", "%s", t); }
     int st = rt_race_state_raw(); bool in = st >= 3 && st <= 6; Uint64 now = SDL_GetTicks64();
     if (in && was && now - at < 10000) return;
     if (was && v[3] - p[3] > 100)
