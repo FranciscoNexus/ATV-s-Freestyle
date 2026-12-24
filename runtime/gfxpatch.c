@@ -401,6 +401,71 @@ static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
     return 1;
 }
 
+/* QA_Menu.gfx: os textos do menu de testes ficam na tabela de constantes do
+   código da tela, fora do dicionário. Com os textos em português ligados,
+   trocamos cada um; o "$" do começo continua, como no original. Os textos
+   curtos ("Finish 1st" .. "Finish 16th") são montados pelo número. */
+static const char *qa_text(const char *s, char *tmp, size_t n) {
+    static const char *const T[][2] = {
+        {"$QA Menu", "$Menu de testes"},
+        {"$Enable Info Overlay", "$Mostrar informações"},
+        {"$The overlay shows the build version, Devon database version and player position.",
+         "$Mostra a versão do jogo, a versão do banco de dados e a posição do jogador."},
+        {"$Unlock Everything", "$Liberar tudo"},
+        {"$Unlock all items that can be unlocked in career mode",
+         "$Libera todos os itens do modo carreira."},
+        {"$Fake Race", "$Corrida simulada"},
+        {"$Complete a career mode event without actually having to play it",
+         "$Conclui um evento da carreira sem precisar jogar."},
+        {"$One Player Online", "$Online com 1 jogador"},
+        {"$Enable one player online games",
+         "$Permite partidas online com um só jogador."},
+        {"$Test Qualification", "$Testar classificação"},
+        {"$Test new qualification mode", "$Testa o novo modo de classificação."},
+        {"$Show TrueSkill Data", "$Mostrar TrueSkill"},
+        {"$(Xenon only for now) Shows extended Trueskill info in the online leaderboard",
+         "$(Só no Xbox 360) Mostra dados de TrueSkill na tabela online."},
+        {"$Yes", "$Sim"},
+        {"$No", "$Não"},
+    };
+    int k = 0; char suf[4] = "";
+    if (sscanf(s, "$Finish %d%2[a-z]", &k, suf) == 2) { snprintf(tmp, n, "$Terminar em %dº", k); return tmp; }
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (!strcmp(s, T[i][0])) return T[i][1];
+    return NULL;
+}
+static int patch_qa_menu(const uint8_t *in, size_t n, Buf *out) {
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int hits = 0;
+    while (next_tag(&t)) {
+        const uint8_t *b = in + t.body;
+        /* a tabela de constantes (0x88) é a primeira ação da etiqueta */
+        if (t.code == 12 && !hits && t.len > 5 && b[0] == 0x88) {
+            size_t end = 3 + (b[1] | b[2] << 8), p = 5; int cnt = b[3] | b[4] << 8, i = 0;
+            Buf pool = {0}, body = {0};
+            for (; end <= t.len && i < cnt && p < end; i++) {
+                size_t l = strnlen((const char *)b + p, end - p);
+                if (p + l >= end) break;
+                char tmp[64]; const char *r = qa_text((const char *)b + p, tmp, sizeof tmp);
+                if (r) { bput(&pool, r, strlen(r) + 1); hits++; } else bput(&pool, b + p, l + 1);
+                p += l + 1;
+            }
+            if (i == cnt && p == end && hits && pool.n < 65000) {
+                b8(&body, 0x88); b16(&body, pool.n + 2); b16(&body, cnt);
+                bput(&body, pool.b, pool.n); bput(&body, b + end, t.len - end);
+                btag(out, 12, &body); free(pool.b); free(body.b); continue;
+            }
+            free(pool.b); free(body.b); return 0;
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (!hits) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
 /* Dicionário de textos (*.dct): strings terminadas em NUL com tabela de
    deslocamentos. Troca no mesmo lugar, completando com NUL, sem mudar offsets. */
 static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
@@ -412,11 +477,9 @@ static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
         {"Premi Invio o ESC", "Premi START"},
         {"Naci\xc5\x9bnij ENTER lub ESC", "Naci\xc5\x9bnij START"},
         {"Pulsa Enter o ESC", "Pulsa START"},
-        /* aviso dos vídeos antes da corrida: o texto some e o APK desenha
-           "Press (A) to skip" com o botão original do jogo (Common.textures),
-           aparecendo e sumindo junto com o vídeo. Fica um espaço, não vazio:
-           com tradução vazia o Scaleform mostra a chave crua do campo
-           ("Text_Press_To_Exit"), que aparecia embaixo do nosso aviso */
+        /* aviso dos vídeos antes da corrida: rt_prompt_refresh põe o texto
+           certo na memória. Fica um espaço, não vazio: com tradução vazia o
+           Scaleform mostra a chave crua do campo ("Text_Press_To_Exit") */
         {"Press ESC to skip", " "},
     };
     if (n < 8 || memcmp(in, "DICT", 4)) return 0;
@@ -432,7 +495,8 @@ static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
     return hits > 0;
 }
 
-/* 1 quando o dicionário carregado é o inglês, sem o "Press ESC to skip" do jogo */
+/* 1 quando o dicionário carregado é o inglês: o texto de pular vídeo passa a ser
+   nosso (rt_prompt_refresh) e o app desenha o aviso da apresentação da corrida */
 volatile int g_skip_gap;
 
 /* Devolve 1 e o caminho do arquivo ajustado em out quando há ajuste para src. */
@@ -443,9 +507,11 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (!strcasecmp(base, "Prompt_Bar.gfx")) which = 1;
     if (!strcasecmp(base, "MainMenu.gfx")) which = 2;
     size_t bl = strlen(base);
+    if (!strcasecmp(base, "ENGLISH_WIN32.dct")) g_skip_gap = 1;
+    const char *pt = getenv("ATV_TEXTS");
+    if (pt && *pt && !strcasecmp(base, "QA_Menu.gfx")) which = 4;
     if (style && bl > 10 && !strcasecmp(base + bl - 10, "_WIN32.dct")) which = 3;
     if (!which) return 0;
-    int en = which == 3 && !strcasecmp(base, "ENGLISH_WIN32.dct");
     /* nome no cache: pasta-mãe + nome, para separar Common/Frontend/InGame */
     char tag[256] = "";
     if (base > src + 1) {
@@ -457,7 +523,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     snprintf(dst, sizeof dst, "%s/gfxcache/v7_%d_%s%s", cache_dir, which, tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
-    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); if (en) g_skip_gap = 1; return 1; }
+    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }
     FILE *f = fopen(src, "rb"); if (!f) return 0;
     uint8_t *in = malloc(ss.st_size);
     size_t got = fread(in, 1, ss.st_size, f); fclose(f);
@@ -465,6 +531,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
     if (got == (size_t)ss.st_size && which == 2) ok = patch_main_menu(in, got, &o);
     if (got == (size_t)ss.st_size && which == 3) ok = patch_dict(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 4) ok = patch_qa_menu(in, got, &o);
     free(in);
     if (ok) {
         char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
@@ -473,7 +540,6 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
         else { if (f) fclose(f); ok = 0; }
     }
     free(o.b);
-    if (ok && en) g_skip_gap = 1;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
     return ok;
 }

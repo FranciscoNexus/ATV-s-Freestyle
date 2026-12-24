@@ -320,16 +320,19 @@ static volatile int g_race_st = -1;
 static volatile double g_race_t;
 static volatile uint32_t g_pause_obj;
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+void rt_prompt_refresh(void);
 void F_4e17b0_gen(CPU *c);
 void F_4e17b0(CPU *c) {
     uint32_t self = c->ecx;
     F_4e17b0_gen(c);
     if (!self) return;
     int st = (int)RD32(self + 8);
-    if (st != g_race_st) diag("corrida", "estado da corrida: %d", st);
+    int mudou = st != g_race_st;
+    if (mudou) diag("corrida", "estado da corrida: %d", st);
     if (st < 5) g_pause_obj = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
     g_race_st = st;
     g_race_t = mono();
+    if (mudou) rt_prompt_refresh();
     { extern volatile int rt_prof_tag; rt_prof_tag = st >= 3 && st <= 6; }   /* perfil: amostras da corrida */
 }
 /* Com o menu lateral aberto o jogo não roda e a corrida "sumiria" depois de
@@ -341,11 +344,12 @@ void rt_race_hold(int on) {
     else { if (g_race_hold == 1) g_race_t = mono(); g_race_hold = -1; }
 }
 int rt_race_state_raw(void) { return race_live() ? g_race_st : -1; }
-/* aviso "Press     to skip" na tela: dicionário inglês com o vão, corrida no
-   estado 1 (apresentação) e um vídeo Bink aberto */
+/* aviso de pular vídeo desenhado pelo app: dicionário inglês (texto do jogo
+   trocado por um espaço, ver rt_prompt_refresh), corrida no estado 1
+   (apresentação) e um vídeo Bink aberto. O app pergunta a cada 200 ms. */
 extern volatile int g_skip_gap;
 int rt_bink_open(void);
-int rt_skip_prompt(void) { return g_skip_gap && rt_race_state_raw() == 1 && rt_bink_open() > 0; }
+int rt_skip_prompt(void) { rt_prompt_refresh(); return g_skip_gap && rt_race_state_raw() == 1 && rt_bink_open() > 0; }
 /* 0x423060 (thiscall; 2 args; ret 8): pausa da corrida. this+0xc: 0 = correndo,
    1 = menu de pausa (tela 0x34), 3 e 4 = telas de fim. Serve para os botões de
    corrida não ficarem na frente do menu de pausa. */
@@ -768,6 +772,7 @@ void rt_restyle_bars(CPU *c) {
     static uint32_t s_name[3], s_res;
     if (!s_name[st]) s_name[st] = gstr(fn_name[st]);
     if (!s_res) s_res = rt_malloc(32);
+    rt_prompt_refresh();
     for (int i = 0; i < 8; i++) {
         uint32_t b = g_bars[i], h = b ? RD32(b + 0x10) : 0, mv = h ? RD32(h + 4) : 0, vt = mv ? RD32(mv) : 0, fn = vt ? RD32(vt + 0x44) : 0;
         if (!fn) continue;
@@ -1230,6 +1235,30 @@ static uint32_t pt_find(uint32_t h) {
     while (lo < hi) { uint32_t k = (lo + hi) / 2, v = RD32(pt_base + 8 + 8 * k); if (v < h) lo = k + 1; else hi = k; }
     return lo < pt_n && RD32(pt_base + 8 + 8 * lo) == h ? pt_base + RD32(pt_base + 12 + 8 * lo) : 0;
 }
+/* Avisos "Aperte ..." (tela inicial e pular vídeo): o texto segue o estilo dos
+   botões. Os dois códigos apontam para um espaço nosso, reescrito quando o
+   estilo muda ou quando a apresentação da corrida começa ou acaba. Na
+   apresentação, com controle, fica um espaço: ali o app desenha o aviso com o
+   botão (SkipView). No idioma original só o dicionário inglês tem os dois. */
+#define PR_LEN 48
+static uint32_t pr_buf;
+int rt_pad_style(void);
+int rt_race_state_raw(void);
+extern volatile int g_skip_gap;
+void rt_prompt_refresh(void) {
+    static const char *const T[2][2][3] = {
+        {{"Press Enter or ESC", "Press A", "Press X"}, {"Press ESC to skip", "Press B to skip", "Press O to skip"}},
+        {{"Aperte Enter ou ESC", "Aperte A", "Aperte X"}, {"Aperte ESC para pular", "Aperte B para pular", "Aperte O para pular"}},
+    };
+    if (!pr_buf) return;
+    int st = rt_pad_style(), pt = pt_n != 0;
+    for (int i = 0; i < 2; i++) {
+        const char *t = i && st && g_skip_gap && rt_race_state_raw() == 1 ? " " : T[pt][i][st];
+        char b[PR_LEN] = {0};
+        snprintf(b, sizeof b, "%s", t);
+        if (memcmp(M + pr_buf + PR_LEN * i, b, PR_LEN)) memcpy(M + pr_buf + PR_LEN * i, b, PR_LEN);
+    }
+}
 void F_63ed90_gen(CPU *c);
 void F_63ed90(CPU *c) {
     uint32_t d = c->ecx;
@@ -1237,10 +1266,17 @@ void F_63ed90(CPU *c) {
     if (!(c->eax & 0xff)) return;
     pt_load();
     uint32_t t = RD32(d + 0xc), n = RD32(d + 0x10), k = 0;
-    if (!pt_n || !t || n > 100000) return;
+    if ((!pt_n && !g_skip_gap) || !t || n > 100000) return;
+    if (!pr_buf) {
+        uint32_t a = rt_malloc(2 * PR_LEN);
+        if (a) { rt_page_open(a, 2 * PR_LEN); memset(M + a, 0, 2 * PR_LEN); pr_buf = a; }
+    }
+    rt_prompt_refresh();
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t s = RD32(t + 12 * i + 4) ? pt_find(RD32(t + 12 * i)) : 0;
+        uint32_t h = RD32(t + 12 * i);
+        if (!RD32(t + 12 * i + 4)) continue;
+        uint32_t s = pr_buf && h == 0x309b5d2a ? pr_buf : pr_buf && h == 0x3f05f3a9 ? pr_buf + PR_LEN : pt_find(h);
         if (s) { WR32(t + 12 * i + 4, s); k++; }
     }
-    diag("textos", "português: %u de %u textos trocados", k, n);
+    if (pt_n) diag("textos", "português: %u de %u textos trocados", k, n);
 }

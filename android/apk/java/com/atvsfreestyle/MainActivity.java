@@ -150,6 +150,7 @@ public class MainActivity extends SDLActivity {
             });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
             skipIcon = new SkipView(this);
+            if (prefs.getBoolean("textos_pt", true)) skipIcon.portuguese();
             skipIcon.setVisibility(View.GONE);
             addContentView(skipIcon, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ui.postDelayed(skipPoll, 1000);
@@ -458,9 +459,9 @@ public class MainActivity extends SDLActivity {
         if (mSurface != null) mSurface.requestFocus();
     }
 
-    /* Aviso "Press ESC to skip" dos vídeos antes da corrida: o runtime tira o
-       texto do dicionário inglês e diz quando há vídeo na apresentação da
-       corrida; aqui desenhamos "Press (A) to skip" inteiro, texto e botão
+    /* Aviso de pular os vídeos antes da corrida: o runtime tira o texto do
+       jogo nessa hora e diz quando há vídeo na apresentação da
+       corrida; aqui desenhamos "Aperte (A) para pular" inteiro, texto e botão
        juntos, com o botão do controle (A verde ou ✕) recortado da imagem
        circle_buttons do próprio jogo (Common.textures, 128x64, 32 bits). */
     private SkipView skipIcon;
@@ -469,6 +470,8 @@ public class MainActivity extends SDLActivity {
     static final float SKIP_X0 = 0.106f, SKIP_W = 0.1105f, SKIP_Y = 0.873f, SKIP_D = 0.0135f;
     static final class SkipView extends View {
         android.graphics.Bitmap btn;
+        String before = "Press", after = "to skip";
+        void portuguese() { before = "Aperte"; after = "para pular"; }
         final android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
                                      bp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
         SkipView(android.content.Context c) {
@@ -480,7 +483,7 @@ public class MainActivity extends SDLActivity {
             int w = getWidth(), h = getHeight();
             if (btn == null || w <= 0) return;
             float d = w * SKIP_D, gapW = d * 0.35f;
-            /* tamanho do texto para o conjunto ocupar a mesma largura do aviso original */
+            /* tamanho da letra para o aviso em inglês ocupar a mesma largura do original; o português usa a mesma letra */
             tp.setTextSize(100f);
             float a = tp.measureText("Press"), b = tp.measureText("to skip");
             float ts = 100f * (w * SKIP_W - d - 2 * gapW) / (a + b);
@@ -488,11 +491,11 @@ public class MainActivity extends SDLActivity {
             tp.setShadowLayer(ts * 0.12f, ts * 0.05f, ts * 0.07f, Color.argb(220, 0, 0, 0));
             float cy = h * SKIP_Y, base = cy - (tp.ascent() + tp.descent()) / 2f;
             float x = w * SKIP_X0;
-            cv.drawText("Press", x, base, tp);
-            x += tp.measureText("Press") + gapW;
+            cv.drawText(before, x, base, tp);
+            x += tp.measureText(before) + gapW;
             cv.drawBitmap(btn, null, new android.graphics.RectF(x, cy - d / 2f, x + d, cy + d / 2f), bp);
             x += d + gapW;
-            cv.drawText("to skip", x, base, tp);
+            cv.drawText(after, x, base, tp);
         }
     }
     private android.graphics.Bitmap loadButton(String style) {

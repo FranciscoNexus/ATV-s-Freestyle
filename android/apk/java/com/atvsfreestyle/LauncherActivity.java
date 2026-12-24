@@ -107,6 +107,13 @@ public class LauncherActivity extends Activity {
     private android.widget.ImageView art;
     private ScrollView col;
     private int scrW, scrH;
+    /* cabeçalho e rodapé ficam no mesmo lugar em todos os passos; medidas em
+       pontos do desenho de 2712x1220, sem depender do tamanho de letra do celular */
+    private LinearLayout head;
+    private android.widget.FrameLayout foot;
+    private float u = 1, fs = 1;
+    private static final int BODY_Y = 262, BODY_H = 784, FOOT_Y = 1084, FOOT_H = 124, FOOT_W = 684;
+    private float tpx(float size) { return (14 + 2.8f * size) * u; }
 
     @Override
     protected void onCreate(Bundle b) {
@@ -129,6 +136,11 @@ public class LauncherActivity extends Activity {
         box.setGravity(Gravity.CENTER);
         col.addView(box, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         root.addView(col, new android.widget.FrameLayout.LayoutParams(1, android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        root.addView(head, new android.widget.FrameLayout.LayoutParams(1, 1));
+        foot = new android.widget.FrameLayout(this);
+        root.addView(foot, new android.widget.FrameLayout.LayoutParams(1, 1));
         setContentView(root);
         fullScreen();
         /* 0.43: procura a Release mais nova em segundo plano (1 tentativa, sem aviso) */
@@ -153,13 +165,59 @@ public class LauncherActivity extends Activity {
         ap.leftMargin = ap.rightMargin = Math.round(scrW * 0.05f);
         art.setLayoutParams(ap);
         art.setImageDrawable(d);
-        android.widget.FrameLayout.LayoutParams cp = new android.widget.FrameLayout.LayoutParams(
-            Math.round(scrW * 0.42f), android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-            artRight ? Gravity.START : Gravity.END);
-        cp.leftMargin = cp.rightMargin = Math.round(scrW * 0.055f);
-        col.setLayoutParams(cp);
-        int pad = (int) (10 * dp);
-        box.setPadding(0, pad, 0, pad);
+        u = sc;
+        place(head, artRight, 0, BODY_Y);
+        place(col, artRight, BODY_Y, BODY_H);
+        place(foot, artRight, FOOT_Y, FOOT_H);
+    }
+
+    private void place(View v, boolean left, int y, int h) {
+        android.widget.FrameLayout.LayoutParams p = new android.widget.FrameLayout.LayoutParams(
+            Math.round(scrW * 0.42f), Math.round(h * u), Gravity.TOP | (left ? Gravity.START : Gravity.END));
+        p.leftMargin = p.rightMargin = Math.round(scrW * 0.055f);
+        p.topMargin = Math.round(y * u);
+        v.setLayoutParams(p);
+    }
+    /* título colorido do app, passo e nome do passo */
+    private void header(String title) {
+        head.removeAllViews();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("menu_title", "drawable", getPackageName()), null);
+        android.widget.ImageView im = new android.widget.ImageView(this);
+        im.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        im.setImageDrawable(d);
+        int ih = Math.round(72 * u);
+        row.addView(im, new LinearLayout.LayoutParams(ih * d.getIntrinsicWidth() / d.getIntrinsicHeight(), ih));
+        String st = stepLabel(step);
+        if (!st.isEmpty()) {
+            TextView s = text(row, "·  " + st, 0, C_BLUE, true);
+            s.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 56 * u);
+            s.setPadding(Math.round(26 * u), 0, 0, 0);
+            s.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(80 * u));
+        rp.topMargin = Math.round(46 * u);
+        head.addView(row, rp);
+        TextView t = text(head, title, 0, Color.WHITE, true);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 80 * u);
+        t.setPadding(0, 0, 0, 0); t.setMaxLines(1);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(104 * u));
+        tp.topMargin = Math.round(24 * u);
+        t.setLayoutParams(tp);
+        float w = t.getPaint().measureText(title), max = scrW * 0.42f;
+        if (w > max) t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 80 * u * max / w);
+    }
+    /* botão principal, sempre no mesmo lugar */
+    private Button footer(String s, boolean enabled, View.OnClickListener l) {
+        foot.removeAllViews();
+        Button b = pill(s, true, enabled, l);
+        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 56 * u);
+        ((GradientDrawable) b.getBackground()).setCornerRadius(FOOT_H * u / 2);
+        foot.addView(b, new android.widget.FrameLayout.LayoutParams(Math.round(FOOT_W * u), Math.round(FOOT_H * u), Gravity.CENTER));
+        if (enabled) b.requestFocus();
+        return b;
     }
 
     /* tela cheia também na preparação: sem barra de status em cima nem barra
@@ -240,17 +298,17 @@ public class LauncherActivity extends Activity {
     private TextView text(String s, float size, int color, boolean bold) { return text(box, s, size, color, bold); }
     private TextView text(LinearLayout into, String s, float size, int color, boolean bold) {
         TextView t = new TextView(this);
-        t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        t.setText(s); t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(size) * fs); t.setTextColor(color);
         if (bold) t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, (int) (3 * dp), 0, (int) (3 * dp));
         into.addView(t, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         return t;
     }
-    private void gap(int h) { View v = new View(this); box.addView(v, new LinearLayout.LayoutParams(1, (int) (h * dp))); }
+    private void gap(int h) { View v = new View(this); box.addView(v, new LinearLayout.LayoutParams(1, (int) (h * 3 * u * fs))); }
     private Button pill(String s, boolean primary, boolean enabled, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(s); b.setAllCaps(false); b.setTextSize(15);
+        b.setText(s); b.setAllCaps(false); b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 52 * u * fs);
         b.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
         b.setStateListAnimator(null);
@@ -268,7 +326,7 @@ public class LauncherActivity extends Activity {
     /* um botão na coluna */
     private Button button(String s, boolean primary, View.OnClickListener l) {
         Button b = pill(s, primary, true, l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (Math.min(scrW * 0.42f * 0.6f, 300 * dp)), (int) (40 * dp));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(FOOT_W * u), Math.round(104 * u * fs));
         lp.topMargin = (int) (8 * dp);
         lp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(b, lp);
@@ -280,9 +338,9 @@ public class LauncherActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
         Button x = pill(a, pa, ea, la), y = pill(b, pb, eb, lb);
-        int w = (int) Math.min(scrW * 0.42f * 0.45f, 220 * dp);
-        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(w, (int) (hdp * dp)); l1.rightMargin = (int) (6 * dp);
-        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(w, (int) (hdp * dp)); l2.leftMargin = (int) (6 * dp);
+        int w = (int) (scrW * 0.42f * 0.45f), hp = Math.round(hdp * 2.8f * u * fs);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(w, hp); l1.rightMargin = (int) (6 * dp);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(w, hp); l2.leftMargin = (int) (6 * dp);
         row.addView(x, l1); row.addView(y, l2);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = (int) (8 * dp);
@@ -299,11 +357,11 @@ public class LauncherActivity extends Activity {
         row.setBackground(g);
         row.setPadding((int) (12 * dp), (int) (4 * dp), (int) (4 * dp), (int) (4 * dp));
         TextView t = new TextView(this);
-        t.setText(path); t.setTextSize(13); t.setTextColor(Color.rgb(235, 238, 245));
+        t.setText(path); t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(13) * fs); t.setTextColor(Color.rgb(235, 238, 245));
         t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.START);
         row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView r = new TextView(this);
-        r.setText("🔄"); r.setTextSize(18); r.setGravity(Gravity.CENTER);
+        r.setText("🔄"); r.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(18) * fs); r.setGravity(Gravity.CENTER);
         r.setPadding((int) (8 * dp), (int) (4 * dp), (int) (8 * dp), (int) (4 * dp));
         r.setFocusable(true); r.setClickable(true);
         r.setOnClickListener(v -> pick(req));
@@ -318,23 +376,31 @@ public class LauncherActivity extends Activity {
 
     private void show(int s) {
         step = s;
-        box.removeAllViews();
         layoutFor(s);
-        text("ATV's Freestyle" + (single || s == ST_PERM ? "" : "  ·  " + stepLabel(s)), 18, C_BLUE, true);
+        /* o texto diminui só o necessário para caber entre o cabeçalho e o rodapé */
+        for (fs = 1; ; fs -= 0.04f) {
+            box.removeAllViews();
+            build(s);
+            box.measure(View.MeasureSpec.makeMeasureSpec(Math.round(scrW * 0.42f), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            if (s == ST_PREP || box.getMeasuredHeight() <= BODY_H * u || fs < 0.65f) break;
+        }
+        col.post(() -> col.scrollTo(0, 0));
+    }
+    private void build(int s) {
         switch (s) {
         case ST_PERM:
-            text("Acesso ao armazenamento", 25, Color.WHITE, true);
+            header("Acesso ao armazenamento");
             text("O app precisa ler os arquivos do seu jogo e gravar o save e os logs nas pastas que você escolher. " +
                  "Na próxima tela, ative \"Permitir acesso para gerenciar todos os arquivos\" e volte para o app.", 14, C_GRAY, false);
             gap(6);
-            button("Liberar acesso", true, v -> {
+            footer("Liberar acesso", true, v -> {
                 waiting = true;
                 try {
                     startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
                 } catch (Exception e) {
                     try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); } catch (Exception e2) { waiting = false; }
                 }
-            }).requestFocus();
+            });
             button("Sair", false, v -> finish());
             break;
         case ST_LOGS:
@@ -371,16 +437,15 @@ public class LauncherActivity extends Activity {
                      v -> { step = -1; startGame(); });
             break;
         }
-        col.post(() -> col.scrollTo(0, 0));
     }
-    /* passos 1 a 3: antes de escolher, só "Escolher pasta"; depois, o caminho
-       com 🔄, "Trocar pasta" e "Próximo passo" */
+    /* passos 1 a 3: antes de escolher, "Escolher pasta" no rodapé; depois, o
+       caminho com 🔄 e "Trocar pasta", e "Próximo passo" no rodapé */
     private void folderStep(String title, String tip, String path, int req) {
-        text(title, 25, Color.WHITE, true);
+        header(title);
         text(tip, 14, C_GRAY, false);
         gap(4);
         if (path == null) {
-            button("Escolher pasta", true, v -> pick(req)).requestFocus();
+            footer("Escolher pasta", true, v -> pick(req));
             if (req == REQ_GAME) button("Sair", false, v -> finish());
             return;
         }
@@ -390,8 +455,8 @@ public class LauncherActivity extends Activity {
             text((ok ? "✓ Pure.exe versão 1.0.0.1 conferido" : "Pure.exe diferente da versão testada (1.0.0.1)"), 13,
                  ok ? Color.rgb(110, 220, 130) : Color.rgb(255, 196, 90), false);
         }
-        Button[] b = buttons2("Trocar pasta", false, true, v -> pick(req), single ? "Concluir" : "Próximo passo", true, true, v -> next(), 40);
-        b[1].requestFocus();
+        button("Trocar pasta", false, v -> pick(req));
+        footer(single ? "Concluir" : "Próximo passo", true, v -> next());
     }
     /* passo 3: Performance e Estabilidade (tudo opcional) */
     private static final String FX_TIP = "Os efeitos visuais são montados enquanto você joga, o que pode causar pequenos engasgos na primeira vez. "
@@ -399,7 +464,7 @@ public class LauncherActivity extends Activity {
         + "reaproveitados mesmo depois de reinstalar ou atualizar o app. Sem pasta personalizada, o app usa uma pasta interna, que se perde "
         + "ao reinstalar ou apagar os dados.";
     private void perfStep() {
-        text("Performance e Estabilidade", 23, Color.WHITE, true);
+        header("Performance e Estabilidade");
         question2("Importar driver de vídeo?");
         text("Sem driver de vídeo, o jogo usa o driver do sistema.", 13, C_GRAY, false);
         for (Drivers.Info d : Drivers.list(this)) removableRow(Drivers.label(d), () -> { Drivers.remove(this, d.id); show(step); });
@@ -413,7 +478,7 @@ public class LauncherActivity extends Activity {
             int n = Drivers.fxCount(fx);
             text(n > 0 ? "✓ Pasta vinculada: " + n + " efeitos guardados" : "✓ Pasta vinculada (os efeitos aparecem aqui conforme você joga)", 13, Color.rgb(110, 220, 130), false);
         } else plus(v -> pick(REQ_FX));
-        button(single ? "Concluir" : "Próximo passo", true, v -> next()).requestFocus();
+        footer(single ? "Concluir" : "Próximo passo", true, v -> next());
     }
     private void question2(String q) {
         TextView t = text(q + "  (Opcional)", 16, Color.WHITE, true);
@@ -434,16 +499,16 @@ public class LauncherActivity extends Activity {
         row.setBackground(g);
         row.setPadding((int) (12 * dp), (int) (3 * dp), (int) (4 * dp), (int) (3 * dp));
         TextView t = new TextView(this);
-        t.setText(label); t.setTextSize(13); t.setTextColor(Color.rgb(235, 238, 245));
+        t.setText(label); t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(13) * fs); t.setTextColor(Color.rgb(235, 238, 245));
         t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE); t.setMarqueeRepeatLimit(-1); t.setSelected(true);
         row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView x = new TextView(this);
-        x.setText("✕"); x.setTextSize(16); x.setTextColor(Color.rgb(255, 138, 128)); x.setGravity(Gravity.CENTER);
+        x.setText("✕"); x.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(16) * fs); x.setTextColor(Color.rgb(255, 138, 128)); x.setGravity(Gravity.CENTER);
         GradientDrawable xg = new GradientDrawable(); xg.setShape(GradientDrawable.OVAL); xg.setColor(Color.rgb(42, 45, 53));
         x.setBackground(xg);
         x.setFocusable(true); x.setClickable(true);
         x.setOnClickListener(v -> onRemove.run());
-        row.addView(x, new LinearLayout.LayoutParams((int) (30 * dp), (int) (30 * dp)));
+        row.addView(x, new LinearLayout.LayoutParams(Math.round(80 * u * fs), Math.round(80 * u * fs)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = lp.rightMargin = (int) (8 * dp);
         lp.topMargin = (int) (5 * dp);
@@ -452,14 +517,14 @@ public class LauncherActivity extends Activity {
     /* botão redondo "+" */
     private void plus(View.OnClickListener l) {
         TextView b = new TextView(this);
-        b.setText("+"); b.setTextSize(26); b.setTextColor(Color.rgb(10, 34, 54)); b.setGravity(Gravity.CENTER);
+        b.setText("+"); b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(26) * fs); b.setTextColor(Color.rgb(10, 34, 54)); b.setGravity(Gravity.CENTER);
         b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         b.setIncludeFontPadding(false);
         GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(C_BLUE);
         b.setBackground(g);
         b.setFocusable(true); b.setClickable(true);
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (40 * dp), (int) (40 * dp));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(100 * u * fs), Math.round(100 * u * fs));
         lp.gravity = Gravity.CENTER_HORIZONTAL; lp.topMargin = (int) (6 * dp);
         box.addView(b, lp);
     }
@@ -491,7 +556,7 @@ public class LauncherActivity extends Activity {
     /* passos 6 e 7: ainda não disponíveis */
     /* key: opção que o Sim/Não grava; null = ainda não existe ("Em breve") */
     private void question(String title, String q, String tip, String go, String key, View.OnClickListener l) {
-        text(title, 25, Color.WHITE, true);
+        header(title);
         text(q, 17, Color.WHITE, false).setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         text(tip, 14, C_GRAY, false);
         gap(4);
@@ -503,7 +568,7 @@ public class LauncherActivity extends Activity {
             buttons2("Sim", false, false, null, "Não", false, false, null, 36);
             text("Em breve", 13, Color.rgb(255, 196, 90), true);
         }
-        button(go, true, l).requestFocus();
+        footer(go, true, l);
     }
 
     /* ---------- recompilação com dicas ---------- */
@@ -523,7 +588,7 @@ public class LauncherActivity extends Activity {
     private int prepGen;
     private void prepare() {
         final boolean xl = Recomp.available(this);
-        text("Recompilando o jogo", 25, Color.WHITE, true);
+        header("Recompilando o jogo");
         final ProgressBar pb = xl ? new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal) : new ProgressBar(this);
         if (xl) {
             pb.setMax(1000);
@@ -532,40 +597,14 @@ public class LauncherActivity extends Activity {
             lp.gravity = Gravity.CENTER_HORIZONTAL;
             box.addView(pb, lp);
         } else box.addView(pb);
-        TextView status = text("Conferindo os arquivos…", 15, C_GRAY, false);
-        final TextView tip = text(TIPS[0], 14, C_TIP, false);
-        tip.setMinLines(5);
-        /* setas para ler todas as dicas; também trocam sozinhas */
-        LinearLayout nav = new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL); nav.setGravity(Gravity.CENTER);
-        final TextView cnt = new TextView(this);
-        cnt.setTextColor(Color.rgb(170, 172, 180)); cnt.setTextSize(14); cnt.setGravity(Gravity.CENTER);
-        final int[] i = { 0 };
+        TextView status = text("Conferindo os arquivos…", 13, C_GRAY, false);
+        /* dicas: passam sozinhas ou arrastando para os lados; as bolinhas mostram qual é */
+        final TipPager tips = new TipPager(this, TIPS, 54 * u, C_TIP);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        box.addView(tips, tl);
+        box.addView(tips.dots(u), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(56 * u)));
+        footer("Próximo passo", false, null);
         Handler h = new Handler(Looper.getMainLooper());
-        final Runnable[] rot = new Runnable[1];
-        Runnable upd = () -> { tip.setText(TIPS[i[0]]); cnt.setText((i[0] + 1) + " de " + TIPS.length); };
-        rot[0] = () -> {
-            if (step != ST_PREP) return;
-            i[0] = (i[0] + 1) % TIPS.length; upd.run(); h.postDelayed(rot[0], 7000);
-        };
-        for (int dir : new int[] { -1, 1 }) {
-            TextView a = new TextView(this);
-            a.setText(dir < 0 ? "◀" : "▶"); a.setTextSize(13); a.setTextColor(C_TIP); a.setGravity(Gravity.CENTER);
-            GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(Color.rgb(38, 42, 52));
-            a.setBackground(g); a.setFocusable(true); a.setClickable(true);
-            final int dd = dir;
-            a.setOnClickListener(v -> {
-                i[0] = (i[0] + dd + TIPS.length) % TIPS.length; upd.run();
-                h.removeCallbacks(rot[0]); h.postDelayed(rot[0], 12000);
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (28 * dp), (int) (28 * dp));
-            lp.leftMargin = lp.rightMargin = (int) (10 * dp);
-            if (dir < 0) { nav.addView(a, lp); nav.addView(cnt, new LinearLayout.LayoutParams((int) (64 * dp), LinearLayout.LayoutParams.WRAP_CONTENT)); }
-            else nav.addView(a, lp);
-        }
-        box.addView(nav, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        upd.run();
-        h.postDelayed(rot[0], 7000);
         final int gen = ++prepGen;
         new Thread(() -> {
             String m0 = checkGame();
@@ -574,11 +613,11 @@ public class LauncherActivity extends Activity {
             h.post(() -> {
                 /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */
                 if (gen != prepGen || step != ST_PREP) return;
-                if (msg != null) { status.setText(msg); button("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
+                if (msg != null) { status.setText(msg); footer("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
                 prefs.edit().putBoolean(KEY_SETUP, true).apply();
                 if (xl) status.setText("Recompilado: 100%  ·  pronto para jogar");
                 /* o usuário lê as dicas no tempo dele e segue pelo botão */
-                button("Próximo passo", true, v -> show(ST_TRAD)).requestFocus();
+                footer("Próximo passo", true, v -> show(ST_TRAD)).setOnKeyListener(tips.keys);
             });
         }).start();
     }
