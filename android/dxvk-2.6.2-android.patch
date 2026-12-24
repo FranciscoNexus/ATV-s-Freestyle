@@ -596,7 +596,7 @@ index f9dbae1..1321123 100644
  
      if (devExtensions.khrMaintenance5) {
 diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
-index ee47933..85b6efc 100644
+index ee47933..eca7d29 100644
 --- a/src/dxvk/dxvk_context.cpp
 +++ b/src/dxvk/dxvk_context.cpp
 @@ -6,6 +6,9 @@
@@ -609,7 +609,51 @@ index ee47933..85b6efc 100644
  namespace dxvk {
    
    DxvkContext::DxvkContext(const Rc<DxvkDevice>& device)
-@@ -5980,6 +5983,30 @@ namespace dxvk {
+@@ -71,6 +74,8 @@ namespace dxvk {
+     m_cmd = cmdList;
+     m_cmd->init();
+ 
++    m_descriptorSetCache.invalidate();
++
+     if (m_descriptorPool == nullptr)
+       m_descriptorPool = m_descriptorManager->getDescriptorPool();
+ 
+@@ -1732,7 +1737,7 @@ namespace dxvk {
+         // Most common case, just emit a single draw
+         if constexpr (Indexed) {
+           m_cmd->cmdDrawIndexed(draws->indexCount, draws->instanceCount,
+-            draws->firstIndex, draws->vertexOffset, draws->firstInstance);
++            draws->firstIndex + m_indexBias, draws->vertexOffset, draws->firstInstance);
+         } else {
+           m_cmd->cmdDraw(draws->vertexCount, draws->instanceCount,
+             draws->firstVertex, draws->firstInstance);
+@@ -1748,7 +1753,7 @@ namespace dxvk {
+ 
+           if constexpr (Indexed) {
+             m_cmd->cmdDrawIndexed(draws[i].indexCount, draws[i].instanceCount,
+-              draws[i].firstIndex, draws[i].vertexOffset, draws[i].firstInstance);
++              draws[i].firstIndex + m_indexBias, draws[i].vertexOffset, draws[i].firstInstance);
+           } else {
+             m_cmd->cmdDraw(draws[i].vertexCount, draws[i].instanceCount,
+               draws[i].firstVertex, draws[i].firstInstance);
+@@ -1777,7 +1782,7 @@ namespace dxvk {
+ 
+           if constexpr (Indexed) {
+             auto& drawInfo = batch[batchSize++];
+-            drawInfo.firstIndex = draws[i].firstIndex;
++            drawInfo.firstIndex = draws[i].firstIndex + m_indexBias;
+             drawInfo.indexCount = draws[i].indexCount;
+             drawInfo.vertexOffset = draws[i].vertexOffset;
+           } else {
+@@ -5585,6 +5590,7 @@ namespace dxvk {
+       this->flushClears(true);
+ 
+       // Make sure all graphics state gets reapplied on the next draw
++      m_boundIndexBuffer = VK_NULL_HANDLE;
+       m_descriptorState.dirtyStages(VK_SHADER_STAGE_ALL_GRAPHICS);
+ 
+       m_flags.set(
+@@ -5980,6 +5986,30 @@ namespace dxvk {
    }
    
    
@@ -640,7 +684,7 @@ index ee47933..85b6efc 100644
    void DxvkContext::renderPassUnbindFramebuffer() {
      if (m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd)) {
        m_flags.clr(DxvkContextFlag::GpRenderPassSecondaryCmd);
-@@ -5999,6 +6026,9 @@ namespace dxvk {
+@@ -5999,6 +6029,9 @@ namespace dxvk {
        m_cmd->cmdExecuteCommands(1, &cmdBuffer);
      }
  
@@ -649,6 +693,246 @@ index ee47933..85b6efc 100644
 +
      // End actual rendering command
      m_cmd->cmdEndRendering();
+ 
+@@ -6381,22 +6414,39 @@ namespace dxvk {
+     dirtySetMask &= layoutSetMask;
+ 
+     std::array<VkDescriptorSet, DxvkDescriptorSets::SetCount> sets;
+-    m_descriptorPool->alloc(layout, dirtySetMask, sets.data());
++
++    // Number of dynamic offsets up to and including each set
++    std::array<uint32_t, DxvkDescriptorSets::SetCount + 1u> offsetIndex = { };
++    std::array<uint32_t, DxvkDescriptorSets::SetCount * DxvkBindingSetLayout::MaxDynamicUniformBuffers> offsets;
+ 
+     uint32_t descriptorCount = 0;
++    uint32_t offsetCount = 0;
++
++    DxvkDescriptorSetCache::Key key;
+ 
+     for (auto setIndex : bit::BitMask(dirtySetMask)) {
+       uint32_t bindingCount = bindings.getBindingCount(setIndex);
+-      VkDescriptorSet set = sets[setIndex];
++      uint32_t firstDescriptor = descriptorCount;
++
++      bool useDynamicOffsets = layout->hasDynamicUniformBuffers(setIndex);
++      bool useCache = !useDescriptorTemplates && m_device->config().descriptorCache
++        && bindingCount <= DxvkDescriptorSetCache::MaxBindings;
++
++      if (useCache)
++        key.reset(layout->getSetLayout(setIndex));
++
++      offsetIndex[setIndex] = offsetCount;
+ 
+       for (uint32_t j = 0; j < bindingCount; j++) {
+         const auto& binding = bindings.getBinding(setIndex, j);
+ 
+         if (!useDescriptorTemplates) {
+           auto& descriptorWrite = m_descriptorWrites[descriptorCount];
+-          descriptorWrite.dstSet = set;
+           descriptorWrite.dstBinding = j;
+           descriptorWrite.descriptorType = binding.descriptorType;
++
++          if (useDynamicOffsets && binding.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
++            descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+         }
+ 
+         auto& descriptorInfo = m_descriptors[descriptorCount++];
+@@ -6559,6 +6609,11 @@ namespace dxvk {
+               descriptorInfo.buffer.offset = 0;
+               descriptorInfo.buffer.range = VK_WHOLE_SIZE;
+             }
++
++            if (useDynamicOffsets) {
++              offsets[offsetCount++] = uint32_t(descriptorInfo.buffer.offset);
++              descriptorInfo.buffer.offset = 0;
++            }
+           } break;
+ 
+           case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
+@@ -6582,34 +6637,74 @@ namespace dxvk {
+           default:
+             break;
+         }
++
++        if (useCache) {
++          switch (binding.descriptorType) {
++            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
++            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
++              key.add(uint64_t(descriptorInfo.buffer.buffer),
++                descriptorInfo.buffer.offset, descriptorInfo.buffer.range);
++              break;
++
++            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
++            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
++              key.add(uint64_t(descriptorInfo.texelBuffer), 0u, 0u);
++              break;
++
++            default:
++              key.add(uint64_t(descriptorInfo.image.sampler),
++                uint64_t(descriptorInfo.image.imageView),
++                uint64_t(descriptorInfo.image.imageLayout));
++          }
++        }
++      }
++
++      if (useCache) {
++        VkDescriptorSet& set = m_descriptorSetCache.lookup(setIndex, key);
++
++        if (set) {
++          // Already written earlier, nothing to do
++          sets[setIndex] = set;
++          descriptorCount = firstDescriptor;
++          continue;
++        }
++
++        m_descriptorPool->alloc(layout, 1u << setIndex, sets.data());
++        set = sets[setIndex];
++      } else {
++        m_descriptorPool->alloc(layout, 1u << setIndex, sets.data());
+       }
+ 
+       if (useDescriptorTemplates) {
+-        m_cmd->updateDescriptorSetWithTemplate(set,
++        m_cmd->updateDescriptorSetWithTemplate(sets[setIndex],
+           layout->getSetUpdateTemplate(setIndex),
+           &m_descriptors[0]);
+         descriptorCount = 0;
++      } else {
++        for (uint32_t j = firstDescriptor; j < descriptorCount; j++)
++          m_descriptorWrites[j].dstSet = sets[setIndex];
+       }
++    }
+ 
+-      // If the next set is not dirty, update and bind all previously
+-      // updated sets in one go in order to reduce api call overhead.
+-      if (!(((dirtySetMask >> 1) >> setIndex) & 1u)) {
+-        if (!useDescriptorTemplates) {
+-          m_cmd->updateDescriptorSets(descriptorCount,
+-            m_descriptorWrites.data());
+-          descriptorCount = 0;
+-        }
++    // Write all new sets in one go in order to reduce api call overhead
++    if (!useDescriptorTemplates && descriptorCount)
++      m_cmd->updateDescriptorSets(descriptorCount, m_descriptorWrites.data());
+ 
+-        // Find first dirty set in the mask and clear bits
+-        // for all sets that we're going to update here.
+-        uint32_t firstSet = bit::tzcnt(dirtySetMask);
+-        dirtySetMask &= (~1u) << setIndex;
++    // Bind each range of consecutive dirty sets
++    while (dirtySetMask) {
++      uint32_t firstSet = bit::tzcnt(dirtySetMask);
++      uint32_t setCount = bit::tzcnt(~(dirtySetMask >> firstSet));
++      uint32_t nextMask = dirtySetMask & (~0u << (firstSet + setCount));
+ 
+-        m_cmd->cmdBindDescriptorSets(DxvkCmdBuffer::ExecBuffer,
+-          BindPoint, layout->getPipelineLayout(independentSets),
+-          firstSet, setIndex - firstSet + 1, &sets[firstSet],
+-          0, nullptr);
+-      }
++      uint32_t firstOffset = offsetIndex[firstSet];
++      uint32_t lastOffset = nextMask ? offsetIndex[bit::tzcnt(nextMask)] : offsetCount;
++
++      m_cmd->cmdBindDescriptorSets(DxvkCmdBuffer::ExecBuffer,
++        BindPoint, layout->getPipelineLayout(independentSets),
++        firstSet, setCount, &sets[firstSet],
++        lastOffset - firstOffset, &offsets[firstOffset]);
++
++      dirtySetMask = nextMask;
+     }
+   }
+ 
+@@ -6873,6 +6968,7 @@ namespace dxvk {
+   }
+ 
+ 
++  template<bool Indirect>
+   bool DxvkContext::updateIndexBufferBinding() {
+     if (unlikely(!m_state.vi.indexBuffer.length()))
+       return false;
+@@ -6880,15 +6976,37 @@ namespace dxvk {
+     m_flags.clr(DxvkContextFlag::GpDirtyIndexBuffer);
+     auto bufferInfo = m_state.vi.indexBuffer.getDescriptor();
+ 
+-    if (m_features.test(DxvkContextFeature::IndexBufferRobustness)) {
++    // Most index buffers are part of the same few large Vulkan buffers.
++    // Bind those as a whole and offset the first index of each draw, so
++    // that nothing needs to be bound as long as the buffer is the same.
++    // This is not possible if draw parameters come from a buffer.
++    uint32_t indexShift = m_state.vi.indexType == VK_INDEX_TYPE_UINT16 ? 1u : 2u;
++    bool useBias = !Indirect && m_device->config().indexBufferBias
++      && m_state.vi.indexType != VK_INDEX_TYPE_UINT8_EXT
++      && !(bufferInfo.buffer.offset & ((1u << indexShift) - 1u));
++
++    m_indexBias = useBias ? uint32_t(bufferInfo.buffer.offset >> indexShift) : 0u;
++
++    if (useBias && m_boundIndexBuffer == bufferInfo.buffer.buffer && m_boundIndexType == m_state.vi.indexType) {
++      // Already bound
++    } else if (useBias) {
++      m_boundIndexBuffer = bufferInfo.buffer.buffer;
++      m_boundIndexType = m_state.vi.indexType;
++
++      m_cmd->cmdBindIndexBuffer(bufferInfo.buffer.buffer, 0u, m_state.vi.indexType);
++    } else if (m_features.test(DxvkContextFeature::IndexBufferRobustness)) {
+       VkDeviceSize align = m_state.vi.indexType == VK_INDEX_TYPE_UINT16 ? 2 : 4;
+       VkDeviceSize range = bufferInfo.buffer.range & ~(align - 1);
+ 
++      m_boundIndexBuffer = VK_NULL_HANDLE;
++
+       m_cmd->cmdBindIndexBuffer2(
+         bufferInfo.buffer.buffer,
+         bufferInfo.buffer.offset,
+         range, m_state.vi.indexType);
+     } else {
++      m_boundIndexBuffer = VK_NULL_HANDLE;
++
+       m_cmd->cmdBindIndexBuffer(
+         bufferInfo.buffer.buffer,
+         bufferInfo.buffer.offset,
+@@ -7300,8 +7418,8 @@ namespace dxvk {
+         this->beginBarrierControlDebugRegion<VK_PIPELINE_BIND_POINT_GRAPHICS>();
+     }
+ 
+-    if (m_flags.test(DxvkContextFlag::GpDirtyIndexBuffer) && Indexed) {
+-      if (unlikely(!this->updateIndexBufferBinding()))
++    if (Indexed && (m_flags.test(DxvkContextFlag::GpDirtyIndexBuffer) || (Indirect && m_indexBias))) {
++      if (unlikely(!this->updateIndexBufferBinding<Indirect>()))
+         return false;
+     }
+     
+@@ -8099,6 +8217,8 @@ namespace dxvk {
+ 
+ 
+   void DxvkContext::beginCurrentCommands() {
++    m_boundIndexBuffer = VK_NULL_HANDLE;
++
+     beginActiveDebugRegions();
+ 
+     // The current state of the internal command buffer is
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index bf549f7..df036ee 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1423,6 +1423,12 @@ namespace dxvk {
+     std::vector<VkWriteDescriptorSet> m_descriptorWrites;
+     std::vector<DxvkDescriptorInfo>   m_descriptors;
+ 
++    DxvkDescriptorSetCache            m_descriptorSetCache;
++
++    VkBuffer                          m_boundIndexBuffer = VK_NULL_HANDLE;
++    VkIndexType                       m_boundIndexType   = VK_INDEX_TYPE_UINT16;
++    uint32_t                          m_indexBias        = 0u;
++
+     std::array<DxvkShaderResourceSlot, MaxNumResourceSlots>  m_rc;
+     std::array<DxvkGraphicsPipeline*, 4096> m_gpLookupCache = { };
+     std::array<DxvkComputePipeline*,   256> m_cpLookupCache = { };
+@@ -1762,6 +1768,7 @@ namespace dxvk {
+       const Rc<DxvkImage>&          image,
+       const VkImageSubresourceRange& subresources);
+ 
++    template<bool Indirect>
+     bool updateIndexBufferBinding();
+     void updateVertexBufferBindings();
  
 diff --git a/src/dxvk/dxvk_cs.cpp b/src/dxvk/dxvk_cs.cpp
 index 5803780..3b9cfb4 100644
@@ -808,6 +1092,166 @@ index 2fff2f7..9323458 100644
      void threadFunc();
      
    };
+diff --git a/src/dxvk/dxvk_descriptor.cpp b/src/dxvk/dxvk_descriptor.cpp
+index 120c9f1..521055b 100644
+--- a/src/dxvk/dxvk_descriptor.cpp
++++ b/src/dxvk/dxvk_descriptor.cpp
+@@ -240,6 +240,12 @@ namespace dxvk {
+     // we will typically end up using all available pool memory before
+     // the descriptor set limit becomes the limiting factor.
+     m_maxSets = env::is32BitHostPlatform() ? 24576u : 49152u;
++
++#ifdef __ANDROID__
++    // Pools reserve their memory up front. A frame needs far fewer sets
++    // than this with the descriptor cache, and more pools can be added.
++    m_maxSets = 8192u;
++#endif
+   }
+ 
+ 
+@@ -284,17 +290,34 @@ namespace dxvk {
+     // Samplers and uniform buffers may be special on some implementations
+     // so we should allocate space for a reasonable number of both, but
+     // assume that all other descriptor types share pool memory.
+-    std::array<VkDescriptorPoolSize, 8> pools = {{
++    std::array<VkDescriptorPoolSize, 9> pools = {{
+       { VK_DESCRIPTOR_TYPE_SAMPLER,                m_maxSets * 1  },
+       { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_maxSets / 4  },
+       { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          m_maxSets / 2  },
+       { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_maxSets / 64 },
+       { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,   m_maxSets / 2  },
+       { VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,   m_maxSets / 64 },
+-      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         m_maxSets * 2  },
++      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         m_maxSets      },
++      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, m_maxSets * 2  },
+       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         m_maxSets / 2  },
+     }};
+     
++#ifdef __ANDROID__
++    // D3D9 shaders only use combined image samplers and uniform buffers
++    // in practice, anything else is needed for few internal operations.
++    pools = {{
++      { VK_DESCRIPTOR_TYPE_SAMPLER,                m_maxSets / 8  },
++      { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, m_maxSets * 2  },
++      { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          m_maxSets / 8  },
++      { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          m_maxSets / 64 },
++      { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,   m_maxSets / 8  },
++      { VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,   m_maxSets / 64 },
++      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         m_maxSets      },
++      { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, m_maxSets * 2  },
++      { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         m_maxSets / 8  },
++    }};
++#endif
++
+     VkDescriptorPoolCreateInfo info = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+     info.maxSets       = m_maxSets;
+     info.poolSizeCount = pools.size();
+diff --git a/src/dxvk/dxvk_descriptor.h b/src/dxvk/dxvk_descriptor.h
+index 5e88bde..05a6fb1 100644
+--- a/src/dxvk/dxvk_descriptor.h
++++ b/src/dxvk/dxvk_descriptor.h
+@@ -1,5 +1,8 @@
+ #pragma once
+ 
++#include <cstring>
++#include <vector>
++
+ #include <vector>
+ 
+ #include "dxvk_include.h"
+@@ -23,6 +26,92 @@ namespace dxvk {
+     VkDescriptorBufferInfo buffer;
+     VkBufferView           texelBuffer;
+   };
++
++
++  /**
++   * \brief Descriptor set cache
++   *
++   * Finds sets that were written earlier in the same command list with
++   * the exact same contents. All resources used by a command list are
++   * kept alive by it, so handles cannot be reused for new objects as
++   * long as entries are discarded when a new command list begins.
++   */
++  class DxvkDescriptorSetCache {
++
++  public:
++
++    static constexpr uint32_t MaxBindings = 16u;
++
++    struct Key {
++      VkDescriptorSetLayout layout = VK_NULL_HANDLE;
++      uint64_t hash  = 0u;
++      uint32_t count = 0u;
++      std::array<uint64_t, MaxBindings * 3u> words;
++
++      void reset(VkDescriptorSetLayout l) {
++        layout = l;
++        hash = uint64_t(l);
++        count = 0u;
++      }
++
++      void add(uint64_t a, uint64_t b, uint64_t c) {
++        words[count + 0u] = a;
++        words[count + 1u] = b;
++        words[count + 2u] = c;
++        count += 3u;
++
++        hash = ((hash ^ a) * 0x9e3779b97f4a7c15ull);
++        hash = ((hash ^ (hash >> 32) ^ b) * 0x9e3779b97f4a7c15ull) + c;
++      }
++    };
++
++    DxvkDescriptorSetCache()
++    : m_entries(EntryCount) { }
++
++    /**
++     * \brief Discards all entries
++     */
++    void invalidate() {
++      m_epoch++;
++    }
++
++    /**
++     * \brief Looks up a descriptor set
++     *
++     * \param [in] set Set index
++     * \param [in] key Set contents
++     * \returns Entry. The caller must write its \c set if
++     *    that is a null handle, and may use it otherwise.
++     */
++    VkDescriptorSet& lookup(uint32_t set, const Key& key) {
++      auto& e = m_entries[((key.hash >> 58) + set * 64u) % EntryCount];
++
++      if (e.epoch != m_epoch || e.key.layout != key.layout || e.key.count != key.count
++       || std::memcmp(e.key.words.data(), key.words.data(), key.count * sizeof(uint64_t))) {
++        e.epoch = m_epoch;
++        e.set = VK_NULL_HANDLE;
++        e.key.layout = key.layout;
++        e.key.count = key.count;
++        std::memcpy(e.key.words.data(), key.words.data(), key.count * sizeof(uint64_t));
++      }
++
++      return e.set;
++    }
++
++  private:
++
++    static constexpr uint32_t EntryCount = 64u * 3u;
++
++    struct Entry {
++      uint64_t        epoch = 0u;
++      VkDescriptorSet set   = VK_NULL_HANDLE;
++      Key             key;
++    };
++
++    std::vector<Entry> m_entries;
++    uint64_t           m_epoch = 1u;
++
++  };
+   
+   
+   /**
 diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
 index a18a5e7..5054a21 100644
 --- a/src/dxvk/dxvk_device.cpp
@@ -1019,6 +1463,127 @@ index ba022f9..ec09f86 100644
      auto vk = m_device->vkd();
  
      DxvkShaderStageInfo stageInfo(m_device);
+diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
+index 27d8d19..075c366 100644
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -29,6 +29,8 @@ namespace dxvk {
+     zeroMappedMemory      = config.getOption<bool>    ("dxvk.zeroMappedMemory",       false);
+     allowFse              = config.getOption<bool>    ("dxvk.allowFse",               false);
+     deviceFilter          = config.getOption<std::string>("dxvk.deviceFilter",        "");
++    descriptorCache       = config.getOption<bool>    ("dxvk.descriptorCache",        true);
++    indexBufferBias       = config.getOption<bool>    ("dxvk.indexBufferBias",        true);
+     tilerMode             = config.getOption<Tristate>("dxvk.tilerMode",              Tristate::Auto);
+   }
+ 
+diff --git a/src/dxvk/dxvk_options.h b/src/dxvk/dxvk_options.h
+index 5569a9b..8db9ef6 100644
+--- a/src/dxvk/dxvk_options.h
++++ b/src/dxvk/dxvk_options.h
+@@ -67,6 +67,14 @@ namespace dxvk {
+     /// Whether to enable tiler optimizations
+     Tristate tilerMode = Tristate::Auto;
+ 
++    // Reuse descriptor sets with identical contents, and
++    // use dynamic offsets for uniform buffers.
++    bool descriptorCache = true;
++
++    // Fold index buffer offsets into the first index of a draw
++    // so that index buffers don't have to be bound each time.
++    bool indexBufferBias = true;
++
+     // Device name
+     std::string deviceFilter;
+   };
+diff --git a/src/dxvk/dxvk_pipelayout.cpp b/src/dxvk/dxvk_pipelayout.cpp
+index e3da3e1..94ada4e 100644
+--- a/src/dxvk/dxvk_pipelayout.cpp
++++ b/src/dxvk/dxvk_pipelayout.cpp
+@@ -156,12 +156,32 @@ namespace dxvk {
+     std::vector<VkDescriptorSetLayoutBinding> bindingInfos;
+     std::vector<VkDescriptorUpdateTemplateEntry> templateInfos;
+ 
++    // Uniform buffers typically get a new offset for each draw. If that is
++    // passed as a dynamic offset, the descriptor set itself can be reused.
++    // Split the device limit evenly between the vertex and fragment sets.
++    uint32_t uniformBufferCount = 0u;
++
++    for (uint32_t i = 0; i < key.getBindingCount(); i++) {
++      if (key.getBinding(i).descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
++        uniformBufferCount++;
++    }
++
++    uint32_t maxUniformBuffers = std::min(MaxDynamicUniformBuffers,
++      m_device->properties().core.properties.limits.maxDescriptorSetUniformBuffersDynamic / 2u);
++
++    m_dynamicUniformBuffers = !env::is32BitHostPlatform()
++      && m_device->config().descriptorCache
++      && uniformBufferCount && uniformBufferCount <= maxUniformBuffers;
++
+     bindingInfos.reserve(key.getBindingCount());
+     templateInfos.reserve(key.getBindingCount());
+ 
+     for (uint32_t i = 0; i < key.getBindingCount(); i++) {
+       auto entry = key.getBinding(i);
+ 
++      if (m_dynamicUniformBuffers && entry.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
++        entry.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
++
+       VkDescriptorSetLayoutBinding bindingInfo;
+       bindingInfo.binding = i;
+       bindingInfo.descriptorType = entry.descriptorType;
+diff --git a/src/dxvk/dxvk_pipelayout.h b/src/dxvk/dxvk_pipelayout.h
+index a4da937..0b08be9 100644
+--- a/src/dxvk/dxvk_pipelayout.h
++++ b/src/dxvk/dxvk_pipelayout.h
+@@ -255,6 +255,9 @@ namespace dxvk {
+ 
+   public:
+ 
++    /// Maximum number of dynamic uniform buffers in one set
++    static constexpr uint32_t MaxDynamicUniformBuffers = 8u;
++
+     DxvkBindingSetLayout(
+             DxvkDevice*           device,
+       const DxvkBindingSetLayoutKey& key);
+@@ -277,11 +280,22 @@ namespace dxvk {
+       return m_template;
+     }
+ 
++    /**
++     * \brief Checks whether uniform buffers use dynamic offsets
++     *
++     * If \c true, all uniform buffer descriptors in the set are of the
++     * dynamic type and an offset must be passed for each when binding.
++     */
++    bool hasDynamicUniformBuffers() const {
++      return m_dynamicUniformBuffers;
++    }
++
+   private:
+ 
+     DxvkDevice*                   m_device;
+     VkDescriptorSetLayout         m_layout    = VK_NULL_HANDLE;
+     VkDescriptorUpdateTemplate    m_template  = VK_NULL_HANDLE;
++    bool                          m_dynamicUniformBuffers = false;
+ 
+   };
+ 
+@@ -531,6 +545,14 @@ namespace dxvk {
+       return m_bindingObjects[set]->getSetUpdateTemplate();
+     }
+ 
++    /**
++     * \brief Checks whether uniform buffers in a set use dynamic offsets
++     * \param [in] set Descriptor set index
++     */
++    bool hasDynamicUniformBuffers(uint32_t set) const {
++      return m_bindingObjects[set]->hasDynamicUniformBuffers();
++    }
++
+     /**
+      * \brief Retrieves pipeline layout
+      *
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
 index 45da633..6488b4c 100644
 --- a/src/dxvk/dxvk_presenter.cpp
