@@ -5,6 +5,78 @@ estática.** O projeto **não contém nem distribui nenhum arquivo do jogo**: o 
 usa a cópia do próprio usuário, e as telas do jogo que precisam de ajuste são
 convertidas no aparelho.
 
+## Como o jogo está hoje
+
+### Instalação guiada
+
+Passo 5: o app recompila o jogo no próprio celular e mostra dicas enquanto isso.
+
+![Passo 5: o app recompila o jogo no próprio celular e mostra dicas enquanto isso.](docs/img/galeria/01-setup-recompilacao.jpg)
+
+Passo 6: textos do jogo em português do Brasil.
+
+![Passo 6: textos do jogo em português do Brasil.](docs/img/galeria/02-setup-traducao.jpg)
+
+Passo 7: dublagem do narrador, ainda em desenvolvimento.
+
+![Passo 7: dublagem do narrador, ainda em desenvolvimento.](docs/img/galeria/03-setup-dublagem.jpg)
+
+### Controles de toque
+
+O que cada botão faz durante a corrida.
+
+![O que cada botão faz durante a corrida.](docs/img/galeria/04-controles-botoes.jpg)
+
+No ar, deslize do acelerador até a manobra. Continue arrastando para fazer a variação.
+
+![No ar, deslize do acelerador até a manobra. Continue arrastando para fazer a variação.](docs/img/galeria/05-controles-manobra.jpg)
+
+Com o AUTO ligado, o quadriciclo acelera sozinho.
+
+![Com o AUTO ligado, o quadriciclo acelera sozinho.](docs/img/galeria/06-controles-auto.jpg)
+
+### Medidor de desempenho e emoji de temperatura
+
+O medidor pode ficar em linha ou em coluna. O emoji mostra o quanto o celular está quente.
+
+![O medidor pode ficar em linha ou em coluna. O emoji mostra o quanto o celular está quente.](docs/img/galeria/07-medidor-emojis.jpg)
+
+### Menu lateral
+
+Tela inicial do menu, que abre por cima do jogo.
+
+![Tela inicial do menu, que abre por cima do jogo.](docs/img/galeria/08-menu-lateral.jpg)
+
+Gráficos: limite de FPS, realce na sombra e SGSR 1.
+
+![Gráficos: limite de FPS, realce na sombra e SGSR 1.](docs/img/galeria/09-menu-graficos.jpg)
+
+Controles: estilo dos botões (Xbox, PlayStation ou PC), posição e vibração.
+
+![Controles: estilo dos botões (Xbox, PlayStation ou PC), posição e vibração.](docs/img/galeria/10-menu-controles.jpg)
+
+### Jogo em português
+
+Fim de corrida com os textos traduzidos, em um Poco F6.
+
+![Fim de corrida com os textos traduzidos, em um Poco F6.](docs/img/galeria/11-jogo-em-portugues.jpg)
+
+### Imagem mais nítida (SGSR 1)
+
+A mesma cena em 720p, ampliada 3 vezes, sem e com o SGSR 1.
+
+![A mesma cena em 720p, ampliada 3 vezes, sem e com o SGSR 1.](docs/img/galeria/12-sgsr1-zoom.jpg)
+
+A mesma comparação na tela inteira.
+
+![A mesma comparação na tela inteira.](docs/img/galeria/13-sgsr1-tela-inteira.jpg)
+
+As telas da instalação, dos controles, do medidor e do menu foram geradas no
+computador com o código do app, versão 0.56 de teste. Os números do medidor são
+um exemplo, e a comparação do SGSR 1 foi calculada a partir de uma captura do
+jogo. O PURE e suas imagens pertencem aos seus donos; este projeto não tem
+ligação com eles.
+
 ## Importante: não apague a pasta do jogo
 
 O APK recompila **apenas o executável do jogo (`Pure.exe`) e as DLLs**
