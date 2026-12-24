@@ -28,8 +28,12 @@ static int fcmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)
 
 /* mesma ordem do HR de xl.c */
 static const uint8_t HR[8] = { 23, 24, 25, 26, 27, 28, 21, 29 };
-static void regs_out(Code *c) { for (int r = 0; r < 8; r += 2) a_stpw(c, HR[r], HR[r + 1], 19, (uint32_t)r * 4); }
-static void regs_in(Code *c) { for (int r = 0; r < 8; r += 2) a_ldpw(c, HR[r], HR[r + 1], 19, (uint32_t)r * 4); }
+static void regs_out(Code *c) { for (int r = 0; r < 8; r += 2) a_stpw(c, HR[r], HR[r + 1], 19, (uint32_t)r * 4); xl_top_out(c); }
+static void regs_in(Code *c) {
+    for (int r = 0; r < 8; r += 2) a_ldpw(c, HR[r], HR[r + 1], 19, (uint32_t)r * 4);
+    a64(c, 0x8B204000u | (uint32_t)HR[4] << 16 | 20u << 5 | HR[4]);     /* x27 = M + esp */
+    xl_top_in(c);
+}
 static int find(const Xl *x, uint32_t t) {
     int lo = 0, hi = x->nfuncs;
     while (lo < hi) { int m = (lo + hi) / 2; if (x->funcs[m].addr < t) lo = m + 1; else hi = m; }
@@ -49,8 +53,8 @@ static void finish(Xl *x) {
     a_stp_pre(c, 29, 30, SP, -96);
     for (int r = 19; r < 29; r += 2) a_stp(c, r, r + 1, SP, 16 + 8 * (r - 19));
     a_movrx(c, 19, 0);
-    a64(c, page_adrp((uint32_t)c->n, 22, 0));
-    a_ldrx_i(c, 20, 22, XL_GOT_M * 8);
+    a64(c, page_adrp((uint32_t)c->n, 20, 0));
+    a_ldrx_i(c, 20, 20, XL_GOT_M * 8);
     regs_in(c); a_blr(c, 17); regs_out(c);
     for (int r = 27; r >= 19; r -= 2) a_ldp(c, r, r + 1, SP, 16 + 8 * (r - 19));
     a_ldp_post(c, 29, 30, SP, 96);
@@ -58,7 +62,7 @@ static void finish(Xl *x) {
     /* tr: código traduzido chama o que está fora do bloco (w1 = alvo) pelo rt_call */
     x->l_tr = (uint32_t)c->n;
     a64(c, 0xF81F0FFEu);                                        /* str x30, [sp, #-16]! */
-    regs_out(c); a_movrx(c, 0, 19); a_ldrx_i(c, 16, 22, XL_GOT_CALL * 8); a_blr(c, 16); regs_in(c);
+    regs_out(c); a_movrx(c, 0, 19); a64(c, page_adrp((uint32_t)c->n, 16, 0)); a_ldrx_i(c, 16, 16, XL_GOT_CALL * 8); a_blr(c, 16); regs_in(c);
     a64(c, 0xF84107FEu); a_ret(c);                              /* ldr x30, [sp], #16 */
     /* disp: chamada indireta (w1 = alvo): tabela por endereço / 16; não achou, tr */
     int k = 8;
@@ -75,7 +79,8 @@ static void finish(Xl *x) {
         a_cmpw(c, 16, 1);
         j_miss = (uint32_t)c->n; a64(c, 0);
         a64(c, 0xD360FC00u | 16u << 5 | 16);
-        a64(c, 0x8B000000u | 16u << 16 | 22u << 5 | 16); a_br(c, 16);
+        a64(c, page_adrp((uint32_t)c->n, 17, 0));
+        a64(c, 0x8B000000u | 16u << 16 | 17u << 5 | 16); a_br(c, 16);
         c->p[j_miss] = enc_bcond((int32_t)((uint32_t)c->n - j_miss), CC_NE);
     }
     a_ubfmw(c, 16, 1, 4, 4 + k - 1);
@@ -85,7 +90,8 @@ static void finish(Xl *x) {
     a64(c, enc_bcond((int32_t)x->l_tr - (int32_t)c->n, CC_NE));
     if (ic) a_strx_i(c, 16, 2, (uint32_t)offsetof(CPU, icall));
     a64(c, 0xD360FC00u | 16u << 5 | 16);                        /* lsr x16, x16, #32 */
-    a64(c, 0x8B000000u | 16u << 16 | 22u << 5 | 16); a_br(c, 16);
+    a64(c, page_adrp((uint32_t)c->n, 17, 0));
+    a64(c, 0x8B000000u | 16u << 16 | 17u << 5 | 16); a_br(c, 16);
     /* chamadas diretas; alvo fora do bloco (ou trocado pelo runtime): um toco por alvo */
     uint32_t nv = 1; while (nv < (uint32_t)x->ncfix + 16) nv <<= 1;
     struct { uint32_t t, at; } *v = calloc(nv, sizeof *v);

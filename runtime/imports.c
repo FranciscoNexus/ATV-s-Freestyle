@@ -201,20 +201,25 @@ static inline void h_wake(Handle *h) { if (h->waiters) pthread_cond_broadcast(&h
    e acordar custa mais que o próprio pedaço. Antes de dormir, ela olha o
    objeto por até 60 us sem pegar a trava. Só ela: as outras dormem direto. */
 static void h_spin(const Handle *h, int tid) {
+    int t = h->type;
+    const int *w = t == H_EVENT || t == H_THREAD ? &h->signaled : t == H_SEM ? &h->count : t == H_MUTEX ? &h->owner_tid : NULL;
+    if (!w) return;
     uint64_t end = 0;
     for (unsigned i = 0;; i++) {
-        int t = h->type, ready = 1;
-        if (t == H_EVENT || t == H_THREAD) ready = __atomic_load_n(&h->signaled, __ATOMIC_RELAXED);
-        else if (t == H_SEM) ready = __atomic_load_n(&h->count, __ATOMIC_RELAXED) > 0;
-        else if (t == H_MUTEX) { int o = __atomic_load_n(&h->owner_tid, __ATOMIC_RELAXED); ready = o == 0 || o == tid; }
-        if (ready) return;
 #ifdef __aarch64__
-        __asm__ volatile("isb");   /* pausa de verdade nos núcleos novos; o "yield" não espera nada */
+        /* O núcleo fica parado (wfe) até alguém escrever nesse endereço, em vez
+           de girar gastando energia. Se ninguém escrever, o relógio do sistema
+           o acorda a cada 0,1 ms e o prazo abaixo é conferido. */
+        int v; __asm__ volatile("ldxr %w0, %1" : "=r"(v) : "Q"(*w));
+#else
+        int v = __atomic_load_n(w, __ATOMIC_RELAXED);
 #endif
-        if (i % 16 == 15) {
-            uint64_t n = rt_mono_ns();
-            if (!end) end = n + 60000; else if (n >= end) return;
-        }
+        if (t == H_MUTEX ? v == 0 || v == tid : v > 0) return;
+        uint64_t n = rt_mono_ns();
+        if (!end) end = n + 60000; else if (n >= end) return;
+#ifdef __aarch64__
+        __asm__ volatile("wfe");
+#endif
     }
 }
 static uint32_t h_wait(Handle *h, uint32_t ms, int tid) {

@@ -527,7 +527,8 @@ static __attribute__((noinline, cold)) void fpu_recenter(CPU *c) {
     memcpy(&c->st[FPU_TOP0], v, sizeof v);
     c->top = FPU_TOP0;
 }
-void rt_call(CPU *c, uint32_t t) {
+/* tudo o que não é uma importação nem uma função comum do jogo */
+static __attribute__((noinline)) void rt_call_slow(CPU *c, uint32_t t) {
     if (__builtin_expect(c->top - 24u > 80u, 0)) fpu_recenter(c);
     if (__builtin_expect(g_fmod_nolock < 0, 0)) g_fmod_nolock = getenv("ATV_FMOD_NOLOCK") != NULL;
     if (g_trace_calls) fprintf(stderr, "[call] %08x esp=%08x\n", t, c->esp);
@@ -653,6 +654,16 @@ void rt_call(CPU *c, uint32_t t) {
     f(c);
     if (fmod_locked) pthread_mutex_unlock(&fmod_mu);
     if (fmod_t0) RT_WAIT_ADD(RT_W_FMODCALL, rt_mono_ns() - fmod_t0);
+}
+
+/* Porta de saída do código traduzido: milhares de vezes por quadro. Fica curta
+   (sem quadro de pilha grande); o resto está em rt_call_slow. */
+void rt_call(CPU *c, uint32_t t) {
+    if (__builtin_expect(c->top - 24u <= 80u && !g_trace_calls, 1)) {
+        if (t - THUNK_BASE < 4 * MAX_IMPORTS) { imp_dispatch(c, (t - THUNK_BASE) / 4); return; }
+        if (t < 0x03000000u) { GuestFn f = find_func(t); if (f) { f(c); return; } }
+    }
+    rt_call_slow(c, t);
 }
 
 void rt_unimpl(CPU *c, uint32_t addr, const char *what) {
@@ -831,10 +842,14 @@ void rt_cpu_done(CPU *c) {
    escreve no mesmo lugar em que daria a volta. */
 #define EDGE 65536u
 static uint8_t *guest_map(void) {
-    const size_t al = (size_t)1 << HUGE_SHIFT;             /* endereços do jogo e do celular alinhados juntos em 2 MB */
-    uint8_t *b = mmap(NULL, (1ull << 32) + 2 * EDGE + al, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    /* começa num múltiplo de 4 GB: o código traduzido guarda M + esp num registrador
+       só, e a metade de baixo dele continua sendo o esp do jogo */
+    const size_t al = (size_t)1 << 32, all = (1ull << 32) + 2 * EDGE + al;
+    uint8_t *b = mmap(NULL, all, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (b == MAP_FAILED) return NULL;
     uint8_t *lo = (uint8_t *)(((uintptr_t)b + EDGE + al - 1) & ~(al - 1)), *hi = lo + (1ull << 32);
+    if (lo - EDGE > b) munmap(b, (size_t)(lo - EDGE - b));                       /* devolve o que sobrou nas pontas */
+    if (hi + EDGE < b + all) munmap(hi + EDGE, (size_t)(b + all - (hi + EDGE)));
     /* começo e fim dos 4 GB, cada um visto dos dois lados */
     const struct { uint8_t *at; off_t off; } V[4] = { { lo, 0 }, { hi, 0 }, { hi - EDGE, EDGE }, { lo - EDGE, EDGE } };
     int fd = (int)syscall(__NR_memfd_create, "atv-borda", 0), ok = fd >= 0 && ftruncate(fd, 2 * EDGE) == 0;

@@ -1,6 +1,7 @@
 #include <mutex>
 #include <atomic>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <ctime>
 #include <cerrno>
 /* Ponte Direct3D 9 -> DXVK (Vulkan).
@@ -108,7 +109,7 @@ static uint32_t obj_add(Obj *o) {
 }
 static uint32_t g_vtbl[K_COUNT];
 typedef void (*Special)(CPU *c, Obj *o);
-static std::vector<Special> g_special[K_COUNT];
+static Special g_special[K_COUNT][256];   /* o número do método tem 8 bits */
 static SDL_Window *g_window;
 extern "C" { unsigned g_frame; volatile int g_frozen; uint32_t rt_cs_count(void); }
 static int g_trace_d3d;
@@ -121,12 +122,35 @@ static inline Obj *obj_of(uint32_t g) {
     if (o && (o->guest != g || !o->host || RD32(g + 8) != (uint32_t)o->kind)) return nullptr;
     return o;
 }
+/* Atalho para o caso comum (o jogo passa uma textura ou um buffer): os embrulhos
+   ficam lado a lado na área deles, então o endereço já diz a posição aqui. Uma
+   leitura de memória em vez de três (embrulho, tabela, Obj), e cada uma delas
+   costumava esperar a memória. host nulo = liberado. */
+#define WRAP_POOL_BASE 0xE0000000u
+#define WRAP_POOL_END  0xEE000000u
+struct Hot { std::atomic<IUnknown *> host; std::atomic<uint32_t> kind; };
+static Hot *g_hot = [] {
+    void *p = mmap(nullptr, (size_t)((WRAP_POOL_END - WRAP_POOL_BASE) / 16) * sizeof(Hot), PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return p == MAP_FAILED ? nullptr : (Hot *)p;
+}();
+static inline Hot *hot_of(uint32_t g) {
+    uint32_t d = g - WRAP_POOL_BASE;
+    return d < WRAP_POOL_END - WRAP_POOL_BASE && !(d & 15) && g_hot ? &g_hot[d / 16] : nullptr;
+}
+static void hot_set(const Obj *o) {
+    Hot *t = hot_of(o->guest);
+    if (!t) return;
+    t->kind.store((uint32_t)o->kind, std::memory_order_relaxed);
+    t->host.store(o->host, std::memory_order_release);
+}
 static __attribute__((noinline, cold)) void host_bad(uint32_t g) {
     char k[40]; snprintf(k, sizeof k, "inval:%08x", g);
     if (diag_once(k)) diag("d3d", "objeto D3D inválido 0x%08x passado ao Direct3D (já liberado?); trocado por nulo", g);
 }
 static inline IUnknown *host_of(uint32_t g) {
     if (!g) return nullptr;
+    if (Hot *t = hot_of(g)) if (IUnknown *h = t->host.load(std::memory_order_relaxed)) return h;
     Obj *o = obj_of(g);
     if (__builtin_expect(o != nullptr, 1)) return o->host;
     host_bad(g);
@@ -158,8 +182,6 @@ static Kind kind_of_resource(IUnknown *u) {
    escrevia nele zerava o embrulho de uma textura viva: o destrutor da
    textura chamava Release por uma vtable zerada e o jogo fechava (crash ao
    iniciar corrida). Nunca são liberados. */
-#define WRAP_POOL_BASE 0xE0000000u
-#define WRAP_POOL_END  0xEE000000u
 static uint32_t g_wrap_next = WRAP_POOL_BASE;
 static uint32_t wrap_alloc(void) {
     OBJLOCK;
@@ -179,6 +201,8 @@ static uint32_t wrap(IUnknown *h, Kind k) {
     o->guest = wrap_alloc();
     uint32_t id = obj_add(o);
     WR32(o->guest, g_vtbl[k]); WR32(o->guest + 4, 1); WR32(o->guest + 8, (uint32_t)k); WR32(o->guest + 12, id);
+    hot_set(o);
+    std::atomic_thread_fence(std::memory_order_release);
     g_by_host[h] = o;
     return o->guest;
 }
@@ -197,7 +221,7 @@ static void forget(Obj *o) {
        liberada */
     for (Obj *x = last; x; x = x->twin) if (x != o && x->host == o->host) {
         diag("d3d", "embrulho duplicado de um objeto liberado (tipo %d e %d)", (int)o->kind, (int)x->kind);
-        x->host = nullptr;
+        x->host = nullptr; hot_set(x);
     }
     for (auto &l : o->locks) rt_free(l.shadow);
     if (o->shadow) rt_free(o->shadow);
@@ -205,7 +229,7 @@ static void forget(Obj *o) {
        novo (liberação dupla), a vtable continua válida e o despacho vê o
        objeto como morto (registra e devolve erro) em vez de fechar o jogo */
     WR32(o->guest + 8, 0xDEADDEADu);
-    o->host = nullptr;
+    o->host = nullptr; hot_set(o);
 }
 
 /* ---------- janela do host (SDL2; no DXVK nativo HWND = SDL_Window*) ---------- */
@@ -443,38 +467,41 @@ static __attribute__((noinline, cold)) void settex_bad(Kind k) {
 }
 static void f_SetTexture(CPU *c, Obj *o) {
     uint32_t g = ARG(2);
-    Obj *t = obj_of(g);
     IUnknown *h = nullptr;
-    if (__builtin_expect(t != nullptr, 1)) {
+    if (g) {
+        Kind k = K_TEX;
+        Hot *t = hot_of(g);
+        if (t && (h = t->host.load(std::memory_order_relaxed)) != nullptr) k = (Kind)t->kind.load(std::memory_order_relaxed);
+        else if (Obj *x = obj_of(g)) { h = x->host; k = x->kind; }
+        else host_bad(g);
         /* só textura: outro tipo derruba a DXVK */
-        if (__builtin_expect(t->kind == K_TEX || t->kind == K_CUBE || t->kind == K_VTEX, 1)) h = t->host;
-        else settex_bad(t->kind);
-    } else if (g) host_bad(g);
+        if (__builtin_expect(k != K_TEX && k != K_CUBE && k != K_VTEX, 0)) { settex_bad(k); h = nullptr; }
+    }
     HRESULT r = ((IDirect3DDevice9 *)o->host)->SetTexture(ARG(1), (IDirect3DBaseTexture9 *)h);
     if (__builtin_expect((int32_t)r < 0, 0)) fast_fail(c, "SetTexture", (uint32_t)r);
     RET_STD(3, r);
 }
 
+static __attribute__((noinline, cold)) void br_dead(CPU *c, Kind k, int idx) {
+    /* objeto já liberado: em vez de fechar o jogo, registra e devolve erro */
+    const char *mn = IFACES[k].sig[idx].name;
+    char key[80]; snprintf(key, sizeof key, "objinv:%s:%s", IFACES[k].name, mn);
+    if (diag_once(key)) diag("d3d", "%s::%s chamado em objeto inválido 0x%08x (já liberado?)", IFACES[k].name, mn, ARG(0));
+    fprintf(stderr, "[d3d] %s::%s em objeto inválido 0x%08x\n", IFACES[k].name, mn, ARG(0));
+    bool ref = !strcmp(mn, "AddRef") || !strcmp(mn, "Release");
+    RET_STD(1 + (int)strlen(IFACES[k].sig[idx].sig), ref ? 0u : 0x8876086Cu);
+}
 static void br_dispatch(CPU *c) {
     uint32_t d = imp_cur_data(c);
     Kind k = (Kind)(d >> 8);
     int idx = (int)(d & 0xFF);
-    Obj *o = obj_of(ARG(0));
-    if (!o || !o->host) {
-        /* objeto já liberado: em vez de fechar o jogo, registra e devolve erro */
-        const char *mn = IFACES[k].sig[idx].name;
-        char key[80]; snprintf(key, sizeof key, "objinv:%s:%s", IFACES[k].name, mn);
-        if (diag_once(key)) diag("d3d", "%s::%s chamado em objeto inválido 0x%08x (já liberado?)", IFACES[k].name, mn, ARG(0));
-        fprintf(stderr, "[d3d] %s::%s em objeto inválido 0x%08x\n", IFACES[k].name, mn, ARG(0));
-        bool ref = !strcmp(mn, "AddRef") || !strcmp(mn, "Release");
-        RET_STD(1 + (int)strlen(IFACES[k].sig[idx].sig), ref ? 0u : 0x8876086Cu);
-        return;
-    }
+    Obj *o = obj_of(ARG(0));   /* só devolve objeto vivo */
+    if (__builtin_expect(!o, 0)) { br_dead(c, k, idx); return; }
     if (__builtin_expect(g_trace_d3d, 0)) fprintf(stderr, "[d3d] %s::%s\n", IFACES[o->kind].name, IFACES[k].sig[idx].name);
-    note_d3d_thread();
+    if (__builtin_expect(!c->wait_main, 0)) note_d3d_thread();   /* wait_main = a thread que chama o Present */
     Special sp = g_special[k][idx];
-    if (sp) sp(c, o);
-    else generic(c, o, idx, IFACES[k].sig[idx]);
+    if (__builtin_expect(sp != nullptr, 1)) { sp(c, o); return; }
+    generic(c, o, idx, IFACES[k].sig[idx]);
 }
 
 
@@ -1149,14 +1176,14 @@ extern "C" int64_t rt_frame_period(void) { int L = fps_limit_now(); return L > 0
 /* a cada 10 s de corrida, quantos quadros apareceram fora do ritmo na tela */
 static void timing_log(void) {
     static const char *const ST[] = { "sem suporte no aparelho", "medindo", "ligada", "desligada (não ajudou)" };
-    static int st0 = -9, p[7]; static Uint64 at; static bool was;
-    int v[7]; atv_dxvk_timing(v);
+    static int st0 = -9, p[8]; static Uint64 at; static bool was;
+    int v[8]; atv_dxvk_timing(v);
     if (v[0] != st0) { st0 = v[0]; diag("tela", "entrega com hora marcada: %s (folga %.1f ms, volta da tela %.2f ms)", ST[v[0] + 1], v[1] / 1e3, v[2] / 1e3); }
     int st = rt_race_state_raw(); bool in = st >= 3 && st <= 6; Uint64 now = SDL_GetTicks64();
     if (in && was && now - at < 10000) return;
     if (was && v[3] - p[3] > 100)
-        diag("tela", "%d quadros medidos, %.1f%% fora do ritmo; %d com hora marcada, %.1f%% atrasados; folga %.1f ms", v[3] - p[3], 100.0 * (v[4] - p[4]) / (v[3] - p[3]),
-             v[5] - p[5], v[5] > p[5] ? 100.0 * (v[6] - p[6]) / (v[5] - p[5]) : 0.0, v[1] / 1e3);
+        diag("tela", "%d quadros medidos, %.1f%% fora do ritmo; %d com hora marcada, %.1f%% atrasados (%d prontos a tempo); folga %.1f ms", v[3] - p[3], 100.0 * (v[4] - p[4]) / (v[3] - p[3]),
+             v[5] - p[5], v[5] > p[5] ? 100.0 * (v[6] - p[6]) / (v[5] - p[5]) : 0.0, v[7] - p[7], v[1] / 1e3);
     was = in; at = now; memcpy(p, v, sizeof p);
 }
 static void fps_limiter(void) {
@@ -1532,7 +1559,6 @@ static void init_bridge() {
     g_trace_d3d = getenv("ATV_TRACE_D3D") != nullptr;
     for (int k = 0; k < K_XBUF; k++) {
         const IfaceInfo &I = IFACES[k];
-        g_special[k].assign(I.n, nullptr);
         uint32_t vt = rt_malloc(4 * I.n);
         std::string dll = std::string("d3d9:") + I.name;
         for (int i = 0; i < I.n; i++)

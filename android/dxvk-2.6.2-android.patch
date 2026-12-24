@@ -401,10 +401,10 @@ index 7c67eed..51ca8a6 100644
  
 diff --git a/src/dxvk/atv_pacer.h b/src/dxvk/atv_pacer.h
 new file mode 100644
-index 0000000..a923ae7
+index 0000000..bbbec87
 --- /dev/null
 +++ b/src/dxvk/atv_pacer.h
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,107 @@
 +#pragma once
 +/* Entrega com hora marcada (VK_GOOGLE_display_timing).
 +   A 40 quadros por segundo numa tela de 120 Hz cada quadro deve ficar 3 voltas da
@@ -433,7 +433,7 @@ index 0000000..a923ae7
 +  int      late = 0, seen = 0, irr = 0, pairs = 0;     /* janela que decide */
 +  double   minMargin = 1e18;
 +  /* para o diag: desde a última leitura */
-+  int      sPairs = 0, sIrr = 0, sLate = 0, sSeen = 0;
++  int      sPairs = 0, sIrr = 0, sLate = 0, sSeen = 0, sLateSys = 0;   /* sLateSys: pronto a tempo, o sistema é que mostrou depois */
 +
 +  void reset() { state = Learn; nlat = 0; u = avg = lead = last = 0; prevActual = 0; clearWindow(); }
 +  void clearWindow() { late = seen = irr = pairs = 0; minMargin = 1e18; }
@@ -469,7 +469,7 @@ index 0000000..a923ae7
 +  }
 +
 +  /* o que o sistema conta depois: quando apareceu e quanto antes ficou pronto */
-+  void past(uint64_t pid, uint64_t actual, uint64_t margin) {
++  void past(uint64_t pid, uint64_t actual, uint64_t margin, uint64_t earliest = 0) {
 +    if (pid <= lastSeen || !actual) return;
 +    lastSeen = pid;
 +    const Slot& s = slot[pid % N];
@@ -498,6 +498,7 @@ index 0000000..a923ae7
 +    if (state != On || !s.target) return;
 +    const bool l = a > s.target + 0.6 * cyc;
 +    seen++; sSeen++; late += l; sLate += l;
++    sLateSys += l && earliest && double(earliest) < s.target + 0.6 * cyc;
 +    minMargin = std::min(minMargin, double(margin));
 +    if (seen >= 40 && late * 12 > seen && lead < maxLead()) { lead = std::min(lead + 0.5 * cyc, maxLead()); clearWindow(); return; }
 +    if (seen >= WINDOW) {
@@ -512,17 +513,40 @@ index 0000000..a923ae7
 +  double snap(double t) const { return vsync + std::round((t - vsync) / cyc) * cyc; }
 +};
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index f9dbae1..81e1301 100644
+index f9dbae1..1321123 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
-@@ -1075,6 +1075,7 @@ namespace dxvk {
+@@ -981,7 +981,9 @@ namespace dxvk {
+     if (m_deviceExtensions.supports(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME))
+       m_deviceFeatures.khrExternalSemaphoreWin32 = VK_TRUE;
+ 
+-    if (m_deviceExtensions.supports(VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME))
++    // The Adreno driver only knows the older EXT name of the same extension
++    if (m_deviceExtensions.supports(VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME)
++     || m_deviceExtensions.supports(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME))
+       m_deviceFeatures.khrLoadStoreOpNone = VK_TRUE;
+ 
+     if (m_deviceExtensions.supports(VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
+@@ -1075,8 +1077,10 @@ namespace dxvk {
        &devExtensions.extSwapchainMaintenance1,
        &devExtensions.extTransformFeedback,
        &devExtensions.extVertexAttributeDivisor,
 +      &devExtensions.googleDisplayTiming,
        &devExtensions.khrExternalMemoryWin32,
        &devExtensions.khrExternalSemaphoreWin32,
++      &devExtensions.extLoadStoreOpNone,
        &devExtensions.khrLoadStoreOpNone,
+       &devExtensions.khrMaintenance5,
+       &devExtensions.khrMaintenance7,
+@@ -1223,7 +1227,7 @@ namespace dxvk {
+     if (devExtensions.khrExternalSemaphoreWin32)
+       enabledFeatures.khrExternalSemaphoreWin32 = VK_TRUE;
+ 
+-    if (devExtensions.khrLoadStoreOpNone)
++    if (devExtensions.khrLoadStoreOpNone || devExtensions.extLoadStoreOpNone)
+       enabledFeatures.khrLoadStoreOpNone = VK_TRUE;
+ 
+     if (devExtensions.khrMaintenance5) {
 diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
 index ee47933..85b6efc 100644
 --- a/src/dxvk/dxvk_context.cpp
@@ -651,17 +675,20 @@ index a18a5e7..5054a21 100644
 +}
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_totals(uint64_t* out) { dxvk::atvTotals(out); }
 diff --git a/src/dxvk/dxvk_extensions.h b/src/dxvk/dxvk_extensions.h
-index 875e143..ef3be61 100644
+index 875e143..4aa8d2f 100644
 --- a/src/dxvk/dxvk_extensions.h
 +++ b/src/dxvk/dxvk_extensions.h
-@@ -319,6 +319,7 @@ namespace dxvk {
+@@ -319,8 +319,10 @@ namespace dxvk {
      DxvkExt extHdrMetadata                    = { VK_EXT_HDR_METADATA_EXTENSION_NAME,                       DxvkExtMode::Optional };
      DxvkExt extTransformFeedback              = { VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,                 DxvkExtMode::Optional };
      DxvkExt extVertexAttributeDivisor         = { VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,           DxvkExtMode::Optional };
 +    DxvkExt googleDisplayTiming               = { VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME,                  DxvkExtMode::Optional };
      DxvkExt khrExternalMemoryWin32            = { VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,              DxvkExtMode::Optional };
      DxvkExt khrExternalSemaphoreWin32         = { VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,           DxvkExtMode::Optional };
++    DxvkExt extLoadStoreOpNone                = { VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME,                 DxvkExtMode::Optional };
      DxvkExt khrLoadStoreOpNone                = { VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME,                 DxvkExtMode::Optional };
+     DxvkExt khrMaintenance5                   = { VK_KHR_MAINTENANCE_5_EXTENSION_NAME,                      DxvkExtMode::Optional };
+     DxvkExt khrMaintenance7                   = { VK_KHR_MAINTENANCE_7_EXTENSION_NAME,                      DxvkExtMode::Optional };
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
 index ba022f9..ec09f86 100644
 --- a/src/dxvk/dxvk_graphics.cpp
@@ -787,10 +814,10 @@ index ba022f9..ec09f86 100644
  
      DxvkShaderStageInfo stageInfo(m_device);
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
-index 45da633..f5d74fe 100644
+index 45da633..6488b4c 100644
 --- a/src/dxvk/dxvk_presenter.cpp
 +++ b/src/dxvk/dxvk_presenter.cpp
-@@ -5,8 +5,41 @@
+@@ -5,8 +5,42 @@
  
  #include "../wsi/wsi_window.h"
  
@@ -801,7 +828,7 @@ index 45da633..f5d74fe 100644
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_period(int64_t ns) { g_atvPeriod.store(ns); }
 +/* 0 estado (-1 sem suporte, 0 medindo, 1 ligada, 2 desligada), 1 folga e 2 volta da tela em us,
 +   3 quadros medidos, 4 fora do ritmo, 5 com hora marcada, 6 atrasados (3 a 6 acumulados) */
-+extern "C" __attribute__((visibility("default"))) void atv_dxvk_timing(int* out) { for (int i = 0; i < 7; i++) out[i] = g_atvTiming[i].load(); }
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_timing(int* out) { for (int i = 0; i < 8; i++) out[i] = g_atvTiming[i].load(); }
 +static uint64_t atvNow() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec); }
 +
  namespace dxvk {
@@ -819,12 +846,13 @@ index 45da633..f5d74fe 100644
 +        for (uint32_t i = 0; i < n; i++) {
 +          /* o número volta com 32 bits */
 +          uint64_t id = m_atvPacer.id - uint32_t(uint32_t(m_atvPacer.id) - t[i].presentID);
-+          m_atvPacer.past(id, t[i].actualPresentTime, t[i].presentMargin);
++          m_atvPacer.past(id, t[i].actualPresentTime, t[i].presentMargin, t[i].earliestPresentTime);
 +        }
 +      g_atvTiming[0] = m_atvPacer.state == AtvPacer::Learn ? 0 : m_atvPacer.state == AtvPacer::On ? 1 : 2;
 +      g_atvTiming[1] = int(m_atvPacer.lead / 1000); g_atvTiming[2] = int(m_atvPacer.cyc / 1000);
 +      g_atvTiming[3] = m_atvPacer.sPairs; g_atvTiming[4] = m_atvPacer.sIrr;
 +      g_atvTiming[5] = m_atvPacer.sSeen;  g_atvTiming[6] = m_atvPacer.sLate;
++      g_atvTiming[7] = m_atvPacer.sLateSys;
 +    }
 +    return m_atvPacer.frame(g_atvCall[frameId % 64].load(std::memory_order_relaxed), g_atvPeriod.load(std::memory_order_relaxed));
 +  }
@@ -832,7 +860,7 @@ index 45da633..f5d74fe 100644
    const std::array<std::pair<VkColorSpaceKHR, VkColorSpaceKHR>, 2> Presenter::s_colorSpaceFallbacks = {{
      { VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, VK_COLOR_SPACE_HDR10_ST2084_EXT },
  
-@@ -104,6 +137,13 @@ namespace dxvk {
+@@ -104,6 +138,13 @@ namespace dxvk {
          sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
      }
  
@@ -846,7 +874,7 @@ index 45da633..f5d74fe 100644
      // This is a normal occurence, but may be useful for
      // debugging purposes in case WSI goes wrong somehow.
      if (m_acquireStatus != VK_SUCCESS && m_swapchain)
-@@ -197,6 +237,18 @@ namespace dxvk {
+@@ -197,6 +238,18 @@ namespace dxvk {
        fenceInfo.pNext = const_cast<void*>(std::exchange(info.pNext, &fenceInfo));
      }
  
@@ -865,7 +893,7 @@ index 45da633..f5d74fe 100644
      VkResult status = m_vkd->vkQueuePresentKHR(
        m_device->queues().graphics.queueHandle, &info);
  
-@@ -232,6 +284,11 @@ namespace dxvk {
+@@ -232,6 +285,11 @@ namespace dxvk {
  
      // On a successful present, try to acquire next image already, in
      // order to hide potential delays from the application thread.
@@ -877,7 +905,7 @@ index 45da633..f5d74fe 100644
      if (status == VK_SUCCESS) {
        PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
        waitForSwapchainFence(nextSync);
-@@ -1026,6 +1083,13 @@ namespace dxvk {
+@@ -1026,6 +1084,13 @@ namespace dxvk {
      if (formatPair.first)
        format = formatPair.first;
  

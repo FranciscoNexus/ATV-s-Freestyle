@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     int trials = argc > 4 ? atoi(argv[4]) : 8;
     setvbuf(stdout, NULL, _IONBF, 0);
-    M = 65536 + (uint8_t *)mmap(NULL, (1ull << 32) + 131072, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    M = (uint8_t *)(((uintptr_t)mmap(NULL, (2ull << 32) + 131072, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) + 65536 + 0xFFFFFFFFull) & ~0xFFFFFFFFull);   /* múltiplo de 4 GB, como no jogo */
     FILE *fi = fopen(argv[1], "rb"); fseek(fi, 0, SEEK_END); long n = ftell(fi); fseek(fi, 0, SEEK_SET);
     mprotect(M + 0x400000, (n + 4095) & ~4095, PROT_READ | PROT_WRITE);
     if (fread(M + 0x400000, 1, n, fi) != (size_t)n) return 3;

@@ -38,6 +38,7 @@ struct Xl {
 
 int xl_init(Xl *x, const uint8_t *mem);
 int xl_func(Xl *x, uint32_t addr, uint32_t maxlen);
+void xl_top_out(Code *c); void xl_top_in(Code *c);
 void xl_add_func(Xl *x, uint32_t addr, uint32_t off);
 /* monta o bloco final: [GOT][código]; devolve o tamanho; got preenchida com ptrs */
 size_t xl_link(Xl *x, uint8_t *out, size_t cap, const uint64_t *got);
@@ -60,7 +61,7 @@ int xl_pe_load(const char *path, XlImage *im, uint8_t **alloc);
 
 /* módulo inteiro (xl_build.c) */
 #define XL_CACHE_VER 1
-#define XL_REV "xl-29"   /* mude quando o tradutor mudar: invalida os caches */
+#define XL_REV "xl-30"   /* mude quando o tradutor mudar: invalida os caches */
 typedef struct { uint32_t addr; int n; uint32_t *t; } XlJt;
 typedef struct { uint8_t *blob; size_t size; struct { uint32_t addr, off; } *funcs; int nfuncs; unsigned nfail, nunimpl; } XlOut;
 int xl_build(const XlImage *im, const XlSet *roots, const XlSet *fset, XlJt *jt, int njt,
