@@ -1171,9 +1171,35 @@ static int fps_limit_now(void) {
 extern "C" void atv_dxvk_set_period(int64_t ns);
 extern "C" void atv_dxvk_timing(int *out);
 extern "C" int atv_dxvk_cmdpool(char *out, size_t n);
+extern "C" int atv_dxvk_cycle_ns(void);
+extern "C" void atv_dxvk_set_midflush(int on);
 /* intervalo pedido entre dois quadros (ns), 0 = sem limite: usado pelo passo do
    jogo (overrides.c) e pela entrega com hora marcada (DXVK, atv_pacer.h) */
-extern "C" int64_t rt_frame_period(void) { int L = fps_limit_now(); return L > 0 ? 1000000000ll / L : 0; }
+extern "C" int64_t rt_frame_period(void) {
+    int L = fps_limit_now(); if (L <= 0) return 0;
+    int64_t P = 1000000000ll / L; int c = atv_dxvk_cycle_ns();
+    if (c <= 0) return P;
+    /* 40 FPS numa tela de 119,9 Hz: sem acertar o limite com a volta de verdade,
+       a cada poucos segundos um quadro fica uma volta a mais ou a menos */
+    int64_t k = (P + c / 2) / c, q = k * c;
+    return k > 0 && llabs(q - P) * 200 < P ? q : P;
+}
+/* O quadro vai para a placa em duas partes ou só no fim? Nos primeiros 80 s de
+   corrida os dois se alternam a cada 10 s; fica o de duas partes, a não ser que
+   ele tenha saído mais do ritmo. */
+static struct { int on = 1, n = 0, done = 0; int seen[2] = { 0, 0 }, bad[2] = { 0, 0 }; } g_half;
+static int half_send(void) { return g_half.on; }
+static void half_send_block(int seen, int bad) {
+    if (g_half.done) return;
+    g_half.seen[g_half.on] += seen; g_half.bad[g_half.on] += bad;
+    if (++g_half.n < 8) g_half.on ^= 1;
+    else {
+        double a = 100.0 * g_half.bad[0] / std::max(1, g_half.seen[0]), b = 100.0 * g_half.bad[1] / std::max(1, g_half.seen[1]);
+        g_half.on = b <= a + 1.0; g_half.done = 1;
+        diag("tela", "fora do ritmo: %.1f%% com envio só no fim, %.1f%% em duas partes; ficou %s", a, b, g_half.on ? "em duas partes" : "só no fim");
+    }
+    atv_dxvk_set_midflush(g_half.on);
+}
 /* a cada 10 s de corrida, quantos quadros apareceram fora do ritmo na tela */
 static void timing_log(void) {
     static const char *const ST[] = { "sem suporte no aparelho", "medindo", "ligada", "desligada (não ajudou)" };
@@ -1185,8 +1211,9 @@ static void timing_log(void) {
     int st = rt_race_state_raw(); bool in = st >= 3 && st <= 6; Uint64 now = SDL_GetTicks64();
     if (in && was && now - at < 10000) return;
     if (was && v[3] - p[3] > 100)
-        diag("tela", "%d quadros medidos, %.1f%% fora do ritmo; %d com hora marcada, %.1f%% atrasados (%d prontos a tempo); folga %.1f ms", v[3] - p[3], 100.0 * (v[4] - p[4]) / (v[3] - p[3]),
-             v[5] - p[5], v[5] > p[5] ? 100.0 * (v[6] - p[6]) / (v[5] - p[5]) : 0.0, v[7] - p[7], v[1] / 1e3);
+        diag("tela", "%d quadros medidos, %.1f%% fora do ritmo; %d com hora marcada, %.1f%% atrasados (%d prontos a tempo); folga %.1f ms, volta %.4f ms, envio %s", v[3] - p[3], 100.0 * (v[4] - p[4]) / (v[3] - p[3]),
+             v[5] - p[5], v[5] > p[5] ? 100.0 * (v[6] - p[6]) / (v[5] - p[5]) : 0.0, v[7] - p[7], v[1] / 1e3, atv_dxvk_cycle_ns() / 1e6, half_send() ? "em duas partes" : "só no fim");
+    if (was && in && v[3] - p[3] > 100) half_send_block(v[3] - p[3], v[4] - p[4]);
     was = in; at = now; memcpy(p, v, sizeof p);
 }
 static void fps_limiter(void) {
@@ -1197,7 +1224,7 @@ static void fps_limiter(void) {
     if (L <= 0) { next = 0; return; }
     float ph = g_panel_hz.load(std::memory_order_relaxed);
     if (ph > 1.f && ph > L - 1.5f && ph < L + 1.5f) { next = 0; return; }
-    uint64_t period = 1000000000ull / (uint64_t)L, now = rt_mono_ns();
+    uint64_t period = (uint64_t)rt_frame_period(), now = rt_mono_ns();
     if (!next || now > next + period) { next = now + period; return; }   /* começo ou atraso grande: recomeça */
     if (now < next) {
         struct timespec ts; ts.tv_sec = (time_t)(next / 1000000000ull); ts.tv_nsec = (long)(next % 1000000000ull);

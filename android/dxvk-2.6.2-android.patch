@@ -1,8 +1,8 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..72a7a0d 100644
+index bbfaee0..21f3912 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -1,5 +1,16 @@
+@@ -1,5 +1,18 @@
  {
    global:
 +    atv_dxvk_set_present_mode;
@@ -12,6 +12,8 @@ index bbfaee0..72a7a0d 100644
 +    atv_dxvk_totals;
 +    atv_dxvk_passes;
 +    atv_dxvk_cmdpool;
++    atv_dxvk_set_midflush;
++    atv_dxvk_cycle_ns;
 +    atv_dxvk_set_async;
 +    atv_dxvk_set_pacing;
 +    atv_dxvk_set_period;
@@ -20,10 +22,24 @@ index bbfaee0..72a7a0d 100644
      Direct3DCreate9Ex;
      D3DPERF_BeginEvent;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index c451009..b100a5a 100644
+index c451009..bcf3deb 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
-@@ -1660,9 +1660,9 @@ namespace dxvk {
+@@ -31,6 +31,13 @@
+ #pragma fenv_access (on)
+ #endif
+ 
++/// Envia o quadro à placa em duas partes (0 = só no fim)
++static std::atomic<int> g_atvMidFlush = { 1 };
++
++extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_midflush(int on) {
++  g_atvMidFlush.store(on);
++}
++
+ namespace dxvk {
+ 
+   D3D9DeviceEx::D3D9DeviceEx(
+@@ -1660,10 +1667,14 @@ namespace dxvk {
      if (m_state.renderTargets[RenderTargetIndex] == rt)
        return D3D_OK;
  
@@ -33,9 +49,14 @@ index c451009..b100a5a 100644
 -      ? GpuFlushType::ImplicitStrongHint
 +      ? GpuFlushType::ImplicitMediumHint
        : GpuFlushType::ImplicitWeakHint);
++
++    if (RenderTargetIndex == 0)
++      ConsiderMidFrameFlush();
++
      m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
  
-@@ -1804,7 +1804,8 @@ namespace dxvk {
+     m_state.renderTargets[RenderTargetIndex] = rt;
+@@ -1804,7 +1815,8 @@ namespace dxvk {
      if (unlikely(!m_flags.test(D3D9DeviceFlag::InScene)))
        return D3DERR_INVALIDCALL;
  
@@ -45,7 +66,7 @@ index c451009..b100a5a 100644
  
      m_flags.clr(D3D9DeviceFlag::InScene);
  
-@@ -3589,6 +3590,14 @@ namespace dxvk {
+@@ -3589,6 +3601,14 @@ namespace dxvk {
      auto& vbo = m_state.vertexBuffers[StreamNumber];
      bool needsUpdate = vbo.vertexBuffer != buffer;
  
@@ -60,7 +81,7 @@ index c451009..b100a5a 100644
      if (needsUpdate)
        vbo.vertexBuffer = buffer;
  
-@@ -3618,8 +3627,18 @@ namespace dxvk {
+@@ -3618,8 +3638,18 @@ namespace dxvk {
        vbo.offset = 0;
      }
  
@@ -80,7 +101,7 @@ index c451009..b100a5a 100644
  
      return D3D_OK;
    }
-@@ -5737,16 +5756,20 @@ namespace dxvk {
+@@ -5737,16 +5767,20 @@ namespace dxvk {
    }
  
  
@@ -103,7 +124,61 @@ index c451009..b100a5a 100644
      uint64_t chunkId = GetCurrentSequenceNumber();
      uint64_t submissionId = m_submissionFence->value();
  
-@@ -7573,12 +7596,40 @@ namespace dxvk {
+@@ -6195,9 +6229,44 @@ namespace dxvk {
+   }
+ 
+ 
++  void D3D9DeviceEx::ConsiderMidFrameFlush() {
++    // More render target changes than this are not needed to find the middle
++    if (m_midFlushSwitches.size() < 256u)
++      m_midFlushSwitches.push_back(m_midFlushDraws);
++
++    if (m_midFlushDraws >= m_midFlushTarget && g_atvMidFlush.load(std::memory_order_relaxed)) {
++      m_midFlushTarget = ~0u;
++      Flush();
++    }
++  }
++
++
++  void D3D9DeviceEx::UpdateMidFrameFlush() {
++    // Pick the render target change closest to the middle of the last frame.
++    // The next one usually looks the same, except for a few draws. If there
++    // is no good spot, do not split the frame at all.
++    uint32_t total = std::exchange(m_midFlushDraws, 0u);
++    uint32_t best = 0u;
++
++    auto distance = [total] (uint32_t n) {
++      return std::abs(int32_t(2u * n) - int32_t(total));
++    };
++
++    for (uint32_t n : m_midFlushSwitches) {
++      if (4u * n >= total && 5u * n <= 4u * total && (!best || distance(n) < distance(best)))
++        best = n;
++    }
++
++    m_midFlushSwitches.clear();
++    m_midFlushTarget = best && total >= MinDrawsForMidFlush ? best - best / 32u : ~0u;
++  }
++
++
+   void D3D9DeviceEx::EndFrame(Rc<DxvkLatencyTracker> LatencyTracker) {
+     D3D9DeviceLock lock = LockDevice();
+ 
++    UpdateMidFrameFlush();
++
+     EmitCs<false>([
+       cTracker = std::move(LatencyTracker)
+     ] (DxvkContext* ctx) {
+@@ -7287,6 +7356,8 @@ namespace dxvk {
+ 
+ 
+   void D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO) {
++    m_midFlushDraws++;
++
+     if (unlikely(m_activeHazardsRT != 0 || m_activeHazardsDS != 0))
+       MarkRenderHazards();
+ 
+@@ -7573,12 +7644,40 @@ namespace dxvk {
        if (UseProgrammableVS())
          vertexShader = m_state.vertexShader;
  
@@ -145,7 +220,7 @@ index c451009..b100a5a 100644
        ] (DxvkContext* ctx) {
          cIaState.streamsInstanced = cStreamsInstanced;
          cIaState.streamsUsed      = 0;
-@@ -7614,6 +7665,22 @@ namespace dxvk {
+@@ -7614,6 +7713,22 @@ namespace dxvk {
                attrib.binding = uint32_t(element.Stream);
                attrib.format  = DecodeDecltype(D3DDECLTYPE(element.Type));
                attrib.offset  = element.Offset;
@@ -168,7 +243,7 @@ index c451009..b100a5a 100644
  
                cIaState.streamsUsed |= 1u << attrib.binding;
                break;
-@@ -7791,6 +7858,23 @@ namespace dxvk {
+@@ -7791,6 +7906,23 @@ namespace dxvk {
  
      D3D9ConstantSets& constSet = m_consts[ProgramType];
  
@@ -193,7 +268,7 @@ index c451009..b100a5a 100644
        constSet.maxChangedConstF = std::max(constSet.maxChangedConstF, StartRegister + Count);
      } else if constexpr (ConstantType == D3D9ConstantType::Int && ProgramType == DxsoProgramType::VertexShader) {
 diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
-index d1dfd39..aaa1f6d 100644
+index d1dfd39..48e1e9a 100644
 --- a/src/d3d9/d3d9_device.h
 +++ b/src/d3d9/d3d9_device.h
 @@ -1014,6 +1014,11 @@ namespace dxvk {
@@ -208,7 +283,29 @@ index d1dfd39..aaa1f6d 100644
      const D3D9Options* GetOptions() const {
        return &m_d3d9Options;
      }
-@@ -1180,7 +1185,7 @@ namespace dxvk {
+@@ -1030,6 +1035,21 @@ namespace dxvk {
+ 
+     void ConsiderFlush(GpuFlushType FlushType);
+ 
++    /**
++     * \brief Submits the first half of a frame early
++     *
++     * Called whenever the main render target changes, i.e. in between two
++     * render passes. If everything only gets submitted at the end of the
++     * frame, the GPU idles while the frame is being recorded, and then
++     * finishes several milliseconds later than necessary.
++     */
++    void ConsiderMidFrameFlush();
++
++    /**
++     * \brief Picks the spot for the early submission in the next frame
++     */
++    void UpdateMidFrameFlush();
++
+     bool ChangeReportedMemory(int64_t delta) {
+       if (IsExtended())
+         return true;
+@@ -1180,7 +1200,7 @@ namespace dxvk {
      template<bool AllowFlush = true, typename Cmd>
      void EmitCs(Cmd&& command) {
        if (unlikely(!m_csChunk->push(command))) {
@@ -217,7 +314,7 @@ index d1dfd39..aaa1f6d 100644
          m_csChunk = AllocCsChunk();
  
          if constexpr (AllowFlush)
-@@ -1190,12 +1195,14 @@ namespace dxvk {
+@@ -1190,12 +1210,14 @@ namespace dxvk {
        }
      }
  
@@ -233,6 +330,19 @@ index d1dfd39..aaa1f6d 100644
        }
      }
  
+@@ -1597,6 +1619,12 @@ namespace dxvk {
+     uint64_t                        m_flushSeqNum = 0ull;
+     GpuFlushTracker                 m_flushTracker;
+ 
++    static constexpr uint32_t       MinDrawsForMidFlush = 200u;
++
++    std::vector<uint32_t>           m_midFlushSwitches;
++    uint32_t                        m_midFlushDraws  = 0u;
++    uint32_t                        m_midFlushTarget = ~0u;
++
+     std::atomic<int64_t>            m_availableMemory = { 0 };
+ 
+     D3D9DeviceLostState             m_deviceLostState          = D3D9DeviceLostState::Ok;
 diff --git a/src/d3d9/d3d9_multithread.h b/src/d3d9/d3d9_multithread.h
 index f91857b..e8f8ec8 100644
 --- a/src/d3d9/d3d9_multithread.h
@@ -598,10 +708,10 @@ index 0000000..318012d
 +}
 diff --git a/src/dxvk/atv_pacer.h b/src/dxvk/atv_pacer.h
 new file mode 100644
-index 0000000..bbbec87
+index 0000000..2b89d2f
 --- /dev/null
 +++ b/src/dxvk/atv_pacer.h
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,126 @@
 +#pragma once
 +/* Entrega com hora marcada (VK_GOOGLE_display_timing).
 +   A 40 quadros por segundo numa tela de 120 Hz cada quadro deve ficar 3 voltas da
@@ -623,6 +733,8 @@ index 0000000..bbbec87
 +  uint64_t id = 0, lastSeen = 0;
 +  int64_t  period = 0;                  /* ns; 0 = sem limite, não marca hora */
 +  double   cyc = 0, vsync = 0;          /* duração da volta e uma virada recente (ns) */
++  double   nominal = 0;                 /* o que o driver diz; cyc é medido, porque 8,32 no lugar de 8,33 escorrega uma volta a cada 6 s */
++  double   anchor = 0;                  /* começo do trecho em que cyc é medido */
 +  double   u = 0, avg = 0, lead = 0;    /* relógio liso das entregas, intervalo médio, folga */
 +  double   last = 0;                    /* volta marcada para o último quadro */
 +  double   lat[LEARN]; int nlat = 0;
@@ -634,12 +746,16 @@ index 0000000..bbbec87
 +
 +  void reset() { state = Learn; nlat = 0; u = avg = lead = last = 0; prevActual = 0; clearWindow(); }
 +  void clearWindow() { late = seen = irr = pairs = 0; minMargin = 1e18; }
-+  void setCycle(double ns) { if (ns > 3e6 && ns < 40e6 && std::abs(ns - cyc) > 1e5) { cyc = ns; vsync = 0; reset(); } }
++  void setCycle(double ns) { if (ns > 3e6 && ns < 40e6 && std::abs(ns - nominal) > 1e5) { nominal = cyc = ns; vsync = anchor = 0; measured = false; reset(); } }
++  /* duração medida da volta (ns); 0 = ainda não medida */
++  double cycle() const { return measured ? cyc : 0; }
 +
 +  /* quadro entregue pelo jogo em "call": devolve a hora mínima para ele aparecer
 +     (0 = assim que puder) e o número dele em id */
 +  uint64_t frame(uint64_t call, int64_t per) {
-+    if (per != period) { period = per; if (state != Off) reset(); }
++    /* acertos pequenos (o limite acompanha a volta medida) não recomeçam nada */
++    if (std::abs(double(per - period)) > 0.01 * double(period)) { if (state != Off) reset(); }
++    period = per;
 +    Slot& s = slot[++id % N];
 +    s.id = id; s.call = call; s.target = 0;
 +    const double t = double(call), P = double(per);
@@ -673,6 +789,7 @@ index 0000000..bbbec87
 +    if (s.id != pid) return;
 +    const double a = double(actual);
 +    if (std::abs(a - double(s.call)) > 1e9) return;      /* hora inválida */
++    if (cyc > 0) measure(a);
 +    if (cyc > 0) { if (!vsync) vsync = a; else { double d = a - snap(a); vsync = snap(a) + 0.1 * d; } }
 +    if (prevId + 1 == pid && period > 0 && cyc > 0) {
 +      const double iv = a - prevActual, real = double(s.call) - double(slot[prevId % N].call);
@@ -706,6 +823,18 @@ index 0000000..bbbec87
 +  }
 +private:
 +  double lastCall = 0;
++  bool   measured = false;
++  /* conta quantas voltas couberam entre dois quadros distantes; o trecho cresce
++     aos poucos para a contagem nunca errar por uma */
++  void measure(double a) {
++    if (!anchor || a <= anchor || a - anchor > 40e9) { anchor = a; return; }
++    const double n = std::round((a - anchor) / cyc);
++    if (n < 100) return;
++    const double c = (a - anchor) / n;
++    if (std::abs(c - nominal) > 0.004 * nominal) { anchor = a; return; }     /* tela mudou de taxa */
++    if (n >= 1000 || !measured) { cyc = c; measured = true; }
++    if (n >= 3000) anchor = a;
++  }
 +  double maxLead() const { return std::max(6 * cyc, 1.6 * double(period)) > 55e6 ? 55e6 : std::max(6 * cyc, 1.6 * double(period)); }
 +  double snap(double t) const { return vsync + std::round((t - vsync) / cyc) * cyc; }
 +};
@@ -1898,10 +2027,10 @@ index a4da937..0b08be9 100644
       * \brief Retrieves pipeline layout
       *
 diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
-index 45da633..6488b4c 100644
+index 45da633..89aeaa6 100644
 --- a/src/dxvk/dxvk_presenter.cpp
 +++ b/src/dxvk/dxvk_presenter.cpp
-@@ -5,8 +5,42 @@
+@@ -5,8 +5,46 @@
  
  #include "../wsi/wsi_window.h"
  
@@ -1909,6 +2038,9 @@ index 45da633..6488b4c 100644
 +static std::atomic<uint64_t> g_atvCall[64];
 +static std::atomic<int64_t> g_atvPeriod{0};
 +static std::atomic<int> g_atvTiming[8];
++static std::atomic<int> g_atvCycle{0};
++/// duração medida da volta da tela em ns, 0 = ainda não se sabe
++extern "C" __attribute__((visibility("default"))) int atv_dxvk_cycle_ns(void) { return g_atvCycle.load(); }
 +extern "C" __attribute__((visibility("default"))) void atv_dxvk_set_period(int64_t ns) { g_atvPeriod.store(ns); }
 +/* 0 estado (-1 sem suporte, 0 medindo, 1 ligada, 2 desligada), 1 folga e 2 volta da tela em us,
 +   3 quadros medidos, 4 fora do ritmo, 5 com hora marcada, 6 atrasados (3 a 6 acumulados) */
@@ -1937,6 +2069,7 @@ index 45da633..6488b4c 100644
 +      g_atvTiming[3] = m_atvPacer.sPairs; g_atvTiming[4] = m_atvPacer.sIrr;
 +      g_atvTiming[5] = m_atvPacer.sSeen;  g_atvTiming[6] = m_atvPacer.sLate;
 +      g_atvTiming[7] = m_atvPacer.sLateSys;
++      g_atvCycle.store(int(m_atvPacer.cycle()));
 +    }
 +    return m_atvPacer.frame(g_atvCall[frameId % 64].load(std::memory_order_relaxed), g_atvPeriod.load(std::memory_order_relaxed));
 +  }
@@ -1944,7 +2077,7 @@ index 45da633..6488b4c 100644
    const std::array<std::pair<VkColorSpaceKHR, VkColorSpaceKHR>, 2> Presenter::s_colorSpaceFallbacks = {{
      { VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, VK_COLOR_SPACE_HDR10_ST2084_EXT },
  
-@@ -104,6 +138,13 @@ namespace dxvk {
+@@ -104,6 +142,13 @@ namespace dxvk {
          sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
      }
  
@@ -1958,7 +2091,7 @@ index 45da633..6488b4c 100644
      // This is a normal occurence, but may be useful for
      // debugging purposes in case WSI goes wrong somehow.
      if (m_acquireStatus != VK_SUCCESS && m_swapchain)
-@@ -197,6 +238,18 @@ namespace dxvk {
+@@ -197,6 +242,18 @@ namespace dxvk {
        fenceInfo.pNext = const_cast<void*>(std::exchange(info.pNext, &fenceInfo));
      }
  
@@ -1977,7 +2110,7 @@ index 45da633..6488b4c 100644
      VkResult status = m_vkd->vkQueuePresentKHR(
        m_device->queues().graphics.queueHandle, &info);
  
-@@ -232,6 +285,11 @@ namespace dxvk {
+@@ -232,6 +289,11 @@ namespace dxvk {
  
      // On a successful present, try to acquire next image already, in
      // order to hide potential delays from the application thread.
@@ -1989,7 +2122,7 @@ index 45da633..6488b4c 100644
      if (status == VK_SUCCESS) {
        PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
        waitForSwapchainFence(nextSync);
-@@ -1026,6 +1084,13 @@ namespace dxvk {
+@@ -1026,6 +1088,13 @@ namespace dxvk {
      if (formatPair.first)
        format = formatPair.first;
  
