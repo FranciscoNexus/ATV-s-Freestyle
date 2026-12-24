@@ -18,6 +18,7 @@ import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -41,7 +42,7 @@ import java.util.List;
    esquerda guarda a distância da borda esquerda, o resto a da direita.
    O estado vai para o controle virtual do jogo (input_pad.c), somado ao
    controle físico. */
-public class TouchControls extends View {
+public class TouchControls extends ViewGroup {
     static native void nativeTouch(int buttons, int lx, int ly, int lt, int rt, int rx, int ry);
     static native void nativeType(String text);
     static native String nativeTextGet();
@@ -156,8 +157,35 @@ public class TouchControls extends View {
         autoOn = prefs.getBoolean("tc_auto", false);
         p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         p.setTextAlign(Paint.Align.CENTER);
+        setWillNotDraw(false);
+        knob = new Knob(c); knob.setVisibility(GONE); addView(knob);
         ui.postDelayed(poll, 300);
     }
+
+    /* A bolinha do analógico, enquanto o dedo anda, é uma view pequena só dela:
+       mover uma view não redesenha os outros botões, e a tela só refaz aquele
+       pedacinho. Antes, cada movimento redesenhava a camada inteira. */
+    private final Knob knob;
+    private final class Knob extends View {
+        Knob(Context c) { super(c); }
+        @Override protected void onDraw(Canvas c) { knobDisc(c, getWidth() / 2f, getHeight() / 2f, hw(stick) / 82); }
+    }
+    private void knobDisc(Canvas c, float x, float y, float k) {
+        disc(c, x, y, 37 * k, Color.rgb(216, 221, 227), op(stickPtr >= 0 ? 0.7f : 0.45f), Color.WHITE, op(0.75f), 2.5f);
+    }
+    private boolean moveKnob() {   /* devolve se a bolinha está na view dela */
+        final Btn b = stick;
+        boolean on = stickPtr >= 0 && !editing && shownScreen() == CORRIDA;
+        if (on) {
+            float k = hw(b) / 82; int s = 2 * (int) Math.ceil(37 * k + 1.25f * u() + 1);
+            if (knob.getWidth() != s) knob.layout(0, 0, s, s);
+            knob.setTranslationX(stickCx + stickX * 45 * k - s / 2f); knob.setTranslationY(stickCy + stickY * 45 * k - s / 2f);
+        }
+        if (on != (knob.getVisibility() == VISIBLE)) { knob.setVisibility(on ? VISIBLE : GONE); if (on) knob.invalidate(); }
+        return on;
+    }
+    @Override protected void onLayout(boolean ch, int l, int t, int r, int b) { }   /* a bolinha é posicionada em moveKnob */
+    @Override public boolean onInterceptTouchEvent(MotionEvent e) { return true; }   /* todo toque é tratado aqui */
 
     void setHost(Host h) { host = h; }
     boolean isEditing() { return editing; }
@@ -503,7 +531,7 @@ public class TouchControls extends View {
         disc(c, x, y, R, DARK, op(0.34f), Color.WHITE, op(on ? 0.75f : 0.5f), 2.5f);
         p.setColor(al(Color.WHITE, op(on ? 0.8f : 0.5f)));
         arrows(c, x, y, 72 * k, 60 * k, 8 * k);
-        disc(c, x + stickX * 45 * k, y + stickY * 45 * k, 37 * k, Color.rgb(216, 221, 227), op(on ? 0.7f : 0.45f), Color.WHITE, op(0.75f), 2.5f);
+        if (knob.getVisibility() != VISIBLE) knobDisc(c, x + stickX * 45 * k, y + stickY * 45 * k, k);
     }
     private void arrows(Canvas c, float x, float y, float tip, float base, float half) {
         for (int i = 0; i < 4; i++) {
@@ -616,7 +644,7 @@ public class TouchControls extends View {
         /* redesenhar custa: só quando algo muda, e a bolinha do analógico andando
            (o caso de todo quadro da corrida) no máximo 30 vezes por segundo */
         boolean stickMoved = visualStick();
-        if (visualChanged()) { removeCallbacks(redraw); redrawSet = false; redrawAt = SystemClock.uptimeMillis(); invalidate(); }
+        if (visualChanged()) { removeCallbacks(redraw); redrawSet = false; redrawAt = SystemClock.uptimeMillis(); moveKnob(); invalidate(); }
         else if (stickMoved && !redrawSet) { redrawSet = true; postDelayed(redraw, Math.max(0, redrawAt + 33 - SystemClock.uptimeMillis())); }
         return true;
     }
@@ -731,7 +759,7 @@ public class TouchControls extends View {
 
     private int lastVis = -1, lastStick;
     private long redrawAt; private boolean redrawSet;
-    private final Runnable redraw = () -> { redrawSet = false; redrawAt = SystemClock.uptimeMillis(); invalidate(); };
+    private final Runnable redraw = () -> { redrawSet = false; redrawAt = SystemClock.uptimeMillis(); if (!moveKnob()) invalidate(); };
     private boolean visualStick() {
         int h = Math.round(stickX * 40) * 101 + Math.round(stickY * 40);
         if (h == lastStick) return false;
@@ -751,6 +779,7 @@ public class TouchControls extends View {
     private void dropAll() {
         for (int i = 0; i < owner.length; i++) { owner[i] = null; zone[i] = Z_NONE; variation[i] = back[i] = false; }
         stickPtr = -1; stickX = stickY = 0; camPtr = -1; camX = camY = 0;
+        knob.setVisibility(GONE);
         latchMask = 0; lastVis = -1;
         for (Btn b : all) b.down = false;
     }
