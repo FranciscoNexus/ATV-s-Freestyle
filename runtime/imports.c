@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "voz.h"
 #include "rt.h"
 #include "diag.h"
 #include "x86ops.h"
@@ -157,6 +158,7 @@ enum { H_FREE, H_FILE, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND, H_MAP };
 typedef struct {
     int type;
     FILE *f;
+    int voz; int64_t vpos;   /* arquivo das falas, lido por voz.c */
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int signaled, manual, count, max;
@@ -753,7 +755,8 @@ static void k_CreateFileA(CPU *c) {
         if (diag_once(STR(ARG(0)))) diag("arquivo", "CreateFile não achou: %s (%s)", STR(ARG(0)), path);
         last_error = 2; RET_STD(7, 0xFFFFFFFFu); return;
     }
-    uint32_t h = h_new(H_FILE); h_get(h)->f = f;
+    uint32_t h = h_new(H_FILE); h_get(h)->f = f; h_get(h)->vpos = 0;
+    h_get(h)->voz = !(access & 0x40000000u) && voz_open(path, f);
     RET_STD(7, h);
 }
 /* ReadFile/WriteFile: com OVERLAPPED, a posição vem de Offset/OffsetHigh da
@@ -766,10 +769,13 @@ static size_t file_io(CPU *c, int wr) {
     if (!h->f) { if (ARG(3)) WR32(ARG(3), 0); return 0; }
     uint64_t dt0 = c->wait_main ? rt_mono_ns() : 0;
     pthread_mutex_lock(&h->mu);
-    if (ov) fseeko(h->f, (off_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)), SEEK_SET);
+    int64_t vat = ov ? (int64_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)) : h->vpos;
+    if (h->voz) { }
+    else if (ov) fseeko(h->f, (off_t)(((uint64_t)RD32(ov + 12) << 32) | RD32(ov + 8)), SEEK_SET);
     else if (wr) fseeko(h->f, 0, SEEK_CUR); /* troca leitura->escrita no mesmo FILE */
     if (!wr) rt_page_open(ARG(1), ARG(2));
-    size_t n = wr ? fwrite(M + ARG(1), 1, ARG(2), h->f) : fread(M + ARG(1), 1, ARG(2), h->f);
+    size_t n = h->voz ? (wr ? 0 : voz_read(h->f, vat, M + ARG(1), ARG(2))) : wr ? fwrite(M + ARG(1), 1, ARG(2), h->f) : fread(M + ARG(1), 1, ARG(2), h->f);
+    if (h->voz) h->vpos = vat + (int64_t)n;
     if (!wr && n < ARG(2)) clearerr(h->f);
     if (wr && ov) fflush(h->f);
     pthread_mutex_unlock(&h->mu);
@@ -793,8 +799,15 @@ static void k_SetFilePointer(CPU *c) {
     if (!h || !h->f) { RET_STD(4, 0xFFFFFFFFu); return; }
     int64_t off = (int32_t)ARG(1);
     if (ARG(2)) off = (int64_t)(((uint64_t)RD32(ARG(2)) << 32) | ARG(1));
-    fseeko(h->f, off, ARG(3) == 0 ? SEEK_SET : ARG(3) == 1 ? SEEK_CUR : SEEK_END);
-    off_t p = ftello(h->f);
+    off_t p;
+    if (h->voz) {
+        int64_t to = off + (ARG(3) == 0 ? 0 : ARG(3) == 1 ? h->vpos : voz_size());
+        if (to < 0) { last_error = 131; RET_STD(4, 0xFFFFFFFFu); return; }
+        p = (off_t)(h->vpos = to);
+    } else {
+        fseeko(h->f, off, ARG(3) == 0 ? SEEK_SET : ARG(3) == 1 ? SEEK_CUR : SEEK_END);
+        p = ftello(h->f);
+    }
     if (ARG(2)) WR32(ARG(2), (uint32_t)((uint64_t)p >> 32));
     RET_STD(4, (uint32_t)p);
 }
@@ -802,6 +815,7 @@ static void k_GetFileSize(CPU *c) {
     Handle *h = h_get(ARG(0));
     if (!h || !h->f) { RET_STD(2, 0xFFFFFFFFu); return; }
     struct stat st; fstat(fileno(h->f), &st);
+    if (h->voz) st.st_size = (off_t)voz_size();
     if (ARG(1)) WR32(ARG(1), (uint32_t)((uint64_t)st.st_size >> 32));
     RET_STD(2, (uint32_t)st.st_size);
 }
@@ -1753,6 +1767,11 @@ static const char *ws2_ordinal(const char *dll, const char *name) {
 /* Vídeos Bink: o jogo abre e fecha cada vídeo pelo binkw32 recompilado.
    Contamos os vídeos abertos (o aviso "Press ESC to skip" só aparece com um
    vídeo na tela) e anotamos o nome no diag.log. */
+/* vídeos com narração (Movies/Tutorial4.bik...): faixa de som própria e pasta
+   principal; os de pista (01004400) são reconhecidos pelo estado da corrida */
+static _Atomic uint32_t bink_story;
+int rt_bink_open(void);
+int rt_bink_story(void) { return bink_story && rt_bink_open(); }
 static uint32_t bink_open_ex, bink_close_ex, bink_frame_ex, bink_track_ex, bink_mix_ex;
 static _Atomic int bink_open_n;
 static _Atomic uint64_t bink_last_frame;
@@ -1768,6 +1787,7 @@ static void bink_open_hook(CPU *c) {
         snprintf(nm, sizeof nm, "%s", b);
     }
     rt_call(c, bink_open_ex);
+    if (c->eax && (fl & 0x01ffffffu) == 0x4400u && strcasecmp(nm, "attract.bik")) bink_story = c->eax;
     if (c->eax) { int k = ++bink_open_n; diag("vídeo", "abriu %s (%d aberto%s, flags %08x)", nm, k, k > 1 ? "s" : "", fl); }
     else diag("vídeo", "não abriu %s", nm);
 }
@@ -1775,6 +1795,7 @@ static void bink_close_hook(CPU *c) {
     uint32_t h = ARG(0);
     rt_call(c, bink_close_ex);
     if (h && bink_open_n > 0) bink_open_n--;
+    if (h == bink_story) bink_story = 0;
     bink_last_frame = 0;
     diag("vídeo", "fechou (%d aberto%s)", (int)bink_open_n, bink_open_n == 1 ? "" : "s");
 }

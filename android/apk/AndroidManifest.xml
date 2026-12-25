@@ -45,17 +45,11 @@
                 <action android:name="com.atvsfreestyle.TROCAR_LOGS" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
-        </activity>
-        <activity android:name=".ShortcutActivity"
-            android:exported="true"
-            android:label="Criar Atalho"
-            android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
             <intent-filter>
-                <action android:name="com.atvsfreestyle.CRIAR_ATALHO" />
+                <action android:name="com.atvsfreestyle.TROCAR_EFEITOS" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity android:name=".MainActivity"
             android:exported="false"

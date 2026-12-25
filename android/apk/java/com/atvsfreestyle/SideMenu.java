@@ -46,6 +46,7 @@ final class SideMenu {
     static final int C_CREAM = Color.rgb(240, 228, 206), C_AMBER = Color.rgb(236, 184, 104);
     static final int C_ON = Color.rgb(95, 203, 58), C_OFF = Color.rgb(92, 82, 72);
     private static final int C_HDESC = Color.rgb(214, 200, 178), C_DESC = Color.rgb(201, 186, 163);
+    private static final int X = 110;      /* afasta tudo da câmera frontal, que fica na borda esquerda */
     private static final int EDGE = 862;   /* a terra é mais estreita em 865 px */
 
     private final Context ctx;
@@ -61,15 +62,15 @@ final class SideMenu {
     private final ArrayList<ArrayList<View>> nav = new ArrayList<>();
     private int row, col, wantCol;
     private String open;                    /* seção aberta, ou null */
-    private String focusKey = "Continuar";  /* para manter o foco ao reconstruir */
+    private String focusKey = ROWS[0][0];  /* para manter o foco ao reconstruir */
 
     /* nome, chave da seção (null = ação direta) e explicação */
     private static final String[][] ROWS = {
-        { "Continuar", null, "Fecha o menu e volta para o jogo" },
-        { "Painel de desempenho", "painel", "Medidor de FPS, temperatura e consumo" },
         { "Controles", "ctrl", "Botões na tela: estilo, posição e vibração" },
+        { "Painel de desempenho", "painel", "Medidor de FPS, temperatura e consumo" },
         { "Gráficos", "gfx", "Limite de FPS, nitidez e sombra" },
         { "Driver", "drv", "Troca o driver da placa de vídeo" },
+        { "Localização", "loc", "Legendas e dublagem em português" },
         { "Avançado", "adv", "Ajustes técnicos e testes" },
         { "Extras", "extras", "Atualização, relato de erros e créditos" },
         { "Sair do jogo", null, "Fecha o jogo; a corrida atual é perdida" } };
@@ -81,7 +82,7 @@ final class SideMenu {
         root = new FrameLayout(c);
         root.setClickable(true);   /* toques no menu não chegam ao jogo */
         Bitmap bg = bmp("menu_bg");
-        bgW = bg != null ? (int) (bg.getWidth() * s) : px(1016);
+        bgW = (bg != null ? (int) (bg.getWidth() * s) : px(1016)) + px(X * 1.16f);   /* a terra alarga junto e o limite EDGE continua valendo */
         ImageView iv = new ImageView(c);
         iv.setImageBitmap(bg);
         iv.setScaleType(ImageView.ScaleType.FIT_XY);
@@ -111,7 +112,7 @@ final class SideMenu {
 
     /* ---------- ao abrir ---------- */
     void onOpen() {
-        open = null; focusKey = "Continuar";
+        open = null; focusKey = ROWS[0][0];
         rebuild();
         scroll.scrollTo(0, 0);
     }
@@ -142,7 +143,7 @@ final class SideMenu {
             t.setImageBitmap(tb);
             t.setScaleType(ImageView.ScaleType.FIT_XY);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(tb.getWidth()), px(tb.getHeight()));
-            lp.leftMargin = px(30); lp.topMargin = px(20); lp.bottomMargin = px(14);
+            lp.leftMargin = px(X + 30); lp.topMargin = px(20); lp.bottomMargin = px(14);
             list.addView(t, lp);
         }
         for (String[] r : ROWS) {
@@ -173,11 +174,11 @@ final class SideMenu {
         t.addView(d);
         h.addView(t, new LinearLayout.LayoutParams(px((key != null ? 750 : EDGE) - 78), ViewGroup.LayoutParams.WRAP_CONTENT));
         if (key != null) h.addView(new Arrow(ctx, key.equals(open)), new LinearLayout.LayoutParams(px(50), px(50)));
-        h.setPadding(px(20), 0, 0, 0);
+        h.setPadding(px(X + 20), 0, 0, 0);
         h.setClickable(true);
         h.setOnClickListener(v -> {
             focusKey = label;
-            if (key == null) { if (label.equals("Continuar")) host.close(); else host.quit(); return; }
+            if (key == null) { host.quit(); return; }
             setOpen(key.equals(open) ? null : key);
         });
         list.addView(h, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(130)));
@@ -186,14 +187,14 @@ final class SideMenu {
 
     private void sub(String t) {
         TextView v = fit(text(t, 42, C_AMBER, true), 42, EDGE - 90);
-        v.setPadding(px(90), px(4), 0, px(8));
+        v.setPadding(px(X + 90), px(4), 0, px(8));
         list.addView(v);
     }
     private void note(String t) {
         TextView v = text(t, 34, C_DESC, false);
-        v.setPadding(px(93), 0, 0, px(10));
+        v.setPadding(px(X + 93), 0, 0, px(10));
         v.setLineSpacing(px(4), 1);
-        list.addView(v, new LinearLayout.LayoutParams(px(EDGE), ViewGroup.LayoutParams.WRAP_CONTENT));
+        list.addView(v, new LinearLayout.LayoutParams(px(X + EDGE), ViewGroup.LayoutParams.WRAP_CONTENT));
     }
     private void gap(int h) { list.addView(new View(ctx), new LinearLayout.LayoutParams(1, px(h))); }
 
@@ -207,7 +208,7 @@ final class SideMenu {
     private void row(Opt... os) {
         LinearLayout r = new LinearLayout(ctx);
         r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setPadding(px(80), 0, 0, 0);
+        r.setPadding(px(X + 80), 0, 0, 0);
         ArrayList<View> cols = new ArrayList<>();
         float used = 80;
         for (Opt o : os) {
@@ -242,7 +243,7 @@ final class SideMenu {
         }
         /* letra do sistema mais larga que a Roboto: encolhe a linha para caber na terra */
         r.measure(0, 0);
-        float w = r.getMeasuredWidth() / s;
+        float w = r.getMeasuredWidth() / s - X;
         if (w > EDGE) {
             float k = (EDGE - 80) / (w - 80);
             for (View v : cols) for (int i = 0; i < ((LinearLayout) v).getChildCount(); i++) {
@@ -258,7 +259,7 @@ final class SideMenu {
     private void driverRow(Drivers.Info d, boolean on) {
         LinearLayout r = new LinearLayout(ctx);
         r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setPadding(px(80), 0, 0, 0);
+        r.setPadding(px(X + 80), 0, 0, 0);
         LinearLayout sw = new LinearLayout(ctx);
         sw.setGravity(Gravity.CENTER_VERTICAL);
         sw.setPadding(px(13), 0, px(12), 0);
@@ -305,7 +306,7 @@ final class SideMenu {
         v.setClickable(true);
         v.setOnClickListener(x -> { focusKey = id; focusTag(id); l.onClick(x); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = px(80); lp.bottomMargin = px(8);
+        lp.leftMargin = px(X + 80); lp.bottomMargin = px(8);
         list.addView(v, lp);
         addRow(v);
     }
@@ -322,7 +323,7 @@ final class SideMenu {
         f.setClickable(true);
         f.setOnClickListener(x -> { focusTag(id); l.onClick(x); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = px(84); lp.topMargin = px(4); lp.bottomMargin = px(8);
+        lp.leftMargin = px(X + 84); lp.topMargin = px(4); lp.bottomMargin = px(8);
         list.addView(f, lp);
         addRow(f);
     }
@@ -353,11 +354,11 @@ final class SideMenu {
                 String[] n = { "GPU", "CPU", "RAM", "PWR", "CPU °C", "BAT °C", "FPS", "1% low", "Frame Time", "RES" },
                     d = { "uso da placa de vídeo", "uso do processador", "memória ocupada", "consumo em watts", "calor do processador", "calor da bateria", "quadros por segundo", "FPS nos piores momentos", "tempo de cada quadro", "resolução do jogo e da tela" };
                 int[] b = { 0, 1, 2, 3, 4, 5, 6, 9, 7, 8 };   /* bit de cada item em hud_mask */
-                int m = prefs.getInt("hud_mask", 0xFF);
+                int m = prefs.getInt("hud_mask", 0);
                 for (int i = 0; i < n.length; i++) {
                     final int bit = 1 << b[i];
                     row(new Opt("hud" + b[i], n[i], 246, (m & bit) != 0, v -> {
-                        prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) ^ bit).apply(); host.changed("hud"); }).desc(d[i]));
+                        prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0) ^ bit).apply(); host.changed("hud"); }).desc(d[i]));
                 }
                 gap(12);
                 sub("Formato");
@@ -370,7 +371,7 @@ final class SideMenu {
                 note("Mostra o quanto o celular está quente.");
                 note("🥶 menos de 30°   🙂 30° a 37°   😥 37° a 40°");
                 note("🥵 40° a 43°   🔥 acima de 43°");
-                int e = prefs.getInt("heat_pos", HeatView.TR);
+                int e = prefs.getInt("heat_pos", HeatView.PADRAO);
                 String[] en = { "Desligado", "Topo esquerdo", "Topo centro", "Topo direito", "Baixo esquerdo", "Baixo centro", "Baixo direito" };
                 for (int i = 0; i < en.length; i++) row(choice("heat" + i, en[i], 320, "heat_pos", i, e));
                 gap(12);
@@ -429,10 +430,19 @@ final class SideMenu {
                 button("reabrir", "Reabrir agora", v -> host.confirm("Reiniciar?", "O jogo fecha e abre de novo com o driver escolhido. A corrida em andamento é perdida.", "Sim", "Não", host::restart));
                 note("A corrida em andamento é perdida.");
                 break; }
-            case "adv":
-                sub("Textos em português");
-                note("Menus, dicas e mensagens do jogo em português do Brasil. Vale na próxima vez que o jogo abrir.");
+            case "loc":
+                sub("Legendas");
+                note("Menus, dicas e mensagens do jogo em português do Brasil.");
                 toggle("textos_pt", true, null);
+                gap(12);
+                sub("Dublagem");
+                note("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.");
+                if (MainActivity.dubOffset(ctx) >= 0) toggle("dublagem", true, null);
+                else note("Esta versão do app foi montada sem as vozes.");
+                gap(12);
+                note("As mudanças valem na hora. A tela aberta pode precisar ser reaberta.");
+                break;
+            case "adv":
                 sub("Medir uso do processador");
                 note("Grava nos logs onde o jogo gasta tempo, para achar lentidão. Deixa o jogo mais lento.");
                 toggle("prof", false, null);
@@ -568,7 +578,7 @@ final class SideMenu {
         return true;
     }
 
-    private static String headerOf(String key) { for (String[] r : ROWS) if (key.equals(r[1])) return r[0]; return "Continuar"; }
+    private static String headerOf(String key) { for (String[] r : ROWS) if (key.equals(r[1])) return r[0]; return ROWS[0][0]; }
     private static String keyOf(String label) { for (String[] r : ROWS) if (r[0].equals(label)) return r[1]; return null; }
 
     /* ---------- desenhos ---------- */
@@ -637,7 +647,7 @@ final class SideMenu {
         @Override public void draw(Canvas c) {
             android.graphics.Rect r = getBounds();
             float k = r.height() / (float) b.getHeight();
-            c.drawBitmap(b, null, new RectF(r.left, r.top, r.left + b.getWidth() * k, r.bottom), p);
+            c.drawBitmap(b, null, new RectF(r.left, r.top, Math.max(r.right, r.left + b.getWidth() * k), r.bottom), p);
         }
         @Override public void setAlpha(int a) { p.setAlpha(a); }
         @Override public void setColorFilter(android.graphics.ColorFilter f) { p.setColorFilter(f); }

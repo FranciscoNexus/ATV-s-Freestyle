@@ -6,6 +6,8 @@
 #include "cpu.h"
 #include "x86ops.h"
 #include "diag.h"
+#include <pthread.h>
+#include "voz.h"
 #include "rt.h"
 
 void F_300aa45(CPU *c);
@@ -344,12 +346,16 @@ void rt_race_hold(int on) {
     else { if (g_race_hold == 1) g_race_t = mono(); g_race_hold = -1; }
 }
 int rt_race_state_raw(void) { return race_live() ? g_race_st : -1; }
-/* aviso de pular vídeo desenhado pelo app: dicionário inglês (texto do jogo
-   trocado por um espaço, ver rt_prompt_refresh), corrida no estado 1
-   (apresentação) e um vídeo Bink aberto. O app pergunta a cada 200 ms. */
-extern volatile int g_skip_gap;
+/* vídeo que pode ser pulado na tela agora: 1 = apresentação da pista (corrida
+   no estado 1 com um vídeo aberto), 2 = vídeo com narração e legenda (os do
+   tutorial, no menu ou antes da corrida), 0 = nenhum */
 int rt_bink_open(void);
-int rt_skip_prompt(void) { rt_prompt_refresh(); return g_skip_gap && rt_race_state_raw() == 1 && rt_bink_open() > 0; }
+int rt_bink_story(void);
+int rt_skip_video(void) { return rt_bink_story() ? 2 : rt_race_state_raw() == 1 && rt_bink_open() ? 1 : 0; }
+/* aviso de pular vídeo desenhado pelo app: o texto do jogo vira um espaço (ver
+   rt_prompt_refresh). O app pergunta a cada 200 ms. */
+extern volatile int g_skip_gap;
+int rt_skip_prompt(void) { rt_prompt_refresh(); return g_skip_gap ? rt_skip_video() : 0; }
 /* 0x423060 (thiscall; 2 args; ret 8): pausa da corrida. this+0xc: 0 = correndo,
    1 = menu de pausa (tela 0x34), 3 e 4 = telas de fim. Serve para os botões de
    corrida não ficarem na frente do menu de pausa. */
@@ -374,6 +380,41 @@ int rt_race_state(void) {
     if (!race_live()) return 0;
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
 }
+
+/* Falas do narrador (voz.c). fmodex, stdcall:
+   0x304049d System::createSound(sistema, nome, modo, exinfo, Sound **saída): guarda quais
+   sons são o arquivo de falas; exinfo+0x1c = fala com que o arquivo já abre.
+   0x303f3a5 Sound::getSubSound(som, n, saída) e 0x303f371 Sound::setSubSound(som, n, sub):
+   o número pedido passa por voz_map. Tudo sob a trava do FMOD. */
+static uint32_t voz_snd[16];
+static int voz_known(uint32_t s) { if (s) for (int i = 0; i < 16; i++) if (voz_snd[i] == s) return 1; return 0; }
+void F_304049d_gen(CPU *c);
+void F_304049d(CPU *c) {
+    uint32_t name = RD32(c->esp + 8), mode = RD32(c->esp + 12), ex = RD32(c->esp + 16), outp = RD32(c->esp + 20);
+    /* 0x10001800: memória, ponteiro de memória ou bruto (nome não é um caminho) */
+    int sp = name >= 0x10000u && !(mode & 0x10001800u) && voz_is_speech((const char *)M + name);
+    uint32_t want = 0; int patched = 0;
+    if (sp && ex >= 0x10000u && RD32(ex) >= 0x20) {
+        want = RD32(ex + 0x1c);
+        uint32_t to = (uint32_t)voz_map((int32_t)want);
+        if (to != want) { WR32(ex + 0x1c, to); patched = 1; }
+    }
+    F_304049d_gen(c);
+    if (patched) WR32(ex + 0x1c, want);
+    uint32_t s = c->eax == 0 && outp ? RD32(outp) : 0;
+    if (!s) return;
+    for (int i = 0; i < 16; i++) if (voz_snd[i] == s) voz_snd[i] = 0;   /* endereço reaproveitado */
+    static int at;
+    if (sp) { voz_snd[at] = s; at = (at + 1) % 16; }
+}
+static void voz_sub(CPU *c, void (*gen)(CPU *)) {
+    if (voz_known(RD32(c->esp + 4))) WR32(c->esp + 8, (uint32_t)voz_map((int32_t)RD32(c->esp + 8)));
+    gen(c);
+}
+void F_303f3a5_gen(CPU *c);
+void F_303f3a5(CPU *c) { voz_sub(c, F_303f3a5_gen); }
+void F_303f371_gen(CPU *c);
+void F_303f371(CPU *c) { voz_sub(c, F_303f371_gen); }
 
 /* fmod_event 0x10010d00 (carregada em 0x03200000): converte o handle público de
    um Event no objeto interno EventI (cdecl: handle, EventI **saída; devolve
@@ -764,7 +805,7 @@ void rt_bars_tick(void) {
    confirma ou pula. Conferido com o jogo rodando: a máscara bate com o rodapé de
    todas as telas testadas, mas não zera ao voltar da pausa para a corrida; por
    isso só vale fora da corrida (TouchControls decide por nativeRaceState). */
-int rt_menu_buttons(void) { int m = g_menu_btn; return m > 0 ? m << 12 : 0x1000; }
+int rt_menu_buttons(void) { int m = g_menu_btn; return (m > 0 ? m << 12 : 0x1000) | (rt_skip_video() ? 0x2000 : 0); }
 /* só na thread que desenha, entre dois quadros */
 void rt_restyle_bars(CPU *c) {
     static const char *const fn_name[3] = { "InitPC", "InitXenon", "InitPS3" }, *const st_name[3] = { "PC", "Xbox", "PlayStation" };
@@ -1210,9 +1251,15 @@ void F_61c7c0(CPU *c) {
    0x63ed90 acerta os ponteiros de um dicionário (.dct) recém-carregado: tabela em
    +0xc, quantidade em +0x10, cada texto com 12 bytes {código, ponteiro, 0}. Depois
    dela, os códigos que temos em pt.bin (ATV_TEXTS) passam a apontar para o texto
-   em português. Os arquivos do jogo não são alterados.
+   em português. Os arquivos do jogo não são alterados. Os ponteiros originais
+   ficam guardados: o menu lateral troca o idioma com o jogo aberto (rt_texts_set).
    pt.bin: "ATVT", n, n x {código, posição} em ordem de código, textos com zero no fim. */
 static uint32_t pt_base, pt_n;
+static int pt_want = -1;   /* ligado? começa por ATV_TEXTS_ON (sem ela, ligado) */
+int rt_texts_on(void) {
+    if (pt_want < 0) { const char *p = getenv("ATV_TEXTS"), *o = getenv("ATV_TEXTS_ON"); pt_want = p && *p && !(o && *o == '0'); }
+    return pt_want;
+}
 static void pt_load(void) {
     static int done;
     if (done) return;
@@ -1237,9 +1284,8 @@ static uint32_t pt_find(uint32_t h) {
 }
 /* Avisos "Aperte ..." (tela inicial e pular vídeo): o texto segue o estilo dos
    botões. Os dois códigos apontam para um espaço nosso, reescrito quando o
-   estilo muda ou quando a apresentação da corrida começa ou acaba. Na
-   apresentação, com controle, fica um espaço: ali o app desenha o aviso com o
-   botão (SkipView). No idioma original só o dicionário inglês tem os dois. */
+   estilo muda. O de pular, com controle, fica um espaço: o app desenha o aviso
+   com o botão (SkipView). No estilo PC fica o texto original. No idioma original só o dicionário inglês tem os dois. */
 #define PR_LEN 48
 static uint32_t pr_buf;
 int rt_pad_style(void);
@@ -1251,32 +1297,84 @@ void rt_prompt_refresh(void) {
         {{"Aperte Enter ou ESC", "Aperte A", "Aperte X"}, {"Aperte ESC para pular", "Aperte B para pular", "Aperte O para pular"}},
     };
     if (!pr_buf) return;
-    int st = rt_pad_style(), pt = pt_n != 0;
+    int st = rt_pad_style(), pt = pt_n && rt_texts_on();
     for (int i = 0; i < 2; i++) {
-        const char *t = i && st && g_skip_gap && rt_race_state_raw() == 1 ? " " : T[pt][i][st];
+        const char *t = i && st && g_skip_gap ? " " : T[pt][i][st];
         char b[PR_LEN] = {0};
         snprintf(b, sizeof b, "%s", t);
         if (memcmp(M + pr_buf + PR_LEN * i, b, PR_LEN)) memcpy(M + pr_buf + PR_LEN * i, b, PR_LEN);
     }
+}
+/* dicionários carregados: objeto, tabela, quantidade e ponteiros originais */
+#define NDICT 8
+static struct { uint32_t d, t, n, k, *orig; } pt_dict[NDICT];
+static pthread_mutex_t pt_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t pt_pick(uint32_t h) {
+    int pt = pt_n && rt_texts_on();
+    if (pr_buf && (pt || g_skip_gap) && h == 0x309b5d2a) return pr_buf;
+    if (pr_buf && (pt || g_skip_gap) && h == 0x3f05f3a9) return pr_buf + PR_LEN;
+    return pt ? pt_find(h) : 0;
+}
+static uint32_t pt_apply(int x) {
+    uint32_t t = pt_dict[x].t, k = 0;
+    for (uint32_t i = 0; i < pt_dict[x].n; i++) {
+        uint32_t o = pt_dict[x].orig[i];
+        if (!o) continue;
+        uint32_t s = pt_pick(RD32(t + 12 * i));
+        if (s) k++; else s = o;
+        if (RD32(t + 12 * i + 4) != s) WR32(t + 12 * i + 4, s);
+    }
+    return k;
+}
+/* o dicionário ainda é o mesmo? (o jogo pode ter liberado ou recarregado) */
+static int pt_alive(int x) {
+    uint32_t d = pt_dict[x].d, t = pt_dict[x].t, n = pt_dict[x].n;
+    if (!d || RD32(d + 0xc) != t || RD32(d + 0x10) != n) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t o = pt_dict[x].orig[i], v = RD32(t + 12 * i + 4);
+        if (v == o) continue;
+        uint32_t h = RD32(t + 12 * i);
+        if (!o || !v || (v != pt_find(h) && !(pr_buf && (v == pr_buf || v == pr_buf + PR_LEN)))) return 0;
+    }
+    return 1;
 }
 void F_63ed90_gen(CPU *c);
 void F_63ed90(CPU *c) {
     uint32_t d = c->ecx;
     F_63ed90_gen(c);
     if (!(c->eax & 0xff)) return;
+    uint32_t t = RD32(d + 0xc), n = RD32(d + 0x10);
+    pthread_mutex_lock(&pt_mu);
     pt_load();
-    uint32_t t = RD32(d + 0xc), n = RD32(d + 0x10), k = 0;
-    if ((!pt_n && !g_skip_gap) || !t || n > 100000) return;
-    if (!pr_buf) {
-        uint32_t a = rt_malloc(2 * PR_LEN);
-        if (a) { rt_page_open(a, 2 * PR_LEN); memset(M + a, 0, 2 * PR_LEN); pr_buf = a; }
+    if ((pt_n || g_skip_gap) && t && n && n <= 100000) {
+        if (!pr_buf) {
+            uint32_t a = rt_malloc(2 * PR_LEN);
+            if (a) { rt_page_open(a, 2 * PR_LEN); memset(M + a, 0, 2 * PR_LEN); pr_buf = a; }
+        }
+        rt_prompt_refresh();
+        static int at;
+        int x = -1;
+        for (int i = 0; i < NDICT; i++) if (pt_dict[i].d == d) x = i;
+        if (x < 0) { x = at; at = (at + 1) % NDICT; }
+        free(pt_dict[x].orig); pt_dict[x].d = 0;
+        pt_dict[x].orig = malloc(n * 4);
+        if (pt_dict[x].orig) {
+            for (uint32_t i = 0; i < n; i++) pt_dict[x].orig[i] = RD32(t + 12 * i + 4);
+            pt_dict[x].d = d; pt_dict[x].t = t; pt_dict[x].n = n;
+            uint32_t k = pt_apply(x);
+            if (pt_n) diag("textos", "%s: %u de %u textos trocados", rt_texts_on() ? "português" : "idioma original", k, n);
+        }
     }
+    pthread_mutex_unlock(&pt_mu);
+}
+/* menu lateral, com o jogo congelado: troca o idioma dos textos já carregados.
+   Uma tela aberta só muda quando o jogo escreve o texto de novo. */
+void rt_texts_set(int on) {
+    pthread_mutex_lock(&pt_mu);
+    int m = 0; uint32_t k = 0;
+    pt_want = on != 0;
     rt_prompt_refresh();
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t h = RD32(t + 12 * i);
-        if (!RD32(t + 12 * i + 4)) continue;
-        uint32_t s = pr_buf && h == 0x309b5d2a ? pr_buf : pr_buf && h == 0x3f05f3a9 ? pr_buf + PR_LEN : pt_find(h);
-        if (s) { WR32(t + 12 * i + 4, s); k++; }
-    }
-    if (pt_n) diag("textos", "português: %u de %u textos trocados", k, n);
+    for (int i = 0; i < NDICT; i++) if (pt_dict[i].d && pt_alive(i)) { k += pt_apply(i); m++; }
+    pthread_mutex_unlock(&pt_mu);
+    diag("textos", "trocado com o jogo aberto: %s (%d dicionários, %u textos)", on ? "português" : "idioma original", m, k);
 }

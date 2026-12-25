@@ -92,8 +92,8 @@ public class TouchControls extends ViewGroup {
     private final Btn stick = new Btn("analogico", "analógico", STICK, 0, 210, 390, 82, 82);
     private final Btn pedals = new Btn("pedais", "nitro, acelerador e freio", PEDALS, 0, R(1220), 337.5f, 62, 172.5f);
     private final Btn tricks = new Btn("manobras", "manobras", TRICKS, 0, R(1092), 337.5f, 48, 172.5f);
-    private final Btn pause = new Btn("pausa", "pausa", PAUSE, B_START, R(1226), 124, 25, 25);
-    private final Btn auto = new Btn("auto", "AUTO (toque alterna)", AUTO, 0, R(1300), 124, 46, 25);
+    private final Btn pause = new Btn("pausa", "pausa", PAUSE, B_START, R(1333), 36, 21, 21);   /* canto de cima, à direita das voltas e do placar do jogo */
+    private final Btn auto = new Btn("auto", "AUTO (toque alterna)", AUTO, 0, R(1285), 36, 25, 21);
     private final Btn dpad = new Btn("direcional", "direcional", DPAD, 0, 150, 370, 84, 84);
     private final Btn[] mFace = {
         new Btn("menu_a", "A", FACE, B_A, R(1215), 307, 36, 36),
@@ -171,6 +171,7 @@ public class TouchControls extends ViewGroup {
         @Override protected void onDraw(Canvas c) { knobDisc(c, getWidth() / 2f, getHeight() / 2f, hw(stick) / 82); }
     }
     private void knobDisc(Canvas c, float x, float y, float k) {
+        if (style != PC) { ball(c, x, y, 38 * k, false, 0, op(stickPtr >= 0 ? 1 : 0.85f)); return; }
         disc(c, x, y, 37 * k, Color.rgb(216, 221, 227), op(stickPtr >= 0 ? 0.7f : 0.45f), Color.WHITE, op(0.75f), 2.5f);
     }
     private boolean moveKnob() {   /* devolve se a bolinha está na view dela */
@@ -248,6 +249,14 @@ public class TouchControls extends ViewGroup {
     private void placeDefault(Btn b) {
         b.bx = b.dx < 0 ? getWidth() + b.dx * u() : b.dx * u();
         b.by = b.dy * u();
+        /* o placar do jogo acaba a 7,2% da borda direita: em tela
+           estreita, onde os dois não cabem ali, pausa e AUTO descem para baixo dele */
+        if ((b == pause || b == auto) && getWidth() * 0.072f < 95.5f * u()) b.by = 128 * u();
+    }
+    /* layout guardado antes da 0.57 com a pausa e o AUTO no lugar antigo de fábrica: vão para o novo */
+    private boolean oldSpot(Btn b, float x, float y) {
+        if (b != pause && b != auto) return false;
+        return Math.abs(x - (getWidth() + R(b == pause ? 1226 : 1300) * u())) < 3 * u() && Math.abs(y - 124 * u()) < 3 * u();
     }
     private void place() {
         int W = getWidth(), H = getHeight();
@@ -255,7 +264,7 @@ public class TouchControls extends ViewGroup {
         for (Btn b : all) {
             float fx = prefs.getFloat(key(b, "x"), -1), fy = prefs.getFloat(key(b, "y"), -1);
             b.size = prefs.getFloat(key(b, "s"), 1f);
-            if (fx >= 0 && fy >= 0) { b.bx = fx * W; b.by = fy * H; }
+            if (fx >= 0 && fy >= 0 && !oldSpot(b, fx * W, fy * H)) { b.bx = fx * W; b.by = fy * H; }
             else placeDefault(b);
         }
         arrange();
@@ -336,23 +345,31 @@ public class TouchControls extends ViewGroup {
             case PEDALS: drawPedals(c, b); break;
             case TRICKS: drawTricks(c, b); break;
             case PAUSE: {
-                disc(c, x, y, r, DARK, op(b.down ? 0.9f : 0.62f), Color.WHITE, op(0.75f), 2);
+                if (style != PC) ball(c, x, y, r, b.down, GRAY, op(1));
+                else disc(c, x, y, r, DARK, op(b.down ? 0.9f : 0.62f), Color.WHITE, op(0.75f), 2);
                 p.setColor(al(Color.WHITE, op(1)));
                 float k = r / 25;
                 rf.set(x - 9 * k, y - 11 * k, x - 3 * k, y + 11 * k); c.drawRoundRect(rf, 2 * k, 2 * k, p);
                 rf.set(x + 3 * k, y - 11 * k, x + 9 * k, y + 11 * k); c.drawRoundRect(rf, 2 * k, 2 * k, p);
                 break; }
             case AUTO: {
+                if (style != PC) {   /* ligado: aro e letras verdes */
+                    plate(c, x, y, 2 * hw(b), 2 * hh(b), hh(b), autoOn, GXB[0]);
+                    p.setColor(al(autoOn ? GXB[0] : GRAY, op(1)));
+                    p.setTextSkewX(-0.24f); center(c, "AUTO", x, y, Math.min(hh(b) * 0.8f, hw(b) * 0.5f)); p.setTextSkewX(0);
+                    break;
+                }
                 rf.set(x - hw(b), y - hh(b), x + hw(b), y + hh(b));
                 p.setStyle(Paint.Style.FILL); p.setColor(al(autoOn ? GREEN : DARK, op(autoOn ? 0.88f : 0.62f)));
                 c.drawRoundRect(rf, hh(b), hh(b), p);
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * u()); p.setColor(al(Color.WHITE, op(0.8f)));
                 c.drawRoundRect(rf, hh(b), hh(b), p);
                 p.setStyle(Paint.Style.FILL); p.setColor(al(Color.WHITE, op(1)));
-                center(c, "AUTO", x, y, hh(b) * 0.8f);
+                center(c, "AUTO", x, y, Math.min(hh(b) * 0.8f, hw(b) * 0.62f));
                 break; }
             case KB: {
-                disc(c, x, y, r, DARK, op(0.62f), Color.WHITE, op(0.75f), 2);
+                if (style != PC) ball(c, x, y, r, false, GRAY, op(1));
+                else disc(c, x, y, r, DARK, op(0.62f), Color.WHITE, op(0.75f), 2);
                 float kw = r * 1.1f, kh = r * 0.7f, ks = kw / 7;
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * u()); p.setColor(al(Color.WHITE, op(1)));
                 rf.set(x - kw / 2, y - kh / 2, x + kw / 2, y + kh / 2); c.drawRoundRect(rf, kh * .15f, kh * .15f, p);
@@ -417,9 +434,90 @@ public class TouchControls extends ViewGroup {
         face(c, b.mask, b.cx, b.cy, hw(b), b.down, 1);
     }
     private void face(Canvas c, int mask, float x, float y, float r, boolean on, float a) {
-        int col = faceColor(mask, style == PS);
-        disc(c, x, y, r, on ? col : DARK, op((on ? 0.45f : 0.62f) * a), col, op(0.95f * a), on ? 6 : 3);
-        glyph(c, p, path, mask, style == PS, x, y, r, on ? Color.WHITE : col, op(a));
+        gameButton(c, mask, style == PS, x, y, r, on, op(a));
+    }
+
+    /* Botão igual ao do próprio jogo (imagem circle_buttons, 32 px no original),
+       redesenhado para ficar nítido grande: aro preto, bola escura com brilho em
+       cima e letra larga e inclinada ou símbolo. Tudo na escala raio = 1. */
+    private static final int[] GXB = { Color.rgb(200, 238, 74), Color.rgb(216, 62, 62), Color.rgb(98, 176, 228), Color.rgb(255, 202, 62) },
+                               GPS = { Color.rgb(166, 188, 240), Color.rgb(222, 108, 118), Color.rgb(222, 164, 216), Color.rgb(112, 214, 204) };
+    private static final Paint GP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Path GLOSS = new Path(), GSYM = new Path();
+    private static final android.graphics.Shader BALL = new android.graphics.LinearGradient(0, -0.9f, 0, 0.9f, new int[] { 0xff4a4a4c, 0xff29292b, 0xff141415 }, new float[] { 0, 0.5f, 1 }, android.graphics.Shader.TileMode.CLAMP),
+                                SHINE = new android.graphics.LinearGradient(0, -0.86f, 0, 0.12f, 0x6cffffff, 0x0effffff, android.graphics.Shader.TileMode.CLAMP);
+    static {
+        Path in = new Path(), cut = new Path();
+        in.addCircle(0, 0, 0.86f, Path.Direction.CW);
+        cut.moveTo(-1, -1); cut.lineTo(1, -1); cut.lineTo(1, -0.42f); cut.cubicTo(0.35f, -0.34f, -0.1f, 0.12f, -1, 0.2f); cut.close();
+        GLOSS.op(in, cut, Path.Op.INTERSECT);
+        GP.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        GP.setTextAlign(Paint.Align.CENTER); GP.setStrokeJoin(Paint.Join.MITER);
+    }
+    /* bola do botão no centro, raio 1 */
+    private static void ball(Canvas c, boolean on, int col, float a) {
+        Paint q = GP;
+        q.setStyle(Paint.Style.FILL);
+        q.setColor(al(on ? col : Color.rgb(6, 6, 7), a)); c.drawCircle(0, 0, 1, q);
+        q.setColor(al(Color.BLACK, a)); q.setShader(BALL); c.drawCircle(0, 0, 0.88f, q);
+        q.setShader(SHINE); c.drawPath(GLOSS, q); q.setShader(null);
+        if (on) { q.setColor(al(col, 0.35f * a)); c.drawCircle(0, 0, 0.88f, q); }
+    }
+    private static void ball(Canvas c, float x, float y, float r, boolean on, int col, float a) {
+        c.save(); c.translate(x, y); c.scale(r, r); ball(c, on, col, a); c.restore();
+    }
+    /* placa no mesmo material, para pedais, AUTO e direcional: aro preto, corpo escuro e brilho no alto */
+    private static final android.graphics.Shader BODY = new android.graphics.LinearGradient(0, -1, 0, 1, new int[] { 0xff4a4a4c, 0xff29292b, 0xff141415 }, new float[] { 0, 0.5f, 1 }, android.graphics.Shader.TileMode.CLAMP),
+                                                 GLEAM = new android.graphics.LinearGradient(0, -1, 0, 1, 0x78ffffff, 0x04ffffff, android.graphics.Shader.TileMode.CLAMP);
+    private static final Path GCUT = new Path();
+    private static final RectF GB = new RectF();
+    private static final android.graphics.Matrix GM = new android.graphics.Matrix();
+    private static void plate(Canvas c, Path shape, float y, float half, float rim, boolean on, int col, float a) {
+        Paint q = GP;
+        q.setStyle(Paint.Style.STROKE); q.setStrokeJoin(Paint.Join.ROUND); q.setStrokeWidth(2 * rim);
+        q.setColor(al(on ? col : Color.rgb(6, 6, 7), a)); c.drawPath(shape, q);
+        q.setStrokeJoin(Paint.Join.MITER); q.setStyle(Paint.Style.FILL);
+        GM.setScale(1, half); GM.postTranslate(0, y); BODY.setLocalMatrix(GM);
+        q.setColor(al(Color.BLACK, a)); q.setShader(BODY); c.drawPath(shape, q);
+        GLEAM.setLocalMatrix(GM);
+        shape.computeBounds(GB, true);
+        float l = GB.left, w = GB.width();
+        GCUT.reset(); GCUT.moveTo(l, y - half); GCUT.lineTo(l + w, y - half); GCUT.lineTo(l + w, y - half * 0.42f);
+        GCUT.cubicTo(l + w * 0.65f, y - half * 0.34f, l + w * 0.4f, y + half * 0.02f, l, y + half * 0.1f); GCUT.close();
+        c.save(); c.clipPath(shape); q.setShader(GLEAM); c.drawPath(GCUT, q); q.setShader(null); c.restore();
+        if (on) { q.setColor(al(col, 0.35f * a)); c.drawPath(shape, q); }
+    }
+    private final Path shape = new Path();
+    private void plate(Canvas c, float x, float y, float w, float h, float round, boolean on, int col) {
+        float rim = 5 * u();
+        rf.set(x - w / 2 + rim, y - h / 2 + rim, x + w / 2 - rim, y + h / 2 - rim);
+        shape.reset(); shape.addRoundRect(rf, round, round, Path.Direction.CW);
+        plate(c, shape, y, h / 2 - rim, rim, on, col, op(1));
+    }
+    private static final int GRAY = Color.rgb(214, 218, 224), FIRE = Color.rgb(74, 160, 244);
+    static void gameButton(Canvas c, int mask, boolean ps, float x, float y, float r, boolean on, float a) {
+        int i = faceIndex(mask), col = (ps ? GPS : GXB)[i];
+        Paint q = GP;
+        c.save(); c.translate(x, y); c.scale(r, r);
+        ball(c, on, col, a);
+        q.setColor(al(on ? Color.WHITE : col, a));
+        if (!ps) {
+            /* letra desenhada em 100 px e reduzida: tamanhos menores que 1 px não têm contorno */
+            c.scale(0.01f, 0.01f); c.skew(-0.24f, 0); c.scale(1.18f, 1);
+            q.setTextSize(128);
+            c.drawText(mask == B_A ? "A" : mask == B_B ? "B" : mask == B_X ? "X" : "Y", 0, 46, q);
+        } else {
+            q.setStyle(Paint.Style.STROKE); q.setStrokeWidth(0.13f);
+            GSYM.reset();
+            if (mask == B_B) c.drawCircle(0, 0, 0.51f, q);
+            else {
+                if (mask == B_A) { GSYM.moveTo(-0.45f, -0.45f); GSYM.lineTo(0.45f, 0.45f); GSYM.moveTo(0.45f, -0.45f); GSYM.lineTo(-0.45f, 0.45f); }
+                else if (mask == B_X) GSYM.addRect(-0.44f, -0.44f, 0.44f, 0.44f, Path.Direction.CW);
+                else { GSYM.moveTo(0, -0.5f); GSYM.lineTo(0.49f, 0.34f); GSYM.lineTo(-0.49f, 0.34f); GSYM.close(); }
+                c.drawPath(GSYM, q);
+            }
+        }
+        c.restore();
     }
 
     /* fundo comum às duas barras */
@@ -463,8 +561,10 @@ public class TouchControls extends ViewGroup {
         if (g) {
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(9 * u()); p.setColor(al(GOLD, op(0.35f * k)));
             c.drawCircle(x, y, r + 9 * u(), p);
+            p.setStyle(Paint.Style.FILL);
         }
-        disc(c, x, y, r, DARK, op(0.62f * k), GOLD, op(0.95f * k), 3);
+        if (style != PC) ball(c, x, y, r, false, GOLD, op(k));
+        else disc(c, x, y, r, DARK, op(0.62f * k), GOLD, op(0.95f * k), 3);
         path.reset();
         for (int i = 0; i < 10; i++) {
             double a = -Math.PI / 2 + i * Math.PI / 5; float q = (i % 2 == 1 ? .45f : 1) * r * .62f;
@@ -472,7 +572,7 @@ public class TouchControls extends ViewGroup {
             if (i == 0) path.moveTo(sx, sy); else path.lineTo(sx, sy);
         }
         path.close();
-        p.setColor(al(g ? GOLD : Color.WHITE, op(k))); c.drawPath(path, p);
+        p.setColor(al(g || style != PC ? GOLD : Color.WHITE, op(k))); c.drawPath(path, p);
         p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * u()); p.setStrokeJoin(Paint.Join.ROUND); p.setColor(al(GOLD, op(k))); c.drawPath(path, p);
         p.setStrokeJoin(Paint.Join.MITER); p.setStyle(Paint.Style.FILL);
     }
@@ -492,10 +592,15 @@ public class TouchControls extends ViewGroup {
 
     private void pedal(Canvas c, float x, float y, float w, float h, int n, int st, boolean on) {
         float s = u();
-        rf.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2);
-        p.setStyle(Paint.Style.FILL); p.setColor(al(on ? st : DARK, op(on ? 0.45f : 0.62f))); c.drawRoundRect(rf, 15 * s, 15 * s, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * s); p.setColor(al(st, op(0.85f))); c.drawRoundRect(rf, 15 * s, 15 * s, p);
-        p.setStyle(Paint.Style.FILL); p.setColor(al(Color.WHITE, op(0.8f)));
+        if (style != PC) {   /* as ranhuras levam a cor: verde acelera, vermelho freia */
+            plate(c, x, y, w, h, 15 * s, on, st);
+            p.setStyle(Paint.Style.FILL); p.setColor(al(on ? Color.WHITE : st, op(1)));
+        } else {
+            rf.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2);
+            p.setStyle(Paint.Style.FILL); p.setColor(al(on ? st : DARK, op(on ? 0.45f : 0.62f))); c.drawRoundRect(rf, 15 * s, 15 * s, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * s); p.setColor(al(st, op(0.85f))); c.drawRoundRect(rf, 15 * s, 15 * s, p);
+            p.setStyle(Paint.Style.FILL); p.setColor(al(Color.WHITE, op(0.8f)));
+        }
         float g = (w - w * 0.2f) / n;
         for (int i = 0; i < n; i++) {
             float l = x - w * 0.4f + g * i + g * .28f;
@@ -510,17 +615,18 @@ public class TouchControls extends ViewGroup {
         bar(c, b);
         boolean n = zoneOn(Z_NITRO), g = n || zoneOn(Z_GAS), f = zoneOn(Z_BRAKE), pc = style == PC;
         float ny = b.cy + (autoOn ? -102.5f : -123.5f) * k, nr = (autoOn ? 46 : 38) * k;
-        disc(c, x, ny, nr, n ? XBC[2] : DARK, op(n ? 0.45f : 0.62f), XBC[2], op(0.95f), 3);
+        if (!pc) ball(c, x, ny, nr, n, FIRE, op(1));
+        else disc(c, x, ny, nr, n ? XBC[2] : DARK, op(n ? 0.45f : 0.62f), XBC[2], op(0.95f), 3);
         /* no PC a chama sobe e diminui para caber o nome da tecla */
-        flame(c, x, pc ? ny - nr * 0.18f : ny, nr / (pc ? 38 : 30), n ? Color.WHITE : XBC[2]);
+        flame(c, x, pc ? ny - nr * 0.18f : ny, nr / (pc ? 38 : 30), n ? Color.WHITE : pc ? XBC[2] : FIRE);
         if (pc) tag(c, "Espaço", x, ny + nr * 0.95f, 33 * k, 12 * k, 15.5f * k, 1);
         float by = b.cy + (autoOn ? 72.5f : 117.5f) * k, bw = (autoOn ? 100 : 96) * k, bh = (autoOn ? 150 : 74) * k;
         if (!autoOn) {
             float gy = b.cy - 2.5f * k;
-            pedal(c, x, gy, 96 * k, 130 * k, 5, XBC[0], g);
+            pedal(c, x, gy, 96 * k, 130 * k, 5, pc ? XBC[0] : GXB[0], g);
             if (pc) tag(c, "W", x + 46 * k, gy + 61 * k, 15 * k, 14 * k, 18 * k, 1);
         }
-        pedal(c, x, by, bw, bh, 6, XBC[1], f);
+        pedal(c, x, by, bw, bh, 6, pc ? XBC[1] : GXB[1], f);
         if (pc) tag(c, "S", x + 46 * k, by + bh / 2 - 4 * k, 15 * k, 14 * k, 18 * k, 1);
     }
 
@@ -528,8 +634,9 @@ public class TouchControls extends ViewGroup {
         float R = hw(b), x = b.cx, y = b.cy, k = R / 82;
         boolean on = stickPtr >= 0;
         if (on) { x = stickCx; y = stickCy; }
-        disc(c, x, y, R, DARK, op(0.34f), Color.WHITE, op(on ? 0.75f : 0.5f), 2.5f);
-        p.setColor(al(Color.WHITE, op(on ? 0.8f : 0.5f)));
+        if (style == PC) disc(c, x, y, R, DARK, op(0.34f), Color.WHITE, op(on ? 0.75f : 0.5f), 2.5f);
+        else disc(c, x, y, R - 3 * u(), DARK, op(0.42f), Color.rgb(6, 6, 7), op(on ? 1 : 0.85f), 7);
+        p.setColor(al(style == PC ? Color.WHITE : GRAY, op(on || style != PC ? 0.8f : 0.5f)));
         arrows(c, x, y, 72 * k, 60 * k, 8 * k);
         if (knob.getVisibility() != VISIBLE) knobDisc(c, x + stickX * 45 * k, y + stickY * 45 * k, k);
     }
@@ -546,14 +653,18 @@ public class TouchControls extends ViewGroup {
         path.reset();
         path.moveTo(x - a, y - l); path.lineTo(x + a, y - l); path.lineTo(x + a, y - a); path.lineTo(x + l, y - a); path.lineTo(x + l, y + a); path.lineTo(x + a, y + a);
         path.lineTo(x + a, y + l); path.lineTo(x - a, y + l); path.lineTo(x - a, y + a); path.lineTo(x - l, y + a); path.lineTo(x - l, y - a); path.lineTo(x - a, y - a); path.close();
-        p.setStyle(Paint.Style.FILL); p.setColor(al(DARK, op(0.62f))); c.drawPath(path, p);
+        if (style != PC) plate(c, path, y, l, 5 * u(), false, 0, op(1));
+        else { p.setStyle(Paint.Style.FILL); p.setColor(al(DARK, op(0.62f))); c.drawPath(path, p); }
         if (stickX != 0 || stickY != 0) {   /* braço apertado aceso */
             p.setColor(al(CREAM, op(0.4f)));
             float ox = x + stickX * (a + l) / 2, oy = y + stickY * (a + l) / 2, h1 = (l - a) / 2;
             if (stickX != 0) c.drawRect(ox - h1, y - a, ox + h1, y + a, p); else c.drawRect(x - a, oy - h1, x + a, oy + h1, p);
         }
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * u()); p.setStrokeJoin(Paint.Join.ROUND); p.setColor(al(Color.WHITE, op(0.8f))); c.drawPath(path, p);
-        p.setStrokeJoin(Paint.Join.MITER); p.setStyle(Paint.Style.FILL); p.setColor(al(Color.WHITE, op(1)));
+        if (style == PC) {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * u()); p.setStrokeJoin(Paint.Join.ROUND); p.setColor(al(Color.WHITE, op(0.8f))); c.drawPath(path, p);
+            p.setStrokeJoin(Paint.Join.MITER);
+        }
+        p.setStyle(Paint.Style.FILL); p.setColor(al(style == PC ? Color.WHITE : GRAY, op(1)));
         arrows(c, x, y, 70 * k, 53 * k, 12 * k);
     }
 

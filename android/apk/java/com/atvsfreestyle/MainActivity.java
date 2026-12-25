@@ -25,13 +25,14 @@ import org.libsdl.app.SDLActivity;
 
    Menu lateral do app: Select no controle, botão voltar do Android ou arrastar
    o dedo a partir da borda esquerda congelam o jogo e abrem o menu (painel de
-   desempenho, medição, sair; atalho e troca de pasta ficam
+   desempenho, medição, sair; a troca de pastas fica
    no toque longo do ícone). Start fica com o jogo (Esc). */
 public class MainActivity extends SDLActivity {
+    static volatile boolean used;   /* o jogo já rodou neste processo: as pastas dele não mudam mais */
     static native void nativeSetMenu(boolean open);
     static native void nativeRedraw();                    /* redesenha o quadro congelado com a opção nova */
     static native void nativeSetOption(int what, int v);
-    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4;
+    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4, OPT_TEXTS = 5, OPT_DUB = 6;
 
     /* o SDL liga o acelerômetro sozinho e a interface acordava a cada leitura
        (~50 por segundo) durante a corrida; o jogo não usa esse sensor */
@@ -49,6 +50,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        used = true;
         /* 0.43: a tela nunca apaga com o jogo aberto */
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(LauncherActivity.PREFS, MODE_PRIVATE);
@@ -68,16 +70,27 @@ public class MainActivity extends SDLActivity {
             android.system.Os.setenv("ATV_PACING", prefs.getBoolean("pacing", false) ? "1" : "0", true);
             /* 0.47: o assíncrono passa a começar desligado, também para quem tinha a opção salva */
             if (prefs.getInt("async_ver", 0) < 47) prefs.edit().putBoolean("dxvk_async", false).putInt("async_ver", 47).apply();
-            /* 0.55: o 1% low entra ligado no painel uma vez; depois vale o que estiver no menu */
-            if (!prefs.contains("low1_ver")) prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0xFF) | 512).putInt("low1_ver", 55).apply();
+            /* 0.57: numa instalação nova o painel começa desligado; quem já usava o app fica como estava */
+            if (!prefs.contains("hud_mask")) prefs.edit().putInt("hud_mask", prefs.contains("hud") && prefs.getBoolean("hud", true) ? 0xFF : 0).apply();
+            /* 0.55: o 1% low entra ligado uma vez no painel de quem já o usava; depois vale o que estiver no menu */
+            if (!prefs.contains("low1_ver")) {
+                int m = prefs.getInt("hud_mask", 0);
+                prefs.edit().putInt("hud_mask", m == 0 ? 0 : m | 512).putInt("low1_ver", 55).apply();
+            }
             android.system.Os.setenv("DXVK_ASYNC", prefs.getBoolean("dxvk_async", false) ? "1" : "0", true);
             android.system.Os.setenv("ATV_UNLOCK_ALL", prefs.getBoolean("liberar_tudo", false) ? "1" : "0", true);
             /* textos do jogo em português: o runtime troca cada texto na memória (assets/pt.bin) */
-            if (prefs.getBoolean("textos_pt", true)) {
-                File pt = new File(getFilesDir(), "pt.bin");
-                copyAsset("pt.bin", pt);
-                android.system.Os.setenv("ATV_TEXTS", pt.getAbsolutePath(), true);
-            } else android.system.Os.unsetenv("ATV_TEXTS");
+            File pt = new File(getFilesDir(), "pt.bin");
+            copyAsset("pt.bin", pt);
+            android.system.Os.setenv("ATV_TEXTS", pt.getAbsolutePath(), true);
+            android.system.Os.setenv("ATV_TEXTS_ON", prefs.getBoolean("textos_pt", true) ? "1" : "0", true);
+            /* narrador em português: as falas são lidas direto de dentro do APK, sem ocupar espaço de novo */
+            long at = dubOffset(this);
+            if (at >= 0) {
+                android.system.Os.setenv("ATV_VOZ", getPackageCodePath(), true);
+                android.system.Os.setenv("ATV_VOZ_OFF", Long.toString(at), true);
+                android.system.Os.setenv("ATV_DUBLAGEM", prefs.getBoolean("dublagem", true) ? "1" : "0", true);
+            }
             /* pasta de efeitos escolhida no passo 3 (senão a DXVK usa a pasta interna do app) */
             File fx = Drivers.fxDir(this);
             if (fx != null && (fx.isDirectory() || fx.mkdirs()) && fx.canWrite()) android.system.Os.setenv("DXVK_STATE_CACHE_PATH", fx.getAbsolutePath(), true);
@@ -130,7 +143,7 @@ public class MainActivity extends SDLActivity {
             addContentView(heat, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             hud = new HudOverlay(this);
             hud.heat = heat::setTemp;
-            hud.setMask(prefs.getInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0));
+            hud.setMask(hudMask());
             hud.setVisibility(hudVisible() ? View.VISIBLE : View.GONE);
             addContentView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
@@ -150,7 +163,7 @@ public class MainActivity extends SDLActivity {
             });
             addContentView(edgeStrip(), new FrameLayout.LayoutParams((int) (18 * dp), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
             skipIcon = new SkipView(this);
-            if (prefs.getBoolean("textos_pt", true)) skipIcon.portuguese();
+            skipIcon.language(prefs.getBoolean("textos_pt", true));
             skipIcon.setVisibility(View.GONE);
             addContentView(skipIcon, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ui.postDelayed(skipPoll, 1000);
@@ -187,7 +200,7 @@ public class MainActivity extends SDLActivity {
     /* 0.43: abrir o jogo não apaga mais o teste anterior. Os arquivos da
        abertura anterior vão para Logs/Anteriores/<data e hora>; ficam as 3
        últimas. A abertura atual continua gravando direto em Logs. */
-    private static void keepOldLogs(File logs) {
+    static void keepOldLogs(File logs) {
         try {
             File[] fs = logs.listFiles(File::isFile);
             if (fs == null || fs.length == 0) return;
@@ -213,7 +226,7 @@ public class MainActivity extends SDLActivity {
 
     /* menu lateral novo (0.43): ver SideMenu */
     private SideMenu side;
-    private int hudMask() { return prefs.getInt("hud_mask", 0xFF); }
+    private int hudMask() { return prefs.getInt("hud_mask", 0); }
     private boolean hudVisible() { return hudMask() != 0; }
     private int screenH() {
         int sh = getResources().getDisplayMetrics().heightPixels;
@@ -222,12 +235,10 @@ public class MainActivity extends SDLActivity {
     }
     /* menuW: largura do menu lateral, se ele estiver aberto */
     private void placeHeat(int menuW) {
-        if (heat != null) heat.place(prefs.getInt("heat_pos", HeatView.TR), menuW, hud);
+        if (heat != null) heat.place(prefs.getInt("heat_pos", HeatView.PADRAO), menuW, hud);
     }
     private void buildMenu() {
         SharedPreferences.Editor ed = prefs.edit();
-        /* 0.43: o painel de desempenho passa a ter "o que mostrar"; desligado antes = nada marcado */
-        if (!prefs.contains("hud_mask")) ed.putInt("hud_mask", prefs.getBoolean("hud", true) ? 0xFF : 0);
         /* o limite de 45 saiu do menu */
         if (prefs.getInt("fps_lim", 120) == 45) ed.putInt("fps_lim", 60);
         /* filtro de cor: fora do menu por enquanto, imagem sempre original */
@@ -347,11 +358,21 @@ public class MainActivity extends SDLActivity {
             case "sgsr": applyGrade(); redraw(); break;
             case "fps_lim": applyFps(); break;
             case "sombra": applyShadow(); redraw(); break;
+            case "textos_pt":
+                option(OPT_TEXTS, prefs.getBoolean("textos_pt", true));
+                if (skipIcon != null) { skipIcon.language(prefs.getBoolean("textos_pt", true)); skipIcon.invalidate(); }
+                break;
+            case "dublagem": option(OPT_DUB, prefs.getBoolean("dublagem", true)); break;
             case "prof": option(OPT_PROF, prefs.getBoolean("prof", false)); break;
             case "pacing": option(OPT_PACING, prefs.getBoolean("pacing", false)); break;
             case "dxvk_async": option(OPT_ASYNC, prefs.getBoolean("dxvk_async", false)); break;
             case "liberar_tudo": option(OPT_UNLOCK, prefs.getBoolean("liberar_tudo", false)); break;
         }
+    }
+    /* posição do pacote de vozes dentro do APK (guardado sem compressão); -1 = esta montagem não tem */
+    static long dubOffset(android.content.Context c) {
+        try (android.content.res.AssetFileDescriptor f = c.getAssets().openFd("narrador.voz")) { return f.getStartOffset(); }
+        catch (Throwable e) { return -1; }
     }
     private void option(int what, boolean on) { try { nativeSetOption(what, on ? 1 : 0); } catch (Throwable e) { } }
     private void redraw() { try { nativeRedraw(); } catch (Throwable e) { } }
@@ -459,21 +480,25 @@ public class MainActivity extends SDLActivity {
         if (mSurface != null) mSurface.requestFocus();
     }
 
-    /* Aviso de pular os vídeos antes da corrida: o runtime tira o texto do
-       jogo nessa hora e diz quando há vídeo na apresentação da
-       corrida; aqui desenhamos "Aperte (A) para pular" inteiro, texto e botão
-       juntos, com o botão do controle (A verde ou ✕) recortado da imagem
-       circle_buttons do próprio jogo (Common.textures, 128x64, 32 bits). */
+    /* Aviso de pular vídeo: o runtime tira o texto do jogo e diz qual vídeo está
+       na tela (1 = apresentação da pista, 2 = tutorial com narração e legenda);
+       aqui desenhamos "Aperte (B) para pular" inteiro, com o botão do controle (B
+       ou ○) recortado da imagem circle_buttons do próprio jogo (Common.textures,
+       128x64, 32 bits). No tutorial ele fica maior, acima da legenda e à direita
+       do direcional de toque. No estilo PC vale o texto original do jogo. */
     private SkipView skipIcon;
     private String skipStyle;
-    private boolean skipShown;
-    static final float SKIP_X0 = 0.106f, SKIP_W = 0.1105f, SKIP_Y = 0.873f, SKIP_D = 0.0135f;
+    private int skipShown;
     static final class SkipView extends View {
+        private static final float SKIP_W = 0.1105f, SKIP_D = 0.0135f;
         android.graphics.Bitmap btn;
-        String before = "Press", after = "to skip";
-        void portuguese() { before = "Aperte"; after = "para pular"; }
-        final android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
-                                     bp = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+        String letter = "B";   /* só se a imagem do jogo não for encontrada */
+        int video = 1;
+        private String before = "Press", after = "to skip";
+        void language(boolean pt) { before = pt ? "Aperte" : "Press"; after = pt ? "para pular" : "to skip"; }
+        private final android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                                             bp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG | android.graphics.Paint.FILTER_BITMAP_FLAG);
+        private final android.graphics.RectF r = new android.graphics.RectF();
         SkipView(android.content.Context c) {
             super(c);
             tp.setColor(Color.WHITE);
@@ -481,20 +506,27 @@ public class MainActivity extends SDLActivity {
         }
         @Override protected void onDraw(android.graphics.Canvas cv) {
             int w = getWidth(), h = getHeight();
-            if (btn == null || w <= 0) return;
-            float d = w * SKIP_D, gapW = d * 0.35f;
+            if (w <= 0) return;
+            boolean story = video == 2;
+            float d = w * SKIP_D;
             /* tamanho da letra para o aviso em inglês ocupar a mesma largura do original; o português usa a mesma letra */
             tp.setTextSize(100f);
-            float a = tp.measureText("Press"), b = tp.measureText("to skip");
-            float ts = 100f * (w * SKIP_W - d - 2 * gapW) / (a + b);
+            float ts = 100f * (w * SKIP_W - 1.7f * d) / (tp.measureText("Press") + tp.measureText("to skip"));
+            if (story) ts *= 1.25f;
             tp.setTextSize(ts);
             tp.setShadowLayer(ts * 0.12f, ts * 0.05f, ts * 0.07f, Color.argb(220, 0, 0, 0));
-            float cy = h * SKIP_Y, base = cy - (tp.ascent() + tp.descent()) / 2f;
-            float x = w * SKIP_X0;
+            float x = w * (story ? 0.147f : 0.106f), cy = h * (story ? 0.722f : 0.873f);
+            float base = cy - (tp.ascent() + tp.descent()) / 2f, half = ts * 0.72f, gap = ts * 0.32f;
             cv.drawText(before, x, base, tp);
-            x += tp.measureText(before) + gapW;
-            cv.drawBitmap(btn, null, new android.graphics.RectF(x, cy - d / 2f, x + d, cy + d / 2f), bp);
-            x += d + gapW;
+            x += tp.measureText(before) + gap;
+            if (btn != null) {
+                r.set(x, cy - half, x + 3 * half, cy + half);   /* esticado como no rodapé do jogo */
+                cv.drawBitmap(btn, null, r, bp);
+                x += 3 * half + gap;
+            } else {
+                cv.drawText(letter, x, base, tp);
+                x += tp.measureText(letter) + gap;
+            }
             cv.drawText(after, x, base, tp);
         }
     }
@@ -520,7 +552,7 @@ public class MainActivity extends SDLActivity {
                 int hh = h.getInt(i + 12), ww = h.getInt(i + 16), pf = h.getInt(i + 80), bits = h.getInt(i + 88);
                 if (ww != 128 || hh != 64 || (pf & 0x40) == 0 || bits != 32) continue;
                 /* linha 0: Y B A X; linha 1: ○ □ △ ✕ (células de 32 px) */
-                int cx = style.equals("ps") ? 3 : 2, cy = style.equals("ps") ? 1 : 0;
+                int cx = style.equals("ps") ? 0 : 1, cy = style.equals("ps") ? 1 : 0;
                 int[] px = new int[32 * 32];
                 for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
                     int o = i + 128 + ((cy * 32 + y) * 128 + cx * 32 + x) * 4;
@@ -536,17 +568,18 @@ public class MainActivity extends SDLActivity {
         @Override public void run() {
             try {
                 String st = padStyleEffective();
-                boolean want = !st.equals("pc") && !menuOpen && TouchControls.nativeSkipPrompt() != 0;
-                if (want && !st.equals(skipStyle)) {
-                    skipIcon.btn = loadButton(st);
-                    skipStyle = st;
+                int want = menuOpen || st.equals("pc") ? 0 : TouchControls.nativeSkipPrompt();
+                if (want != skipShown || want != 0 && !st.equals(skipStyle)) {
+                    if (want != 0 && !st.equals(skipStyle)) {
+                        skipIcon.btn = loadButton(st);
+                        skipIcon.letter = st.equals("ps") ? "O" : "B";
+                        skipStyle = st;
+                    }
+                    if (want != 0) skipIcon.video = want;
                     skipIcon.invalidate();
-                }
-                if (want && skipIcon.btn == null) want = false;
-                if (want != skipShown) {
-                    skipIcon.setVisibility(want ? View.VISIBLE : View.GONE);
+                    skipIcon.setVisibility(want != 0 ? View.VISIBLE : View.GONE);
+                    if (want != skipShown) jlog("aviso de pular vídeo: " + (want != 0 ? "mostrado (" + want + ")" : "escondido"));
                     skipShown = want;
-                    jlog("aviso de pular vídeo: " + (want ? "mostrado" : "escondido"));
                 }
             } catch (Throwable e) { }
             ui.postDelayed(this, 200);
@@ -777,7 +810,7 @@ public class MainActivity extends SDLActivity {
             if (down && e.getRepeatCount() == 0) {
                 /* 0.38: o GameSir G8 mandou um segundo "Select desce" ao soltar o
                    botão (~0,5 s depois), e o menu abria e fechava. No controle o
-                   Select agora só abre; fecha com B ou "Continuar". O voltar do
+                   Select agora só abre; fecha com B. O voltar do
                    Android continua abrindo e fechando. */
                 if (!menuOpen) openMenu();
                 else if (!pad) closeMenu();

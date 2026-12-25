@@ -401,6 +401,58 @@ static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
     return 1;
 }
 
+/* Menu principal em português: o item "QA Menu" e a dica dele também ficam fora do
+   dicionário. Na tabela de constantes o texto pode crescer; solto numa ação, tem
+   de caber no mesmo espaço, porque os desvios do código contam bytes. */
+static int main_menu_pt(const uint8_t *in, size_t n, Buf *out) {
+    static const char *const T[][3] = {   /* original, português, português que cabe no original */
+        {"QA Menu", "Menu de testes", "Testes "},
+        {"Go to the QA debug menu", "Abre o menu de testes", "Abre o menu de testes  "},
+    };
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int hits = 0;
+    while (next_tag(&t)) {
+        int has = 0;
+        if (t.code == 12) for (int i = 0; i < 2; i++) if (memmem(in + t.body, t.len, T[i][0], strlen(T[i][0]) + 1)) has = 1;
+        if (has) {
+            uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+            Act *a; int na = list_actions(b, 0, t.len, &a); Buf body = {0}; size_t end = 0;
+            for (int i = 0; i < na; i++) {
+                size_t p = a[i].off, e = a[i].off + a[i].len; end = e;
+                if (a[i].op == 0x88 && !i && a[i].len >= 5) {
+                    Buf pool = {0}; int cnt = b[p + 3] | b[p + 4] << 8, k = 0, h = 0; size_t q = p + 5;
+                    for (; k < cnt && q < e; k++) {
+                        const char *s = (const char *)b + q; size_t l = strnlen(s, e - q), pre = l && *s == '$';
+                        if (q + l >= e) break;
+                        int r = -1;
+                        for (int j = 0; j < 2; j++) if (!strcmp(s + pre, T[j][0])) r = j;
+                        if (r >= 0) { bput(&pool, "$", pre); bput(&pool, T[r][1], strlen(T[r][1]) + 1); h++; } else bput(&pool, s, l + 1);
+                        q += l + 1;
+                    }
+                    if (k == cnt && q == e && h && pool.n < 65000) {
+                        b8(&body, 0x88); b16(&body, pool.n + 2); b16(&body, cnt); bput(&body, pool.b, pool.n);
+                        hits += h; free(pool.b); continue;
+                    }
+                    free(pool.b);
+                } else if (a[i].op == 0x96) {
+                    for (int j = 0; j < 2; j++) {
+                        uint8_t *q = memmem(b + p, e - p, T[j][0], strlen(T[j][0]) + 1);
+                        if (q && q > b + p + 3 && (q[-1] == 0 || q[-1] == '$')) { memcpy(q, T[j][2], strlen(T[j][0])); hits++; }
+                    }
+                }
+                bput(&body, b + p, e - p);
+            }
+            if (end < t.len) bput(&body, b + end, t.len - end);
+            btag(out, 12, &body); free(body.b); free(a); free(b); continue;
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (hits) { uint32_t L = out->n; memcpy(out->b + 4, &L, 4); }
+    return hits;
+}
+
 /* QA_Menu.gfx: os textos do menu de testes ficam na tabela de constantes do
    código da tela, fora do dicionário. Com os textos em português ligados,
    trocamos cada um; o "$" do começo continua, como no original. Os textos
@@ -508,8 +560,9 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (!strcasecmp(base, "MainMenu.gfx")) which = 2;
     size_t bl = strlen(base);
     if (!strcasecmp(base, "ENGLISH_WIN32.dct")) g_skip_gap = 1;
-    const char *pt = getenv("ATV_TEXTS");
-    if (pt && *pt && !strcasecmp(base, "QA_Menu.gfx")) which = 4;
+    int rt_texts_on(void);
+    int pt = rt_texts_on();
+    if (pt && !strcasecmp(base, "QA_Menu.gfx")) which = 4;
     if (style && bl > 10 && !strcasecmp(base + bl - 10, "_WIN32.dct")) which = 3;
     if (!which) return 0;
     /* nome no cache: pasta-mãe + nome, para separar Common/Frontend/InGame */
@@ -520,7 +573,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v7_%d_%s%s", cache_dir, which, tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v8_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }
@@ -529,7 +582,14 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     size_t got = fread(in, 1, ss.st_size, f); fclose(f);
     Buf o = {0}; int ok = 0;
     if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
-    if (got == (size_t)ss.st_size && which == 2) ok = patch_main_menu(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 2) {
+        ok = patch_main_menu(in, got, &o);
+        if (ok && pt) {
+            Buf q = {0}; int h = main_menu_pt(o.b, o.n, &q);
+            diag("textos", "menu principal: %d textos do menu de testes trocados", h);
+            if (h) { free(o.b); o = q; } else free(q.b);
+        }
+    }
     if (got == (size_t)ss.st_size && which == 3) ok = patch_dict(in, got, &o);
     if (got == (size_t)ss.st_size && which == 4) ok = patch_qa_menu(in, got, &o);
     free(in);

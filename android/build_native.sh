@@ -43,7 +43,7 @@ python3 "$HERE/recomp/stack_access.py" "$GENROOT"/gen_fmod*/part_*.c
 grep -v '/gen_fmod' "$OBJ/list.txt" | xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" || '"$CC $CFLAGS"' -O2 -c "$0" -o "$1"'
 grep '/gen_fmod' "$OBJ/list.txt" | xargs -P "$(nproc)" -L1 sh -c 'test -f "$1" && test "$1" -nt "$0" && grep -q TSO "$1.flags" 2>/dev/null || { '"$CC $CFLAGS"' -DATV_TSO -O2 -c "$0" -o "$1" && echo TSO > "$1.flags"; }'
 fi
-for f in rt diag imports input_null hlsl_mini overrides ovr_anim gfxpatch xlrt perf; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
+for f in rt diag imports input_null hlsl_mini overrides ovr_anim gfxpatch xlrt perf voz; do $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/$f.c" -o "$OBJ/rt-$f.o"; done
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/input_pad.c" -o "$OBJ/rt-input_pad.o"
 $CC $CFLAGS -O2 $SDLINC -c "$HERE/runtime/audio_winmm.c" -o "$OBJ/rt-audio_winmm.o"
 ADT=${ADT:-/tmp/libadrenotools}

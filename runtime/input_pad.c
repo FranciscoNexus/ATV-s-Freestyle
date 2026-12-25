@@ -197,6 +197,22 @@ static int pad_read(uint16_t *btn, int *lx, int *ly, int *rx, int *ry, int *lt, 
     return 1;
 }
 
+/* Vídeo que pode ser pulado: o jogo só aceita o A (e o Esc do teclado), mas o
+   aviso mostra o botão de voltar. Enquanto o vídeo passa, o B faz o papel do A
+   e o A não faz nada. Depois, os dois só voltam a valer quando forem soltos,
+   para o mesmo toque não mexer no menu que aparece atrás. */
+int rt_skip_video(void) __attribute__((weak));
+static uint16_t skip_btn(uint16_t b) {
+    static int hold;
+    int on = rt_skip_video && rt_skip_video();
+    if (on) hold = 1;
+    if (!hold) return b;
+    int back = b & B_B;
+    if (!on && !(b & (B_A | B_B))) hold = 0;
+    b &= (uint16_t)~(B_A | B_B);
+    return on && back ? b | B_A : b;
+}
+
 /* XINPUT_STATE: DWORD pacote; WORD botões; BYTE LT, RT; SHORT LX, LY, RX, RY */
 static void fill_state(uint32_t p) {
     static uint32_t packet;
@@ -235,6 +251,7 @@ static void fill_state(uint32_t p) {
       rx = absmax(rx, t_rx); ry = absmax(ry, -t_ry);
       if (t_lt > lt) lt = t_lt;
       if (t_rt > rt) rt = t_rt; }
+    btn = skip_btn(btn);
     if (menu_step()) { btn = 0; lt = rt = 0; lx = ly = rx = ry = 0; }
     WR32(p, ++packet);
     WR16(p + 4, btn); WR8(p + 6, (uint8_t)lt); WR8(p + 7, (uint8_t)rt);
@@ -434,6 +451,7 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
     rx = absmax(rx, t_rx); ry = absmax(ry, t_ry);
     if (t_lt > lt) lt = t_lt;
     if (t_rt > rt) rt = t_rt;
+    b = skip_btn(b);
     if (menu_step()) { b = 0; lx = ly = rx = ry = lt = rt = 0; }
     axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;
     axes[1] = ly + 32768 > 65535 ? 65535 : ly + 32768;

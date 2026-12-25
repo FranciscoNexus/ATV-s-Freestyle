@@ -130,25 +130,25 @@ final class Drivers {
        versão, tamanho; depois entradas {cabeçalho de 4 bytes, sha1[20], dados}:
        versão 16 ou mais = tipo:1|máscara:5|tamanho:26; antes = máscara:8|tamanho:24) */
     static int fxCount(File dir) {
-        if (dir == null) return 0;
-        File[] fs = dir.listFiles();
-        if (fs == null) return 0;
+        File[] fs = dir != null ? dir.listFiles() : null;
         int n = 0;
-        for (File f : fs) {
-            if (!f.getName().endsWith(".dxvk-cache")) continue;
-            try (InputStream in = new java.io.BufferedInputStream(new FileInputStream(f))) {
-                byte[] h = new byte[12];
-                if (!readFully(in, h) || h[0] != 'D' || h[1] != 'X' || h[2] != 'V' || h[3] != 'K') continue;
-                int ver = (h[4] & 0xFF) | (h[5] & 0xFF) << 8;
-                byte[] eh = new byte[24];
-                while (readFully(in, eh)) {
-                    int w = (eh[0] & 0xFF) | (eh[1] & 0xFF) << 8 | (eh[2] & 0xFF) << 16 | (eh[3] & 0xFF) << 24;
-                    long size = ver >= 16 ? (w >>> 6) & 0x3FFFFFFL : (w >>> 8) & 0xFFFFFFL;
-                    if (!skipFully(in, size)) break;
-                    n++;
-                }
-            } catch (Exception e) { }
-        }
+        if (fs != null) for (File f : fs) if (f.getName().endsWith(".dxvk-cache")) n += fxCountFile(f);
+        return n;
+    }
+    static int fxCountFile(File f) {
+        int n = 0;
+        try (InputStream in = new java.io.BufferedInputStream(new FileInputStream(f))) {
+            byte[] h = new byte[12];
+            if (!readFully(in, h) || h[0] != 'D' || h[1] != 'X' || h[2] != 'V' || h[3] != 'K') return 0;
+            int ver = (h[4] & 0xFF) | (h[5] & 0xFF) << 8;
+            byte[] eh = new byte[24];
+            while (readFully(in, eh)) {
+                int w = (eh[0] & 0xFF) | (eh[1] & 0xFF) << 8 | (eh[2] & 0xFF) << 16 | (eh[3] & 0xFF) << 24;
+                long size = ver >= 16 ? (w >>> 6) & 0x3FFFFFFL : (w >>> 8) & 0xFFFFFFL;
+                if (!skipFully(in, size)) break;
+                n++;
+            }
+        } catch (Exception e) { }
         return n;
     }
     private static boolean skipFully(InputStream in, long n) throws java.io.IOException {

@@ -23,9 +23,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
 
 /* Tela de entrada. Na primeira abertura, um passo a passo:
      1. permissão de acesso aos arquivos
@@ -36,16 +34,19 @@ import java.io.OutputStream;
      4. pasta do jogo (a que tem o Pure.exe)
      5. preparação, com dicas na tela
    Depois disso abre o jogo direto. Os atalhos do ícone (tocar e segurar)
-   refazem um passo só: trocar pasta do jogo, do save ou dos logs. */
+   refazem um passo só: trocar pasta do jogo, do save, dos logs ou dos efeitos. */
 public class LauncherActivity extends Activity {
     static final String PREFS = "atv", KEY_DIR = "pasta_jogo", KEY_SAVE = "pasta_save", KEY_LOGS = "pasta_logs",
                         KEY_SETUP = "passo_a_passo_feito";
     static final int REQ_GAME = 1, REQ_SAVE = 2, REQ_LOGS = 3, REQ_FX = 4, REQ_DRV = 5;
-    static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_PERF = 3, ST_GAME = 4, ST_PREP = 5, ST_TRAD = 6, ST_DUB = 7, N_STEPS = 7;
+    static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_PERF = 3, ST_GAME = 4, ST_PREP = 5, ST_TRAD = 6, ST_DUB = 7, N_STEPS = 7,
+                     ST_FX = 8;   /* só a pasta de efeitos, pelo atalho do ícone */
 
     private SharedPreferences prefs;
     private int step = -1;
     private boolean single;      /* só um passo (atalho do ícone) */
+    private static boolean changed;   /* trocou de pasta neste processo */
+    private static boolean moving;    /* levando os arquivos para a pasta nova */
     private boolean waiting;     /* esperando o seletor de pastas / a tela de permissão */
     private LinearLayout box;
     private float dp;
@@ -155,7 +156,7 @@ public class LauncherActivity extends Activity {
         android.graphics.Point sz = new android.graphics.Point();
         getWindowManager().getDefaultDisplay().getRealSize(sz);
         scrW = Math.max(sz.x, sz.y); scrH = Math.min(sz.x, sz.y);
-        int k = Math.max(1, Math.min(N_STEPS, s == ST_PERM ? 1 : s));
+        int k = Math.max(1, Math.min(N_STEPS, s == ST_PERM ? 1 : s == ST_FX ? ST_PERF : s));
         boolean artRight = (k % 2) == 1;
         android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz" + k, "drawable", getPackageName()), null);
         float sc = Math.min(scrW / 2712f, scrH / 1220f);
@@ -265,6 +266,7 @@ public class LauncherActivity extends Activity {
         if (act != null && act.endsWith("TROCAR_PASTA")) { single = true; show(ST_GAME); return; }
         if (act != null && act.endsWith("TROCAR_SAVE")) { single = true; show(ST_SAVE); return; }
         if (act != null && act.endsWith("TROCAR_LOGS")) { single = true; show(ST_LOGS); return; }
+        if (act != null && act.endsWith("TROCAR_EFEITOS")) { single = true; show(ST_FX); return; }
         String dir = prefs.getString(KEY_DIR, null);
         boolean gameOk = dir != null && hasExe(new File(dir));
         if (!prefs.getBoolean(KEY_SETUP, false)) {
@@ -286,6 +288,7 @@ public class LauncherActivity extends Activity {
             single = false;
             setIntent(new Intent(Intent.ACTION_MAIN));
             if (step == ST_PERF) prefs.edit().putBoolean("passo_perf_visto", true).apply();
+            if (step == ST_FX) { step = -1; decide(); return; }   /* fora da ordem do passo a passo */
             if (step == ST_GAME || prefs.getBoolean(KEY_SETUP, false)) { decide(); return; }
         }
         if (step == ST_PERF) prefs.edit().putBoolean("passo_perf_visto", true).apply();
@@ -410,7 +413,7 @@ public class LauncherActivity extends Activity {
             break;
         case ST_SAVE:
             folderStep("Pasta do save", "O save guarda seu progresso e suas configurações. Ele fica nesta pasta, fora do app: " +
-                "atualizar ou reinstalar não apaga nada. Se você já tiver um save, ele é copiado para cá.\n" + HOLD,
+                "atualizar ou reinstalar não apaga nada. Se você trocar de pasta, o save vai junto.\n" + HOLD,
                 prefs.getString(KEY_SAVE, null) != null ? saveDir(this).getAbsolutePath() : null, REQ_SAVE);
             break;
         case ST_GAME: {
@@ -421,6 +424,10 @@ public class LauncherActivity extends Activity {
                 dir, REQ_GAME);
             break;
         }
+        case ST_FX:
+            header("Pasta de efeitos");
+            fxPart();
+            break;
         case ST_PERF:
             perfStep();
             break;
@@ -429,11 +436,11 @@ public class LauncherActivity extends Activity {
             break;
         case ST_TRAD:
             question("Tradução", "Deseja traduzir todos os textos do jogo para português do Brasil?",
-                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Avançado.", "Próximo passo", "textos_pt", v -> show(ST_DUB));
+                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Localização.", "Próximo passo", "textos_pt", v -> show(ST_DUB));
             break;
         case ST_DUB:
             question("Dublagem", "Deseja dublar as vozes do narrador do jogo para português do Brasil?",
-                     "A dublagem é feita por inteligência artificial, a partir das falas originais do narrador.", "Iniciar jogo", null,
+                     "Somente o narrador é dublado. Os pilotos continuam em inglês.\nA dublagem usa uma voz gerada por I.A. A voz original não foi clonada.", "Iniciar jogo", MainActivity.dubOffset(this) >= 0 ? "dublagem" : null,
                      v -> { step = -1; startGame(); });
             break;
         }
@@ -470,11 +477,14 @@ public class LauncherActivity extends Activity {
         for (Drivers.Info d : Drivers.list(this)) removableRow(Drivers.label(d), () -> { Drivers.remove(this, d.id); show(step); });
         plus(v -> pickDriver(this, REQ_DRV));
         gap(6);
+        fxPart();
+    }
+    private void fxPart() {
         question2("Criar ou vincular pasta de efeitos?");
         text(FX_TIP, 12, C_GRAY, false);
         File fx = Drivers.fxDir(this);
         if (fx != null) {
-            removableRow(fx.getAbsolutePath(), () -> { prefs.edit().remove("pasta_efeitos").apply(); show(step); });
+            removableRow(fx.getAbsolutePath(), () -> { Mover.unlinkFx(this, prefs); changed = true; show(step); });
             int n = Drivers.fxCount(fx);
             text(n > 0 ? "✓ Pasta vinculada: " + n + " efeitos guardados" : "✓ Pasta vinculada (os efeitos aparecem aqui conforme você joga)", 13, Color.rgb(110, 220, 130), false);
         } else plus(v -> pick(REQ_FX));
@@ -573,11 +583,10 @@ public class LauncherActivity extends Activity {
 
     /* ---------- recompilação com dicas ---------- */
     private static final String[] TIPS = {
-        "Toque e segure no ícone do jogo e escolha Criar Atalho para fazer um atalho com ícone e nome do seu jeito.",
         "Seu save nunca é apagado. Se a pasta escolhida já tiver um Save, o app pergunta se você quer continuar com ele ou começar um jogo novo; no jogo novo o antigo vira Save_Old (depois Save_Old2, Save_Old3...). Para voltar a um save antigo, com o jogo fechado, renomeie a pasta atual e deixe só \"Save\" no nome da que você quer.",
         "Para fazer backup do seu progresso, é só copiar a pasta Save para outro lugar.",
         "Atualizar, reinstalar ou apagar os dados do app não apaga o save, porque ele fica na pasta que você escolheu.",
-        "Para trocar a pasta do jogo, do save ou dos logs depois, toque e segure no ícone do jogo.",
+        "Para trocar a pasta do jogo, do save, dos logs ou dos efeitos depois, toque e segure no ícone do jogo.",
         "Não apague a pasta do jogo: o app recompila só o executável e as DLLs, e fases, músicas e vídeos são lidos dela sempre que você joga.",
         "O menu lateral abre com o Select do controle ou tocando na borda esquerda da tela.",
         "No menu lateral você liga o painel de desempenho (FPS, CPU, GPU e temperatura) e escolhe linha ou coluna.",
@@ -703,6 +712,7 @@ public class LauncherActivity extends Activity {
             final File gdir = dir;
             String bad = checkFiles(gdir);
             if (bad == null) {
+                changed = true;
                 prefs.edit().putString(KEY_DIR, gdir.getAbsolutePath()).putString("jogo_conferido", gdir.getAbsolutePath()).apply();
                 picked();
             } else {
@@ -714,6 +724,7 @@ public class LauncherActivity extends Activity {
                         + "Veja no GitHub do projeto qual versão é a certa.")
                     .setPositiveButton("Escolher outra pasta", (d, w) -> pick(REQ_GAME))
                     .setNegativeButton("Usar mesmo assim", (d, w) -> {
+                        changed = true;
                         prefs.edit().putString(KEY_DIR, gdir.getAbsolutePath()).remove("jogo_conferido").apply();
                         picked();
                     })
@@ -724,12 +735,14 @@ public class LauncherActivity extends Activity {
                como está; senão cria a subpasta Efeitos dentro dela */
             File fx = Drivers.fxCount(dir) > 0 ? dir : sub(dir, "Efeitos");
             if (!fx.isDirectory() && !fx.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Efeitos aí.", Toast.LENGTH_LONG).show(); return; }
-            prefs.edit().putString("pasta_efeitos", fx.getAbsolutePath()).apply();
+            Mover.choose(this, prefs, Mover.FX, fx, true);
+            changed = true;
             show(step);
         } else if (req == REQ_LOGS) {
             File logs = sub(dir, "Logs");
             if (!logs.isDirectory() && !logs.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Logs aí.", Toast.LENGTH_LONG).show(); return; }
-            prefs.edit().putString(KEY_LOGS, logs.getAbsolutePath()).apply();
+            Mover.choose(this, prefs, KEY_LOGS, logs, true);
+            changed = true;
             picked();
         } else if (req == REQ_SAVE) {
             File save = sub(dir, "Save");
@@ -744,34 +757,49 @@ public class LauncherActivity extends Activity {
                     .setMessage("Esta pasta já tem um save do jogo. Quer continuar de onde parou ou começar um jogo novo?\n\n"
                         + "No jogo novo o save antigo não é apagado: ele é guardado como Save_Old.")
                     .setCancelable(false)
-                    .setPositiveButton("Continuar o save", (d, w) -> useSave(found, null))
-                    .setNegativeButton("Começar novo jogo", (d, w) -> {
-                        File o = new File(found.getParentFile(), "Save_Old");
-                        for (int k = 2; o.exists(); k++) o = new File(found.getParentFile(), "Save_Old" + k);
-                        if (found.renameTo(o)) useSave(new File(found.getParentFile(), "Save"), o.getName());
-                        else Toast.makeText(this, "Não consegui renomear a pasta Save antiga.", Toast.LENGTH_LONG).show();
-                    })
+                    .setPositiveButton("Continuar o save", (d, w) -> useSave(found, null, false))
+                    .setNegativeButton("Começar novo jogo", (d, w) -> replaceSave(found, false))
                     .show();
                 return;
             }
-            useSave(save, null);
+            File now = Mover.source(this, prefs, KEY_SAVE);
+            if (!Mover.same(now, save) && Mover.nested(now, save)) { Toast.makeText(this, "Essa pasta fica dentro da pasta Save atual, ou o contrário. Escolha outra.", Toast.LENGTH_LONG).show(); return; }
+            /* trocando de pasta com dois saves: a pessoa escolhe qual vale */
+            if (!Mover.same(now, save) && Mover.hasSave(save) && Mover.hasSave(now)) {
+                final File found = save;
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle("Esta pasta já tem um save")
+                    .setMessage("Qual save você quer usar?\n\n"
+                        + "Meu save atual: ele vai para esta pasta, e o que já está nela é guardado como Save_Old.\n\n"
+                        + "O save desta pasta: o jogo passa a usar ele, e o seu save atual fica guardado em " + now.getAbsolutePath() + ".")
+                    .setCancelable(false)
+                    .setPositiveButton("Meu save atual", (d, w) -> replaceSave(found, true))
+                    .setNegativeButton("O save desta pasta", (d, w) -> useSave(found, null, false))
+                    .setNeutralButton("Cancelar", null)
+                    .show();
+                return;
+            }
+            useSave(save, null, true);
         }
     }
 
-    private void useSave(File save, String renamed) {
-        {
-            if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Save aí.", Toast.LENGTH_LONG).show(); return; }
-            File old = saveDir(this);
-            int copied = 0;
-            if (!old.getAbsolutePath().equals(save.getAbsolutePath()) && isEmpty(save) && old.isDirectory())
-                copied = copyTree(old, save);
-            prefs.edit().putString(KEY_SAVE, save.getAbsolutePath()).apply();
-            if (renamed != null)
-                Toast.makeText(this, "O save antigo foi guardado como " + renamed + ". Um jogo novo vai começar.", Toast.LENGTH_LONG).show();
-            else Toast.makeText(this, copied > 0 ? "Save copiado para " + save.getAbsolutePath() + " (" + copied + " arquivos)"
-                                            : "Save em " + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
-            picked();
-        }
+    private void useSave(File save, String renamed, boolean move) {
+        if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Save aí.", Toast.LENGTH_LONG).show(); return; }
+        File old = Mover.source(this, prefs, KEY_SAVE);
+        move = move && !Mover.same(old, save) && Mover.hasSave(old);
+        Mover.choose(this, prefs, KEY_SAVE, save, move);
+        changed = true;
+        Toast.makeText(this, move ? "O save vai para " + save.getAbsolutePath() + (renamed != null ? ". O que estava lá foi guardado como " + renamed + "." : ".")
+            : renamed != null ? "O save antigo foi guardado como " + renamed + ". Um jogo novo vai começar."
+            : "Save em " + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
+        picked();
+    }
+    /* guarda o save que já está na pasta como Save_Old, Save_Old2... e usa a pasta; move: traz o save atual */
+    private void replaceSave(File found, boolean move) {
+        File o = new File(found.getParentFile(), "Save_Old");
+        for (int k = 2; o.exists(); k++) o = new File(found.getParentFile(), "Save_Old" + k);
+        if (found.renameTo(o)) useSave(new File(found.getParentFile(), "Save"), o.getName(), move);
+        else Toast.makeText(this, "Não consegui renomear a pasta Save antiga.", Toast.LENGTH_LONG).show();
     }
 
     /* pasta escolhida: no passo a passo a tela mostra o caminho e espera o
@@ -783,27 +811,34 @@ public class LauncherActivity extends Activity {
 
     private static boolean isEmpty(File d) { String[] n = d.list(); return n == null || n.length == 0; }
 
-    /* cópia recursiva; o cache de telas convertidas (gfxcache) não precisa ir junto */
-    private static int copyTree(File from, File to) {
-        int n = 0;
-        File[] list = from.listFiles();
-        if (list == null) return 0;
-        to.mkdirs();
-        for (File f : list) {
-            if (f.getName().equals("gfxcache")) continue;
-            File t = new File(to, f.getName());
-            if (f.isDirectory()) n += copyTree(f, t);
-            else try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(t)) {
-                byte[] buf = new byte[65536]; int r;
-                while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
-                n++;
-            } catch (Exception e) { }
-        }
-        return n;
-    }
 
     private static boolean updateTried;
     private void startGame() {
+        if (moving) return;
+        /* o jogo ainda está aberto com a pasta antiga: abre o app de novo do zero */
+        if (MainActivity.used && (changed || Mover.pending(prefs))) {
+            box.removeAllViews(); foot.removeAllViews();
+            text("Reabrindo o jogo com a pasta nova", 22, Color.WHITE, true);
+            RestartActivity.go(this);
+            return;
+        }
+        if (Mover.pending(prefs)) {
+            moving = true;
+            box.removeAllViews(); foot.removeAllViews();
+            text("Movendo os arquivos para a pasta nova", 22, Color.WHITE, true);
+            text("Não feche o app.", 16, C_GRAY, false);
+            new Thread(() -> {
+                String msg = Mover.run(getApplicationContext(), prefs);
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    moving = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (msg == null) { startGame(); return; }
+                    new android.app.AlertDialog.Builder(this).setTitle("Os arquivos não foram movidos").setMessage(msg)
+                        .setCancelable(false).setPositiveButton("Abrir o jogo", (d, w) -> startGame()).show();
+                });
+            }, "mover").start();
+            return;
+        }
         /* atualização baixada numa abertura anterior: instala antes do jogo
            começar (uma vez por abertura; se recusar, o jogo abre normal) */
         if (!updateTried && Updater.ready(this) != null) {

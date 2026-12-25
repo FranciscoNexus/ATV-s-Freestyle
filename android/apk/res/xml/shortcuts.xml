@@ -1,11 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <shortcut android:shortcutId="criar_atalho" android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="@string/criar_atalho" android:shortcutLongLabel="@string/criar_atalho">
-        <intent android:action="com.atvsfreestyle.CRIAR_ATALHO"
-            android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.ShortcutActivity" />
-    </shortcut>
     <shortcut android:shortcutId="trocar_pasta" android:enabled="true"
         android:icon="@drawable/ic_pasta_jogo"
         android:shortcutShortLabel="@string/trocar_pasta" android:shortcutLongLabel="@string/trocar_pasta">
@@ -22,6 +16,12 @@
         android:icon="@drawable/ic_pasta_logs"
         android:shortcutShortLabel="@string/trocar_logs" android:shortcutLongLabel="@string/trocar_logs">
         <intent android:action="com.atvsfreestyle.TROCAR_LOGS"
+            android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.LauncherActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="trocar_efeitos" android:enabled="true"
+        android:icon="@drawable/ic_pasta_efeitos"
+        android:shortcutShortLabel="@string/trocar_efeitos" android:shortcutLongLabel="@string/trocar_efeitos">
+        <intent android:action="com.atvsfreestyle.TROCAR_EFEITOS"
             android:targetPackage="com.atvsfreestyle" android:targetClass="com.atvsfreestyle.LauncherActivity" />
     </shortcut>
 </shortcuts>

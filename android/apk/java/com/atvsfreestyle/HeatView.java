@@ -10,7 +10,7 @@ import android.view.View;
    (a do processador sobe e desce rápido demais). A volta para o emoji anterior
    só acontece meio grau abaixo do limite, para ele não ficar trocando. */
 final class HeatView extends View {
-    static final int OFF = 0, TL = 1, TC = 2, TR = 3, BL = 4, BC = 5, BR = 6;
+    static final int OFF = 0, TL = 1, TC = 2, TR = 3, BL = 4, BC = 5, BR = 6, PADRAO = TL;
     static final String[] FACE = { "🥶", "🙂", "😥", "🥵", "🔥" };
     private static final float[] LIMIT = { 30, 37, 40, 43 };
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -52,7 +52,8 @@ final class HeatView extends View {
         float h = fm.descent - fm.ascent, m = 34 * s, gap = 6 * s;
         int col = (pos - 1) % 3;
         float x = col == 0 ? left + m : col == 1 ? left + (getWidth() - left - w) / 2 : getWidth() - m - w;
-        float y = pos <= TR ? 20 * s : getHeight() - 24 * s - h;
+        /* no topo direito fica embaixo da pausa e do AUTO */
+        float y = pos == TR ? 122 * s : pos <= TR ? 20 * s : getHeight() - 24 * s - h;
         if (hud.intersects(x, y, x + w, y + h)) {
             float to = pos <= TR ? hud.bottom + gap : hud.top - gap - h;
             if (to >= 0 && to + h <= getHeight()) y = to;
