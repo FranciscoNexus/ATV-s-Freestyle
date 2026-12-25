@@ -1380,7 +1380,7 @@ static uint32_t pt_find(uint32_t h) {
 /* Avisos "Aperte ..." (tela inicial e pular vídeo): o texto segue o estilo dos
    botões. Os dois códigos apontam para um espaço nosso, reescrito quando o
    estilo muda. O de pular, com controle, fica um espaço: o app desenha o aviso
-   com o botão (SkipView). No estilo PC fica o texto original. No idioma original só o dicionário inglês tem os dois. */
+   com o botão (SkipView). No estilo PC fica a tecla (na tela inicial só o Enter, o botão que aparece). No idioma original só o dicionário inglês tem os dois. */
 #define PR_LEN 48
 static uint32_t pr_buf;
 int rt_pad_style(void);
@@ -1388,8 +1388,8 @@ int rt_race_state_raw(void);
 extern volatile int g_skip_gap;
 void rt_prompt_refresh(void) {
     static const char *const T[2][2][3] = {
-        {{"Press Enter or ESC", "Press A", "Press X"}, {"Press ESC to skip", "Press B to skip", "Press O to skip"}},
-        {{"Aperte Enter ou ESC", "Aperte A", "Aperte X"}, {"Aperte ESC para pular", "Aperte B para pular", "Aperte O para pular"}},
+        {{"Press Enter", "Press A", "Press X"}, {"Press ESC to skip", "Press B to skip", "Press O to skip"}},
+        {{"Aperte Enter", "Aperte A", "Aperte X"}, {"Aperte ESC para pular", "Aperte B para pular", "Aperte O para pular"}},
     };
     if (!pr_buf) return;
     int st = rt_pad_style(), pt = pt_n && rt_texts_on();

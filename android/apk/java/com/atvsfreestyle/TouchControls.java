@@ -425,18 +425,20 @@ public class TouchControls extends ViewGroup {
     }
 
     /* tecla do estilo PC; o menu lateral usa o mesmo desenho. s = largura dos traços, a = opacidade */
-    private void key(Canvas c, String t, float x, float y, float w, float h, float size, boolean on, float a) {
-        keyCap(c, p, t, x, y, w, h, size, u(), on, a * alpha / 0.75f);
+    private void key(Canvas c, String t, float x, float y, float w, float h, float size, int col, boolean on, float a) {
+        keyCap(c, p, t, x, y, w, h, size, u(), col, on, a * alpha / 0.75f);
     }
-    static void keyCap(Canvas c, Paint p, String t, float x, float y, float w, float h, float size, float s, boolean on, float a) {
+    /* contorno sempre azul; letra e traço com a cor do botão do Xbox que a tecla substitui */
+    static void keyCap(Canvas c, Paint p, String t, float x, float y, float w, float h, float size, float s, int col, boolean on, float a) {
         float l = x - w, r = x + w, o = y - h, b = y + h, q = h * 0.38f;
-        p.setStyle(Paint.Style.FILL); p.setColor(al(on ? KEY : DARK, (on ? 0.45f : 0.7f) * a)); c.drawRoundRect(l, o, r, b, q, q, p);
+        p.setStyle(Paint.Style.FILL); p.setColor(al(on ? col : DARK, (on ? 0.45f : 0.7f) * a)); c.drawRoundRect(l, o, r, b, q, q, p);
         p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((on ? 6 : 3) * s); p.setColor(al(KEY, 0.95f * a)); c.drawRoundRect(l, o, r, b, q, q, p);
-        p.setStrokeWidth(3 * s); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(al(KEY, 0.5f * a));
+        p.setStrokeWidth(3 * s); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(al(col, 0.7f * a));
         c.drawLine(l + h * 0.27f, y + h * 0.77f, r - h * 0.27f, y + h * 0.77f, p);
         p.setStrokeCap(Paint.Cap.BUTT); p.setStyle(Paint.Style.FILL);
-        p.setColor(al(on ? Color.WHITE : KEY, a)); center(c, p, t, x, y - h * 0.05f, size);
+        p.setColor(al(on ? Color.WHITE : col, a)); center(c, p, t, x, y - h * 0.05f, size);
     }
+    static int keyColor(int mask) { return GXB[faceIndex(mask)]; }
     /* etiqueta pequena com a tecla, no canto dos botões que mantêm o símbolo */
     private void tag(Canvas c, String t, float x, float y, float w, float h, float size, float a) {
         rf.set(x - w, y - h, x + w, y + h);
@@ -446,7 +448,7 @@ public class TouchControls extends ViewGroup {
     }
 
     private void drawFace(Canvas c, Btn b) {
-        if (style == PC) { key(c, PCK[faceIndex(b.mask)], b.cx, b.cy, hw(b), hh(b), 26 * k(b), b.down, 1); return; }
+        if (style == PC) { key(c, PCK[faceIndex(b.mask)], b.cx, b.cy, hw(b), hh(b), 26 * k(b), keyColor(b.mask), b.down, 1); return; }
         face(c, b.mask, b.cx, b.cy, hw(b), b.down, 1);
     }
     private void face(Canvas c, int mask, float x, float y, float r, boolean on, float a) {
@@ -560,14 +562,14 @@ public class TouchControls extends ViewGroup {
                 continue;
             }
             if (on && variationOn(i)) {   /* variação ativa: botão cheio e com brilho em volta */
-                int col = style == PC ? KEY : faceColor(T_MASK[i], style == PS);
+                int col = style == PC ? keyColor(T_MASK[i]) : faceColor(T_MASK[i], style == PS);
                 float w = 8 * k, g = r + w / 2, q = style == PC ? r * 0.38f : g;
                 rf.set(x - g, y - g, x + g, y + g);
                 p.setStyle(Paint.Style.FILL); p.setColor(al(col, op(0.6f))); c.drawRoundRect(rf, q, q, p);
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(w); p.setColor(al(col, op(0.45f))); c.drawRoundRect(rf, q, q, p);
                 p.setStyle(Paint.Style.FILL);
             }
-            if (style == PC) key(c, String.valueOf(i + 1), x, y, 35 * k, 35 * k, 36 * k, on, a);
+            if (style == PC) key(c, String.valueOf(i + 1), x, y, 35 * k, 35 * k, 36 * k, keyColor(T_MASK[i]), on, a);
             else face(c, T_MASK[i], x, y, r, on, a);
         }
     }

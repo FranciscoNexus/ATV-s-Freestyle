@@ -624,15 +624,15 @@ final class SideMenu {
         Art(Context c, int kind) { super(c); this.kind = kind; pt.setTypeface(Typeface.create("sans-serif", Typeface.BOLD)); }
         @Override protected void onDraw(Canvas c) {
             c.scale(s, s);
+            int[] m = { TouchControls.B_A, TouchControls.B_B, TouchControls.B_X, TouchControls.B_Y };
             if (kind < 2) {
-                int[] m = { TouchControls.B_A, TouchControls.B_B, TouchControls.B_X, TouchControls.B_Y };
                 for (int i = 0; i < 4; i++) TouchControls.gameButton(c, m[i], kind == 1, 33 + i * 70, 33, 31, false, 1);
                 return;
             }
             float x = 2;
             for (int i = 0; i < 4; i++) {
                 float w = i == 0 ? 56 : 40;
-                TouchControls.keyCap(c, pt, TouchControls.PCK[i], x + w, 33, w, 28, 28, 1, false, 1);
+                TouchControls.keyCap(c, pt, TouchControls.PCK[i], x + w, 33, w, 28, 28, 1, TouchControls.keyColor(m[i]), false, 1);
                 x += 2 * w + 12;
             }
         }
