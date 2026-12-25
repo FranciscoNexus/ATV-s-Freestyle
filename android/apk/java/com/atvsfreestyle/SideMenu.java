@@ -425,7 +425,7 @@ final class SideMenu {
             case "gfx": {
                 sub("Limite de FPS");
                 note("24 tem ar de cinema. 30 e 40 esquentam menos o celular. 120 é o mais fluido. Sem limite vai ao máximo. Os menus do jogo ficam em até 60.");
-                int f = prefs.getInt("fps_lim", 120);
+                int f = prefs.getInt("fps_lim", 60);
                 row(choice("fps24", "24 FPS", 146, "fps_lim", 24, f), choice("fps60", "60 FPS", 172, "fps_lim", 60, f));
                 row(choice("fps30", "30 FPS", 146, "fps_lim", 30, f), choice("fps120", "120 FPS", 172, "fps_lim", 120, f));
                 row(choice("fps40", "40 FPS", 146, "fps_lim", 40, f), choice("fps0", "Sem limite", 172, "fps_lim", 0, f));

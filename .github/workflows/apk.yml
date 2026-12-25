@@ -1,19 +1,18 @@
 # APK público da versão final: nada do jogo dentro. O código do jogo é
 # traduzido de x86 para ARM64 no próprio aparelho, a partir da cópia do usuário.
+# Este APK é só para conferir a compilação: sai sem o narrador e com chave de teste.
+# A Release é montada fora daqui, com o narrador em português (que não fica no
+# repositório) e a chave de Release, e publicada com o texto de docs/releases/.
 name: APK
 
 on:
   push:
     branches: [claude/project-thread-g7unwy]
     paths: ['android/**', 'runtime/**', 'recomp/a64/**', '.github/workflows/apk.yml']
-    # Release: uma tag "v0.43" monta o APK assinado com a chave de Release
-    # (Secrets RELEASE_KEYSTORE_B64 e RELEASE_KEY_PASSWORD) e publica a Release,
-    # que o app encontra sozinho em Extras > Procurar atualização.
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   apk:
@@ -37,27 +36,9 @@ jobs:
             work/cs-pic
           key: deps-${{ hashFiles('android/dxvk-2.6.2-android.patch', 'android/dxvk-gplasync-2.6.2-1.patch', 'android/ci_build.sh') }}
       - name: Compilar
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |
           export NDK="$ANDROID_HOME/ndk/27.2.12479018" BT="$ANDROID_HOME/build-tools/34.0.0" PLAT="$ANDROID_HOME/platforms/android-34/android.jar"
           android/ci_build.sh work "ATVs-Freestyle-${GITHUB_SHA::7}.apk"
-      - name: Compilar e assinar a Release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        env:
-          KS_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
-          KS_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          KS_ALIAS: atvrelease
-        run: |
-          test -n "$KS_B64" && test -n "$KS_PASS" || { echo "faltam os Secrets da chave de Release"; exit 1; }
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          export NDK="$ANDROID_HOME/ndk/27.2.12479018" BT="$ANDROID_HOME/build-tools/34.0.0" PLAT="$ANDROID_HOME/platforms/android-34/android.jar"
-          KS="$RUNNER_TEMP/release.jks" android/ci_build.sh work "ATVs-Freestyle-${GITHUB_REF_NAME}.apk"
-          rm -f "$RUNNER_TEMP/release.jks"
-      - name: Publicar a Release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "ATVs-Freestyle-${GITHUB_REF_NAME}.apk" --repo "$GITHUB_REPOSITORY" --title "ATV's Freestyle ${GITHUB_REF_NAME#v}" --notes "APK da versão ${GITHUB_REF_NAME#v}. Não contém arquivos do jogo."
       - uses: actions/upload-artifact@v4
         with:
           name: ATVs-Freestyle-apk

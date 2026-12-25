@@ -10,15 +10,16 @@ cópia do próprio usuário, e todo o trabalho em cima dela é feito no aparelho
 
 ![Manobra no ar, com o mar ao fundo, capturada no modo foto](docs/img/galeria/18-modo-foto-2.jpg)
 
-> **Situação atual:** em fase de testes. A versão de teste mais recente é a 0.61.
-> **Ainda não existe uma versão para baixar.** A primeira será publicada na página
-> [Releases](../../releases) quando os testes terminarem.
+> **Versão atual: 1.0.** Baixe o APK na página
+> [Releases](../../releases/latest). Você precisa da sua própria cópia do PURE para
+> PC, e o passo a passo está em [Como instalar](#como-instalar).
 
 ## Índice
 
 - [O que o aplicativo faz](#o-que-o-aplicativo-faz)
 - [Onde foi testado](#onde-foi-testado)
 - [Requisitos](#requisitos)
+- [Como instalar](#como-instalar)
 - [Modo foto](#modo-foto)
 - [Freeride: liberdade fora da pista](#freeride-liberdade-fora-da-pista)
 - [Português do Brasil](#português-do-brasil)
@@ -89,6 +90,20 @@ testados.
   [versão certa](#qual-versão-do-jogo-é-necessária).
 - Permissão de acesso aos arquivos, para ler o jogo e gravar o save na pasta
   que você escolher.
+
+## Como instalar
+
+1. Copie para o celular a pasta do PURE já instalado no PC, a que tem o `Pure.exe`
+   e a pasta `Data`.
+2. Baixe o arquivo `.apk` na página [Releases](../../releases/latest), em **Assets**.
+3. Abra o arquivo e permita a instalação, se o Android pedir.
+4. Siga os sete passos da [instalação guiada](#instalação-guiada).
+
+As próximas versões instalam por cima, sem perder nada. O aplicativo procura a
+versão nova ao abrir, e também em **Extras > Procurar atualização**.
+
+Quem usou uma versão de teste (0.61 ou anterior) precisa desinstalar antes, porque
+a assinatura mudou. O save que está na pasta escolhida por você não é apagado.
 
 ## Modo foto
 
@@ -239,13 +254,29 @@ desligado.
 
 ## Gráficos e SGSR 1
 
-- **Limite de FPS:** 24, 30, 40, 60, 120 ou sem limite. O padrão é 120. Os menus do
-  jogo ficam em até 60, para esquentar menos.
+- **Limite de FPS:** 24, 30, 40, 60, 120 ou sem limite. Os menus do jogo ficam em
+  até 60, para esquentar menos.
 - **Tela inteira de verdade:** a imagem usa o formato da tela do celular, sem
   esticar.
 - **Realce na sombra:** clareia o piloto e o quadriciclo quando estão contra o sol.
   Tem os níveis leve e forte.
 - **Imagem mais nítida (SGSR 1):** explicado abaixo.
+
+### O que vem escolhido de fábrica
+
+Na primeira abertura, o aplicativo olha a placa de vídeo e a memória do celular e
+escolhe um ponto de partida:
+
+| Celular | Exemplos | Resolução | Qualidade | Sombras | Limite de FPS |
+|---|---|---|---|---|---|
+| **Simples** | Adreno abaixo da 650, ou menos de 4 GB de RAM | 540p | Baixa | Não | 40, ou 30 se a tela não chegar a 120 Hz |
+| **Médio** | Adreno 650 a 735, boa parte das Mali e Xclipse | 720p | Alta | Sim | 60 |
+| **Forte** | Adreno 740 ou mais nova, Immortalis, com 8 GB de RAM ou mais | 1080p | Alta | Sim | 60 |
+
+Os limites de 120 e sem limite só entram se você escolher. Resolução, qualidade e
+sombras mudam nas opções de vídeo do próprio jogo, e valem para um save novo: quem
+já tem um save continua com as opções gravadas nele. Só o nível médio foi testado
+em um celular de verdade.
 
 ### SGSR 1
 
@@ -494,11 +525,6 @@ Em resumo: **port nativo ARM64 feito por recompilação estática.**
 6. **Aplicativo.** `android/apk/` tem a instalação guiada, os controles de toque, o
    menu lateral e o painel.
 
-O código desta página pode estar atrás da versão de teste. As mudanças mais novas
-ficam na branch
-[`claude/project-thread-moyhit`](../../tree/claude/project-thread-moyhit) até a
-primeira publicação.
-
 ## Compilar o protótipo (Linux)
 
 Este é o caminho de desenvolvimento, que gera C a partir do executável e roda no
@@ -561,8 +587,9 @@ Ubuntu Budgie. Nenhuma imagem do jogo vai no APK.
 As fotos do modo foto e do Freeride são capturas reais, feitas em um Poco F6. A
 tela de fim de corrida também é real. As telas da instalação, dos controles, do
 painel e do menu foram geradas no computador com o código do aplicativo, versão
-0.61 de teste, sobre uma dessas capturas. Os números do painel são um exemplo. A
-comparação do SGSR 1 foi calculada a partir de uma captura do jogo.
+0.61 de teste, sobre uma dessas capturas, e são iguais às da 1.0. Os números do
+painel são um exemplo. A comparação do SGSR 1 foi calculada a partir de uma
+captura do jogo.
 
 ## Aviso
 

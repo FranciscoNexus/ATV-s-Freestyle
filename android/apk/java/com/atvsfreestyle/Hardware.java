@@ -73,6 +73,15 @@ final class Hardware {
         return t;
     }
 
+    /* limite de FPS de uma instalação nova. Aparelho fraco: 40 só se a tela chegar a 120 Hz
+       (3 voltas da tela por quadro); em 60 ou 90 Hz os quadros de 40 ficariam desiguais, e 30 cabe certo. */
+    static int fpsLimit(int tier, float maxHz) { return tier > 0 ? 60 : maxHz >= 119 ? 40 : 30; }
+    static float maxHz(android.view.Display d) {
+        float m = d.getRefreshRate();
+        for (android.view.Display.Mode x : d.getSupportedModes()) m = Math.max(m, x.getRefreshRate());
+        return m;
+    }
+
     /* nível guardado (calcula na primeira vez) */
     static int tier(Context c, SharedPreferences p) {
         if (p.contains("tier")) return p.getInt("tier", 1);

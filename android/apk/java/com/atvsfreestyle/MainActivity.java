@@ -108,6 +108,7 @@ public class MainActivity extends SDLActivity {
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
             int tier = Hardware.tier(this, prefs);
             android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
+            if (!prefs.contains("fps_lim")) prefs.edit().putInt("fps_lim", Hardware.fpsLimit(tier, Hardware.maxHz(getWindowManager().getDefaultDisplay()))).apply();
             if (Recomp.available(this)) {   /* versão final: código traduzido no aparelho */
                 String xd = Recomp.dir(this).getAbsolutePath();
                 android.system.Os.setenv("ATV_XL_ANALYSIS", xd, true);
@@ -246,7 +247,7 @@ public class MainActivity extends SDLActivity {
     private void buildMenu() {
         SharedPreferences.Editor ed = prefs.edit();
         /* o limite de 45 saiu do menu */
-        if (prefs.getInt("fps_lim", 120) == 45) ed.putInt("fps_lim", 60);
+        if (prefs.getInt("fps_lim", 60) == 45) ed.putInt("fps_lim", 60);
         /* filtro de cor: fora do menu por enquanto, imagem sempre original */
         ed.putInt("grade", 0);
         ed.apply();
@@ -715,7 +716,7 @@ public class MainActivity extends SDLActivity {
     static native void nativeSetFpsLimit(int fps);
     static native void nativeSetPanelHz(float hz);
     private void applyFps() {
-        final int f = prefs.getInt("fps_lim", 120);
+        final int f = prefs.getInt("fps_lim", 60);
         try { nativeSetFpsLimit(f); } catch (Throwable e) { }
         try {
             if (android.os.Build.VERSION.SDK_INT >= 30 && mSurface != null) {
@@ -896,6 +897,7 @@ public class MainActivity extends SDLActivity {
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         padUsed(e);
         if (down && e.getDeviceId() != padInUse && KeyEvent.isGamepadButton(k) && fromPad(e)) { padInUse = e.getDeviceId(); padWatch.check(); }
+        if (!down && (menuOpen || photoOn || dialog != null || touch != null && touch.isEditing())) padUp(e);
         if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
         if (dialog != null) { dialog.key(k, down, e.getRepeatCount()); return true; }
         if (photoOn) {
@@ -928,6 +930,14 @@ public class MainActivity extends SDLActivity {
         return super.dispatchKeyEvent(e);
     }
 
+    /* botão do controle solto com o menu, um diálogo ou o modo foto na frente: a SDL precisa
+       saber, senão o botão que já estava apertado antes de abrir fica preso no jogo (na 0.61,
+       as manobras paravam até o controle ser religado). Vai direto, sem depender do foco. */
+    private static void padUp(KeyEvent e) {
+        if (!KeyEvent.isGamepadButton(e.getKeyCode()) && (e.getSource() & android.view.InputDevice.SOURCE_DPAD) != android.view.InputDevice.SOURCE_DPAD) return;
+        try { org.libsdl.app.SDLControllerManager.onNativePadUp(e.getDeviceId(), e.getKeyCode()); } catch (Throwable t) { }
+    }
+
     /* direcional "hat" e analógico também navegam no menu */
     private int navDx, navDy;
     private void nav() { if (dialog != null) dialog.step(navDx); else side.step(navDx, navDy); }
@@ -945,6 +955,9 @@ public class MainActivity extends SDLActivity {
             || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_X)) > 0.5f || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_Y)) > 0.5f
             || e.getAxisValue(MotionEvent.AXIS_RTRIGGER) > 0.3f || e.getAxisValue(MotionEvent.AXIS_LTRIGGER) > 0.3f) padUsed(e);
         if (!menuOpen) return super.dispatchGenericMotionEvent(e);
+        /* a SDL acompanha os eixos mesmo assim: um gatilho solto no menu não pode ficar apertado no jogo */
+        if (e.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK))
+            try { org.libsdl.app.SDLControllerManager.handleJoystickMotionEvent(e); } catch (Throwable t) { }
         float x = e.getAxisValue(MotionEvent.AXIS_HAT_X), y = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
         if (Math.abs(x) < 0.5f && Math.abs(y) < 0.5f) { x = e.getAxisValue(MotionEvent.AXIS_X); y = e.getAxisValue(MotionEvent.AXIS_Y); }
         /* o eixo mais forte vale; segurar repete, com uma espera maior no começo */
