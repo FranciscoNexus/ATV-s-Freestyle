@@ -70,7 +70,7 @@ final class SideMenu {
         { "Painel de desempenho", "painel", "Medidor de FPS, temperatura e consumo" },
         { "Gráficos", "gfx", "Limite de FPS, nitidez e sombra" },
         { "Driver", "drv", "Troca o driver da placa de vídeo" },
-        { "Localização", "loc", "Legendas e dublagem em português" },
+        { "Localização", "loc", "Tradução, legendas e dublagem" },
         { "Avançado", "adv", "Ajustes técnicos e testes" },
         { "Extras", "extras", "Atualização, relato de erros e créditos" },
         { "Sair do jogo", null, "Fecha o jogo; a corrida atual é perdida" } };
@@ -200,7 +200,7 @@ final class SideMenu {
 
     /* uma opção com o interruptor logo ao lado do nome */
     private final class Opt {
-        final String id, label; final boolean on; final int min; final View.OnClickListener l; String desc; View art;
+        final String id, label; final boolean on; final int min; final View.OnClickListener l; String desc; View art; boolean title;
         Opt(String id, String label, int min, boolean on, View.OnClickListener l) { this.id = id; this.label = label; this.min = min; this.on = on; this.l = l; }
         Opt desc(String d) { desc = d; return this; }
         Opt art(View a) { art = a; return this; }
@@ -217,7 +217,7 @@ final class SideMenu {
             c.setGravity(Gravity.CENTER_VERTICAL);
             c.setPadding(px(13), 0, px(12), 0);
             c.setTag(o.id);
-            TextView t = text(o.label, 45, C_CREAM, false);
+            TextView t = o.title ? text(o.label, 42, C_AMBER, true) : text(o.label, 45, C_CREAM, false);
             t.setMinWidth(px(o.min));
             c.addView(t);
             LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(px(110), px(66));
@@ -338,6 +338,14 @@ final class SideMenu {
         gap(12);
     }
 
+    /* subtítulo com o interruptor na mesma linha; a explicação vem embaixo */
+    private void subToggle(String t, String key, boolean def) {
+        Opt o = new Opt(key, t, 0, prefs.getBoolean(key, def), v -> {
+            prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); host.changed(key); });
+        o.title = true;
+        row(o);
+    }
+
     /* o que o jogo desenha e o que a tela recebe, lidos do que está rodando */
     private int gameW, gameH, scrW, scrH;
     void setRes(int gw, int gh, int sw, int sh) { gameW = gw; gameH = gh; scrW = sw; scrH = sh; }
@@ -431,20 +439,17 @@ final class SideMenu {
                 note("A corrida em andamento é perdida.");
                 break; }
             case "loc":
-                sub("Legendas");
+                subToggle("Tradução", "textos_pt", true);
                 note("Menus, dicas e mensagens do jogo em português do Brasil.");
-                toggle("textos_pt", true, null);
                 gap(12);
-                sub("Legendas em vídeos");
+                subToggle("Legendas em vídeos", "legenda_video", false);
                 note("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.");
-                toggle("legenda_video", false, null);
                 gap(12);
-                sub("Dublagem");
+                if (MainActivity.dubOffset(ctx) >= 0) subToggle("Dublagem", "dublagem", true);
+                else { sub("Dublagem"); note("Esta versão do app foi montada sem as vozes."); }
                 note("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.");
-                if (MainActivity.dubOffset(ctx) >= 0) toggle("dublagem", true, null);
-                else note("Esta versão do app foi montada sem as vozes.");
                 gap(12);
-                note("As mudanças valem na hora. A tela aberta pode precisar ser reaberta.");
+                note("Tradução e dublagem valem na hora. A tela aberta pode precisar ser reaberta.");
                 break;
             case "adv":
                 sub("Medir uso do processador");
