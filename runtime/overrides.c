@@ -416,6 +416,35 @@ void F_303f3a5(CPU *c) { voz_sub(c, F_303f3a5_gen); }
 void F_303f371_gen(CPU *c);
 void F_303f371(CPU *c) { voz_sub(c, F_303f371_gen); }
 
+/* binkw32 (0x18000000, carregada em 0x03300000): narrador em português nos vídeos.
+   0x330ee20(BINK, posição da faixa, ...; eax = pacote): prepara o som de uma faixa
+   para um quadro. O pacote começa com o total de bytes do som pronto.
+   0x3313790(saída, bytes, entrada, fim; esi = faixa do descompressor): prepara um
+   bloco. O bloco pronto fica em [esi+0x1c], com [esi+8]-[esi+0xc] bytes, e o fim
+   dele, que se mistura com o bloco seguinte, já foi guardado à parte: trocar as
+   amostras aqui não atrapalha o Bink. Só a faixa de número 7 (narrador) é trocada. */
+static __thread struct { uint32_t bink, left, rate; } bk_cur;
+void F_330ee20_gen(CPU *c); void F_3313790_gen(CPU *c);
+void F_330ee20(CPU *c) {
+    uint32_t b = RD32(c->esp + 4), i = RD32(c->esp + 8);
+    bk_cur.bink = 0;
+    if (voz_video_has(b) && i < RD32(b + 0x114)) {
+        uint32_t t = RD32(RD32(b + 0x11c) + 4 * i), ty = RD32(RD32(b + 0x2a8) + 4 * t);
+        if (RD32(RD32(b + 0x2ac) + 4 * t) == 7 && !(ty & 0x20000000u)) { bk_cur.bink = b; bk_cur.left = RD32(c->eax); bk_cur.rate = ty & 0xffff; }
+    }
+    F_330ee20_gen(c);
+    bk_cur.bink = 0;
+}
+void F_3313790(CPU *c) {
+    const uint32_t h = c->esi, b = bk_cur.bink;
+    F_3313790_gen(c);
+    if (!b) return;
+    uint32_t n = RD32(h + 8) - RD32(h + 0xc);
+    if (n > bk_cur.left) n = bk_cur.left;
+    bk_cur.left -= n;
+    voz_video_pcm(b, RD32(b + 0xc), bk_cur.rate, (int16_t *)(M + RD32(h + 0x1c)), n / 2);
+}
+
 /* fmod_event 0x10010d00 (carregada em 0x03200000): converte o handle público de
    um Event no objeto interno EventI (cdecl: handle, EventI **saída; devolve
    FMOD_RESULT). Na 0.35, criando dois ATVs bem rápido e confirmando o nome, o

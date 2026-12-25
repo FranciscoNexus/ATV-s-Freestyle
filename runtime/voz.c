@@ -13,8 +13,10 @@
    Pacote (tools/voz.py): "VOZ2", nº de gravações, nº de nomes, tamanho do áudio,
    gravações {amostras, bytes em ADPCM, bytes em Opus, posição, amostras a pular},
    nomes {nome no FSB [32], gravação}, áudio em Opus (pacotes de 20 ms com o
-   tamanho em 2 bytes na frente). */
+   tamanho em 2 bytes na frente). As falas dos vídeos vêm no fim, com o nome
+   "@attract.bik 5120" (vídeo e início em milésimos). */
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +45,7 @@ static int rd_all(int fd, void *b, size_t n, int64_t off) {
 static int pk_fd = -1;
 static int64_t pk_data;            /* onde começa o áudio dentro do pacote */
 static Rec *pk_rec; static Name *pk_name;
-static uint32_t pk_nrec, pk_nname, pk_bytes;
+static uint32_t pk_nrec, pk_nname, pk_bytes, pk_nvid;   /* pk_nrec e pk_bytes: só as falas do Speech.fsb */
 static uint32_t *pk_at;            /* onde cada gravação começa na lista vista pelo jogo */
 
 /* As gravações ficam em Opus (48 kHz) e viram IMA ADPCM, o formato das falas do
@@ -132,10 +134,7 @@ static int32_t v_mute = -1;                        /* fala do PS3 */
 static uint32_t g32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static void p32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
-static void pack_load(void) {
-    static int done;
-    if (done) return;
-    done = 1;
+static void pack_load_once(void) {
     const char *p = getenv("ATV_VOZ"), *o = getenv("ATV_VOZ_OFF"), *on = getenv("ATV_DUBLAGEM");
     if (g_voz_on < 0) g_voz_on = on && *on == '1';
     if (!p || !*p) return;
@@ -157,12 +156,18 @@ static void pack_load(void) {
                 pk_at[i] = at; at += pk_rec[i].bytes; in += pk_rec[i].packed;
             }
             for (uint32_t i = 0; i < nn; i++) { pk_name[i].name[31] = 0; if (pk_name[i].rec >= nr) ok = 0; }
-            if (ok && in == g32(h + 12)) { pk_nrec = nr; pk_nname = nn; pk_bytes = at; pk_fd = fd; return; }
+            uint32_t fsb = nr;             /* as dos vídeos ficam fora do Speech.fsb */
+            for (uint32_t i = 0; ok && i < nn; i++) if (pk_name[i].name[0] == '@' && pk_name[i].rec < fsb) fsb = pk_name[i].rec;
+            for (uint32_t i = 0; ok && i < nn; i++) if (pk_name[i].name[0] != '@' && pk_name[i].rec >= fsb) ok = 0;
+            if (ok && fsb < nr) at = pk_at[fsb];
+            if (ok && in == g32(h + 12)) { pk_nrec = fsb; pk_nvid = nr - fsb; pk_nname = nn; pk_bytes = at; pk_fd = fd; return; }
         }
     }
     diag("dublagem", "pacote de vozes inválido");
     close(fd);
 }
+
+static void pack_load(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pack_load_once); }
 
 /* monta o cabeçalho novo na primeira abertura; 0 = não é o arquivo que conhecemos */
 static int head_build(FILE *f) {
@@ -248,3 +253,138 @@ int32_t voz_map(int32_t i) {
 }
 /* menu lateral, com o jogo aberto */
 void rt_voz_set(int on) { g_voz_on = on != 0; diag("dublagem", "narrador %s", on ? "em português" : "original"); }
+
+/* ---------- narrador dos vídeos (0.58) ----------
+   A voz dos vídeos é uma faixa separada dentro do .bik (a de número 7, só o
+   narrador), que o Bink descomprime em blocos. O vídeo do jogo não é alterado:
+   depois que o Bink prepara um bloco dessa faixa, as amostras são trocadas pelas
+   da nossa gravação, no mesmo ponto do vídeo (F_3313790, em overrides.c). A
+   música e os efeitos estão em outra faixa e não mudam. As falas do vídeo são
+   preparadas por uma thread quando ele abre. */
+#ifdef ATV_OPUS
+#define VV_FRAMES 4096
+typedef struct { uint32_t rec, ms; int16_t *pcm; uint32_t n; _Atomic int ready; } VLine;   /* n: amostras na taxa da faixa */
+typedef struct { _Atomic uint32_t bink; uint32_t rate, last, n, said; uint64_t pos; int started; pthread_t th; VLine l[16]; char nm[32]; uint32_t at[VV_FRAMES]; } VVid;   /* at: som já preparado antes de cada quadro */
+static VVid vv[4];
+static pthread_mutex_t vv_mx = PTHREAD_MUTEX_INITIALIZER;
+
+static int16_t *line_48k(const Rec *r) {
+    int e; OpusDecoder *d = opus_decoder_create(48000, 1, &e);
+    uint8_t *s = malloc(r->packed + 1); int16_t *o = calloc(r->samples + 1, 2), b[PKT];
+    if (d && s && o && rd_all(pk_fd, s, r->packed, pk_data + r->off)) {
+        uint32_t at = 0, skip = r->skip;
+        for (uint32_t i = 0; i + 2 <= r->packed && at < r->samples; ) {
+            uint32_t n = s[i] | s[i + 1] << 8; i += 2;
+            if (i + n > r->packed) break;
+            int g = opus_decode(d, s + i, (int)n, b, PKT, 0); i += n;
+            if (g < 0) { memset(b, 0, sizeof b); g = PKT; }
+            uint32_t c = skip < (uint32_t)g ? skip : (uint32_t)g, m = (uint32_t)g - c; skip -= c;
+            if (m > r->samples - at) m = r->samples - at;
+            memcpy(o + at, b + c, m * 2); at += m;
+        }
+    } else { free(o); o = NULL; }
+    if (d) opus_decoder_destroy(d);
+    free(s);
+    return o;
+}
+/* 48 kHz -> taxa da faixa (a abertura usa 44,1 kHz) */
+#define TAPS 32
+static int16_t *resample(const int16_t *x, uint32_t n, uint32_t rate, uint32_t *outn) {
+    uint32_t a = 48000, b = rate; while (b) { uint32_t t = a % b; a = b; b = t; }
+    const uint32_t P = 48000 / a, Q = rate / a, m = (uint32_t)((uint64_t)n * Q / P);
+    const double cut = rate < 48000 ? rate / 48000.0 : 1;
+    float *w = malloc(sizeof(float) * TAPS * Q); int16_t *o = malloc(2 * (size_t)m + 2);
+    if (!w || !o) { free(w); free(o); return NULL; }
+    for (uint32_t q = 0; q < Q; q++) {
+        double sum = 0;
+        for (int k = 0; k < TAPS; k++) {
+            double t = k - (TAPS / 2 - 1) - (double)q / Q, v = M_PI * t * cut;
+            double h = (fabs(v) < 1e-9 ? 1 : sin(v) / v) * (0.5 + 0.5 * cos(M_PI * t / (TAPS / 2)));
+            w[q * TAPS + k] = (float)h; sum += h;
+        }
+        for (int k = 0; k < TAPS; k++) w[q * TAPS + k] = (float)(w[q * TAPS + k] / sum);
+    }
+    for (uint32_t i = 0; i < m; i++) {
+        uint64_t t = (uint64_t)i * P; int64_t at = (int64_t)(t / Q) - (TAPS / 2 - 1); const float *h = w + (t % Q) * TAPS;
+        float s = 0;
+        for (int k = 0; k < TAPS; k++) if (at + k >= 0 && at + k < n) s += h[k] * x[at + k];
+        o[i] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : lrintf(s));
+    }
+    free(w); *outn = m;
+    return o;
+}
+static void *vv_thread(void *p) {
+    VVid *v = p;
+    for (uint32_t i = 0; i < v->n; i++) {
+        VLine *l = &v->l[i]; const Rec *r = &pk_rec[l->rec];
+        l->pcm = line_48k(r); l->n = l->pcm ? r->samples : 0;
+        if (l->pcm && v->rate != 48000) { int16_t *y = resample(l->pcm, l->n, v->rate, &l->n); free(l->pcm); l->pcm = y; if (!y) l->n = 0; }
+        l->ready = 1;
+    }
+    return NULL;
+}
+static VVid *vv_of(uint32_t bink) { if (bink) for (int i = 0; i < 4; i++) if (vv[i].bink == bink) return &vv[i]; return NULL; }
+uint32_t voz_video_has(uint32_t bink) { return vv_of(bink) != NULL; }
+void voz_video_open(const char *nm, uint32_t bink) {
+    pack_load();
+    if (!bink || !pk_nvid) return;
+    voz_video_close(bink);
+    pthread_mutex_lock(&vv_mx);
+    VVid *v = NULL;
+    for (int i = 0; i < 4 && !v; i++) if (!vv[i].bink) v = &vv[i];
+    if (v) {
+        memset(v, 0, sizeof *v);
+        size_t k = strlen(nm);
+        for (uint32_t i = 0; i < pk_nname && v->n < 16; i++)
+            if (pk_name[i].name[0] == '@' && !strncasecmp(pk_name[i].name + 1, nm, k) && pk_name[i].name[1 + k] == ' ') {
+                v->l[v->n].rec = pk_name[i].rec; v->l[v->n++].ms = (uint32_t)atoi(pk_name[i].name + 2 + k);
+            }
+        snprintf(v->nm, sizeof v->nm, "%s", nm);
+        if (v->n) v->bink = bink;
+    }
+    pthread_mutex_unlock(&vv_mx);
+}
+void voz_video_close(uint32_t bink) {
+    pthread_mutex_lock(&vv_mx);
+    VVid *v = vv_of(bink);
+    if (v) {
+        if (v->started) pthread_join(v->th, NULL);
+        for (uint32_t i = 0; i < v->n; i++) free(v->l[i].pcm);
+        memset(v, 0, sizeof *v);
+    }
+    pthread_mutex_unlock(&vv_mx);
+}
+/* x: n amostras que o Bink acabou de preparar da faixa do narrador */
+void voz_video_pcm(uint32_t bink, uint32_t frame, uint32_t rate, int16_t *x, uint32_t n) {
+    pthread_mutex_lock(&vv_mx);
+    VVid *v = vv_of(bink);
+    if (!v || rate < 8000 || rate > 48000) { pthread_mutex_unlock(&vv_mx); return; }
+    if (!v->started) { v->rate = rate; v->started = !pthread_create(&v->th, NULL, vv_thread, v); }
+    /* nem todo quadro traz som. Se o vídeo recomeça ou volta, a contagem volta para
+       onde estava naquele quadro */
+    if (frame != v->last) {
+        if (frame <= 1) v->pos = 0;
+        else if (frame < v->last && frame < VV_FRAMES) v->pos = v->at[frame];
+        else for (uint32_t k = v->last + 1; k <= frame && k < VV_FRAMES; k++) v->at[k] = (uint32_t)v->pos;
+        v->last = frame;
+    }
+    const uint64_t p = v->pos; v->pos += n;
+    if (g_voz_on > 0 && v->started) {
+        if (!v->said) { v->said = 1; diag("dublagem", "%s: narrador em português (%u falas, faixa a %u Hz)", v->nm, v->n, rate); }
+        memset(x, 0, n * 2);
+        for (uint32_t i = 0; i < v->n; i++) {
+            VLine *l = &v->l[i]; const uint64_t a = (uint64_t)l->ms * rate / 1000;
+            if (a >= p + n || a + (uint64_t)pk_rec[l->rec].samples * rate / 48000 <= p) continue;
+            for (int w = 0; !l->ready && w < 250; w++) usleep(2000);   /* a primeira fala pode vir antes de estar pronta */
+            if (!l->ready || !l->pcm) continue;
+            for (uint32_t k = 0; k < n; k++) if (p + k >= a && p + k - a < l->n) x[k] = l->pcm[p + k - a];
+        }
+    }
+    pthread_mutex_unlock(&vv_mx);
+}
+#else
+void voz_video_open(const char *nm, uint32_t bink) { (void)nm; (void)bink; }
+void voz_video_close(uint32_t bink) { (void)bink; }
+uint32_t voz_video_has(uint32_t bink) { (void)bink; return 0; }
+void voz_video_pcm(uint32_t b, uint32_t f, uint32_t r, int16_t *x, uint32_t n) { (void)b; (void)f; (void)r; (void)x; (void)n; }
+#endif

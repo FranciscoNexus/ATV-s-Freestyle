@@ -267,6 +267,7 @@ public class LauncherActivity extends Activity {
         if (act != null && act.endsWith("TROCAR_SAVE")) { single = true; show(ST_SAVE); return; }
         if (act != null && act.endsWith("TROCAR_LOGS")) { single = true; show(ST_LOGS); return; }
         if (act != null && act.endsWith("TROCAR_EFEITOS")) { single = true; show(ST_FX); return; }
+        if (walking && step >= ST_LOGS) { show(step); return; }   /* saiu e voltou no meio do passo a passo: continua onde estava */
         String dir = prefs.getString(KEY_DIR, null);
         boolean gameOk = dir != null && hasExe(new File(dir));
         if (!prefs.getBoolean(KEY_SETUP, false)) {
@@ -293,6 +294,16 @@ public class LauncherActivity extends Activity {
         }
         if (step == ST_PERF) prefs.edit().putBoolean("passo_perf_visto", true).apply();
         if (step < ST_DUB) show(step + 1);
+    }
+
+    /* 0.58: o voltar do Android (gesto ou botão) volta um passo, com tudo o que já
+       foi escolhido; no primeiro passo e nas telas abertas pelo ícone, fecha o app */
+    private boolean walking;
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (!single && step > ST_LOGS && step <= ST_DUB) show(step - 1);
+        else super.onBackPressed();
     }
 
     /* ---------- telas ---------- */
@@ -379,6 +390,7 @@ public class LauncherActivity extends Activity {
 
     private void show(int s) {
         step = s;
+        walking = !single && s >= ST_LOGS && s <= ST_DUB;
         layoutFor(s);
         /* o texto diminui só o necessário para caber entre o cabeçalho e o rodapé */
         for (fs = 1; ; fs -= 0.04f) {
@@ -594,7 +606,8 @@ public class LauncherActivity extends Activity {
         "Em Driver, no menu lateral, você liga, desliga, importa e remove drivers de vídeo. Com todos desligados, o jogo usa o driver do sistema.",
         "Os efeitos visuais montados enquanto você joga ficam guardados na pasta de efeitos: da segunda vez em diante o jogo engasga menos.",
     };
-    private int prepGen;
+    private volatile int prepGen;
+    private static final Object PREP_LOCK = new Object();
     private void prepare() {
         final boolean xl = Recomp.available(this);
         header("Recompilando o jogo");
@@ -617,7 +630,8 @@ public class LauncherActivity extends Activity {
         final int gen = ++prepGen;
         new Thread(() -> {
             String m0 = checkGame();
-            if (m0 == null && xl) m0 = translate(h, pb, status);
+            /* uma tradução por vez: quem voltou e avançou de novo espera a que está em andamento */
+            if (m0 == null && xl) synchronized (PREP_LOCK) { m0 = gen == prepGen ? translate(h, pb, status) : ""; }
             final String msg = m0;
             h.post(() -> {
                 /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */

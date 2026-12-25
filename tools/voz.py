@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Monta o pacote do narrador em português lido por runtime/voz.c.
 
-Uso: python3 tools/voz.py <pasta das falas .wav> <mapa-das-falas.json> <saida.bin>
+Uso: python3 tools/voz.py <pasta das falas .wav> <mapa-das-falas.json> <saida.bin> [mapa-dos-videos.json]
 
 As falas (WAV mono de 16 bits, nome = chave do mapa) e o pacote não ficam no
 repositório. Cada fala é levada ao volume médio do narrador original (-14,1 dB)
 e gravada em Opus (libopus 1.5.2; LIBOPUS aponta outra cópia). O app a transforma
 no formato das falas do jogo enquanto toca.
+As falas dos vídeos entram no fim, com o vídeo e o início delas; o volume de cada
+vídeo é o do narrador original dele ("volume", no mapa).
 """
 import ctypes, ctypes.util, glob, json, math, os, struct, sys, wave
 import numpy as np
@@ -24,9 +26,9 @@ def volume(x, taxa):
     return 10 * np.log10(e[e > e.mean() / 10].mean())
 
 
-def nivelar(x, taxa):
+def nivelar(x, taxa, alvo=ALVO):
     for _ in range(3):   # o limitador tira um pouco do volume; repete para chegar no alvo
-        x = x * 10 ** ((ALVO - volume(x, taxa)) / 20)
+        x = x * 10 ** ((alvo - volume(x, taxa)) / 20)
         n = taxa // 200                                   # 5 ms
         pico = np.lib.stride_tricks.sliding_window_view(np.pad(np.abs(x), (n, n)), 2 * n + 1).max(1)
         g = np.minimum(1, TETO / np.maximum(pico, 1e-9))
@@ -53,11 +55,11 @@ def opus(x):
     return b''.join(out), pular
 
 
-def fala(arq):
+def fala(arq, alvo=ALVO):
     with wave.open(arq) as w:
         assert w.getnchannels() == 1 and w.getsampwidth() == 2, arq
         taxa = w.getframerate(); x = np.frombuffer(w.readframes(w.getnframes()), np.int16) / 32768
-    y = nivelar(x, taxa)
+    y = nivelar(x, taxa, alvo)
     if taxa != 48000:
         d = math.gcd(48000, taxa); y = np.clip(resample_poly(y, 48000 // d, taxa // d), -1, 1)
     return len(y), *opus(np.round(y * 32767).astype(np.int16))
@@ -73,9 +75,11 @@ def main():
     if falta:
         sys.exit('faltam gravações: %s' % falta)
     chaves = sorted(nomes)
+    videos = json.load(open(sys.argv[4])) if len(sys.argv) > 4 else []
+    base = os.path.dirname(sys.argv[4]) if videos else ''
     from multiprocessing import Pool
     with Pool() as p:
-        falas = p.map(fala, [onde[k] for k in chaves], 4)
+        falas = p.starmap(fala, [(onde[k],) for k in chaves] + [(os.path.join(base, v['wav']), v['volume']) for v in videos], 4)
     rec, dados = b'', []
     pos = 0
     for n, d, pular in falas:
@@ -83,9 +87,10 @@ def main():
         rec += struct.pack('<5I', n, b, len(d), pos, pular); pos += len(d); dados.append(d)
     # o FSB guarda só as 29 primeiras letras do nome do arquivo
     nm = b''.join(struct.pack('<32sI', (a + '.wav')[:29].encode(), i) for i, k in enumerate(chaves) for a in nomes[k])
+    nm += b''.join(struct.pack('<32sI', ('@%s %d' % (v['video'], round(v['inicio'] * 1000))).encode(), len(chaves) + i) for i, v in enumerate(videos))
     with open(saida, 'wb') as f:
-        f.write(b'VOZ2' + struct.pack('<3I', len(chaves), len(nm) // 36, pos) + rec + nm); f.writelines(dados)
-    print('%d gravações, %d falas, %.1f MB' % (len(chaves), len(nm) // 36, (16 + len(rec) + len(nm) + pos) / 1e6))
+        f.write(b'VOZ2' + struct.pack('<3I', len(falas), len(nm) // 36, pos) + rec + nm); f.writelines(dados)
+    print('%d gravações, %d falas (%d de vídeos), %.1f MB' % (len(falas), len(nm) // 36, len(videos), (16 + len(rec) + len(nm) + pos) / 1e6))
 
 
 if __name__ == '__main__':

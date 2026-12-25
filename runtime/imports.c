@@ -1770,6 +1770,7 @@ static const char *ws2_ordinal(const char *dll, const char *name) {
 /* vídeos com narração (Movies/Tutorial4.bik...): faixa de som própria e pasta
    principal; os de pista (01004400) são reconhecidos pelo estado da corrida */
 static _Atomic uint32_t bink_story;
+void voz_video_open(const char *nome, uint32_t bink); void voz_video_close(uint32_t bink);
 int rt_bink_open(void);
 int rt_bink_story(void) { return bink_story && rt_bink_open(); }
 static uint32_t bink_open_ex, bink_close_ex, bink_frame_ex, bink_track_ex, bink_mix_ex;
@@ -1787,6 +1788,7 @@ static void bink_open_hook(CPU *c) {
         snprintf(nm, sizeof nm, "%s", b);
     }
     rt_call(c, bink_open_ex);
+    if (c->eax) voz_video_open(nm, c->eax);
     if (c->eax && (fl & 0x01ffffffu) == 0x4400u && strcasecmp(nm, "attract.bik")) bink_story = c->eax;
     if (c->eax) { int k = ++bink_open_n; diag("vídeo", "abriu %s (%d aberto%s, flags %08x)", nm, k, k > 1 ? "s" : "", fl); }
     else diag("vídeo", "não abriu %s", nm);
@@ -1794,6 +1796,7 @@ static void bink_open_hook(CPU *c) {
 static void bink_close_hook(CPU *c) {
     uint32_t h = ARG(0);
     rt_call(c, bink_close_ex);
+    voz_video_close(h);
     if (h && bink_open_n > 0) bink_open_n--;
     if (h == bink_story) bink_story = 0;
     bink_last_frame = 0;
