@@ -287,7 +287,9 @@ static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
 }
 
 
-/* ---------- MainMenu.gfx: tira "Jogo online" e "Jogo em rede (LAN)" ---------- */
+/* ---------- MainMenu.gfx: "Jogo online" vira "Freeride" e "Jogo em rede (LAN)" sai ----------
+   O item manda SetPlayModeMM com "FreerideMode" (mesmo tamanho de "OnlineRanked",
+   porque os desvios da função contam bytes); quem entende é F_4ca730 (overrides.c). */
 typedef struct { size_t off, len; int op; } Act; /* len = tamanho total da ação */
 static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
     int n = 0, cap = 0; Act *a = NULL;
@@ -342,24 +344,29 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
         for (int k = 0; k < c && np < 512; k++) { pool[np++] = (char *)b + q; q += strlen((char *)b + q) + 1; }
         break;
     }
-    /* 1) SelectCallback: posições 3 (online) e 4 (LAN) somem; 5..9 viram 3..7.
+    /* 1) SelectCallback: a posição 3 (online) fica com o Freeride, a 4 (LAN) some; 5..9 viram 4..8.
           É a primeira função; as comparações são "push r0, N; strictEq". */
-    int fixed = 0;
-    for (int i = 0; i + 1 < n && fixed < 9; i++) {
+    int fixed = 0, arg = 0;
+    for (int i = 0; i + 1 < n && fixed < 6; i++) {
         if (a[i].op == 0x1d) break; /* fim da primeira função */
         uint8_t *v = push_int_ptr(b, &a[i], 1);
         if (!v || a[i + 1].op != 0x66) continue;
         int32_t x = rd_i32(v);
-        if (x == 3 || x == 4) wr_i32(v, 90 + x);
-        else if (x >= 5 && x <= 9) wr_i32(v, x - 2);
+        if (x == 4) wr_i32(v, 94);
+        else if (x >= 5 && x <= 9) wr_i32(v, x - 1);
         else continue;
         fixed++;
     }
-    /* 2) tira os itens dos conjuntos de opções e ajusta "push 10; initarray" */
+    for (int i = 0; i < n; i++) {
+        if (a[i].op != 0x83) continue;
+        uint8_t *q = memmem(b + a[i].off, a[i].len, "SetPlayModeMM\0OnlineRanked", 27);
+        if (q) { memcpy(q + 14, "FreerideMode", 12); arg++; }
+    }
+    /* 2) tira o item da LAN dos conjuntos de opções e ajusta "push 10; initarray" */
     uint8_t *keep = calloc(n, 1); memset(keep, 1, n);
     int removed = 0, sets = 0;
     for (int i = 0; i < n; i++) {
-        if (!push_has(b, &a[i], pool, np, "TEXT_LAN_PLAY") && !push_has(b, &a[i], pool, np, "TEXT_ONLINE_PLAY")) continue;
+        if (!push_has(b, &a[i], pool, np, "TEXT_LAN_PLAY")) continue;
         if (i + 1 >= n || a[i + 1].op != 0x42) continue;
         int j = i - 1;
         while (j >= 0 && a[j].op != 0x42) j--;
@@ -371,11 +378,27 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
         uint8_t *v = push_int_ptr(b, &a[i], 0);
         if (v && rd_i32(v) == 10 && a[i + 1].op == 0x42 && keep[i]) {
             /* só conta se algum item antes dele (desde o último conjunto) saiu */
-            wr_i32(v, 8); sets++;
+            wr_i32(v, 9); sets++;
         }
     }
-    if (!fixed || !removed || sets * 2 != removed) { free(keep); free(a); return 0; }
-    for (int i = 0; i < n; i++) if (keep[i]) bput(out, b + a[i].off, a[i].len);
+    /* 3) os textos do item online, na tabela de constantes, viram os do Freeride */
+    Buf cp = {0}; int txt = 0, ci = -1;
+    for (int i = 0; i < n && ci < 0; i++) if (a[i].op == 0x88) ci = i;
+    if (ci >= 0) {
+        b16(&cp, np);
+        for (int k = 0; k < np; k++) {
+            const char *s = pool[k];
+            if (!strcmp(s, "TEXT_ONLINE_PLAY")) { s = "TEXT_FREERIDE"; txt++; }
+            else if (!strcmp(s, "TEXT_HELP_ONLINE_PLAY")) { s = "TEXT_HELP_FREERIDE"; txt++; }
+            bput(&cp, s, strlen(s) + 1);
+        }
+    }
+    if (fixed != 6 || arg != 1 || txt != 2 || !removed || sets != removed) { free(cp.b); free(keep); free(a); return 0; }
+    for (int i = 0; i < n; i++) {
+        if (i == ci) { b8(out, 0x88); b16(out, cp.n); bput(out, cp.b, cp.n); }
+        else if (keep[i]) bput(out, b + a[i].off, a[i].len);
+    }
+    free(cp.b);
     /* sobra depois da última ação (não deve haver) */
     if (n && a[n - 1].off + a[n - 1].len < len) bput(out, b + a[n - 1].off + a[n - 1].len, len - a[n - 1].off - a[n - 1].len);
     free(keep); free(a);
@@ -799,7 +822,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v8_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v9_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }

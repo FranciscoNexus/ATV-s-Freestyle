@@ -231,6 +231,44 @@ void F_4ca5a0(CPU *c) {
     F_4ca5a0_gen(c);
 }
 
+/* ---------- Freeride no menu principal, sem online ----------
+   O jogo só oferece o Freeride dentro de uma sala online, mas a lógica da prova
+   (cPlayerFreerideLogic) é local. O item do menu (gfxpatch.c) manda SetPlayModeMM
+   com "FreerideMode": o jogo recebe "SinglePlayer" (evento único), a prova vira
+   Freeride com um piloto só, como no Contra o relógio, e a tela de tipo de evento
+   (0x15) é pulada: do menu (0x10) vai à lista de pistas (0x24), e dela volta ao menu.
+   G = 0x91bbb8 (preparação da prova): +0 tipo (2 = Freeride), +4 variação,
+   +0x80 modo (3, 4 e 5 = online), +0x84 classe, +0x88 número de pilotos. */
+#define FR_G 0x91bbb8u
+static int fr_on, fr_menu;   /* escolhido no menu; dentro do comando do menu */
+void F_4ca730_gen(CPU *c);
+void F_4ca730(CPU *c) {   /* thiscall(?, comando, ?, argumento) do menu principal; comando 0 = SetPlayModeMM */
+    const uint32_t E = c->esp, arg = RD32(E + 16);
+    if (RD32(E + 8) || !arg) { F_4ca730_gen(c); return; }
+    fr_on = !strcmp((const char *)M + arg, "FreerideMode");
+    if (!fr_on) { F_4ca730_gen(c); return; }
+    WR32(E + 16, 0x82ce08);   /* "SinglePlayer" */
+    fr_menu = 1;
+    F_4ca730_gen(c);
+    fr_menu = 0;
+    WR32(FR_G, 2); WR32(FR_G + 4, 0); WR32(FR_G + 0x84, 2); WR32(FR_G + 0x88, 1);
+    diag("estado", "Freeride pelo menu principal (sem online)");
+}
+void F_4f9f30_gen(CPU *c);
+void F_4f9f30(CPU *c) {   /* thiscall(tela): abre uma tela do menu */
+    if (fr_on && RD32(c->esp + 4) == 0x15) WR32(c->esp + 4, fr_menu ? 0x24 : 0x10);
+    F_4f9f30_gen(c);
+}
+/* 0x4e7a80: a cada quadro do Freeride, troca o dano/pontos do piloto com a sessão de
+   rede. Sem sala não há sessão (o ponteiro é nulo): responde "nada recebido". */
+void F_4e7a80_gen(CPU *c);
+void F_4e7a80(CPU *c) {
+    const uint32_t m = RD32(FR_G + 0x80);
+    if (m >= 3 && m <= 5) { F_4e7a80_gen(c); return; }
+    WR8(RD32(c->esp + 20), 0);
+    c->esp += 4 + 0x18;
+}
+
 /* 0x646750: o jogo usa WMI para listar os controles XInput (VID/PID) e marcar
    o controle do DirectInput como "Xbox" (byte +0x2ed do dispositivo). Com essa
    marca ele aplica o mapeamento padrão próprio para controle de Xbox 360
