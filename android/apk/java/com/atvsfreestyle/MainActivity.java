@@ -135,6 +135,7 @@ public class MainActivity extends SDLActivity {
                 @Override public void onKeyboard() { showTextEntry(); }
             });
             touch.setStyle(padStyleEffective());
+            logPads();
             ((android.hardware.input.InputManager) getSystemService(INPUT_SERVICE)).registerInputDeviceListener(padWatch, ui);
             addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             touch.setVisibility(touchWanted() && !controllerConnected() ? View.VISIBLE : View.GONE);
@@ -714,45 +715,61 @@ public class MainActivity extends SDLActivity {
     }
     /* desenho dos botões nas telas do jogo: PC (teclas), Xbox ou PlayStation.
        Automático: o do controle conectado; sem controle, PC. */
-    private boolean controllerConnected() {
-        for (int id : android.view.InputDevice.getDeviceIds()) {
-            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
-            if (d == null || d.isVirtual()) continue;
-            int s = d.getSources();
-            if ((s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
-                || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK) return true;
-        }
-        return false;
-    }
+    private boolean controllerConnected() { return pad() != null; }
     /* AUTO: o desenho segue o controle conectado (Xbox ou PlayStation); sem
        controle fica o do PC, que é o original do jogo */
     private static String padKind() {
+        android.view.InputDevice d = pad();
+        return d == null ? "pc" : padKind(d.getVendorId(), d.getName());
+    }
+    /* 0.60: peças internas do celular (leitor de digital, toque) também se dizem
+       "gamepad" ao Android, e o AUTO começava com os botões de Xbox. Controle de
+       verdade tem os botões A e B e um direcional ou analógico; se for uma peça
+       interna sem fabricante, só vale depois que apertarem um botão nela. */
+    private static int padInUse = -1;
+    private static android.view.InputDevice pad() {
         for (int id : android.view.InputDevice.getDeviceIds()) {
             android.view.InputDevice d = android.view.InputDevice.getDevice(id);
             if (d == null || d.isVirtual()) continue;
             int s = d.getSources();
-            if ((s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
-                || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK) return padKind(d.getVendorId(), d.getName());
+            if ((s & android.view.InputDevice.SOURCE_GAMEPAD) != android.view.InputDevice.SOURCE_GAMEPAD
+                && (s & android.view.InputDevice.SOURCE_JOYSTICK) != android.view.InputDevice.SOURCE_JOYSTICK) continue;
+            boolean[] k = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_DPAD_LEFT);
+            boolean stick = d.getMotionRange(MotionEvent.AXIS_X, android.view.InputDevice.SOURCE_JOYSTICK) != null
+                || d.getMotionRange(MotionEvent.AXIS_HAT_X, android.view.InputDevice.SOURCE_JOYSTICK) != null;
+            if (id == padInUse || isRealPad(k[0] && k[1], k[2] || stick, d.isExternal(), d.getVendorId())) return d;
         }
-        return "pc";
+        return null;
+    }
+    static boolean isRealPad(boolean ab, boolean dir, boolean external, int vendor) { return ab && dir && (external || vendor != 0); }
+    /* o que o Android diz de cada aparelho de entrada: serve para achar outro caso assim */
+    private void logPads() {
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null || d.isVirtual() || (d.getSources() & 0x1000400) == 0) continue;   /* bits de gamepad e joystick */
+            boolean[] k = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B);
+            jlog("entrada: " + d.getName() + ", fabricante " + d.getVendorId() + ", externo " + d.isExternal() + ", A/B " + (k[0] && k[1]) + ", fontes 0x" + Integer.toHexString(d.getSources()));
+        }
+        jlog("estilo dos botões: " + prefs.getString("pad_style", "auto") + " -> " + padStyleEffective());
     }
     static String padKind(int vendor, String name) {
         String n = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
         return vendor == 0x054c || n.contains("dualshock") || n.contains("dualsense") || n.contains("playstation") ? "ps" : "xbox";
     }
     private String autoStyle;
-    private final android.hardware.input.InputManager.InputDeviceListener padWatch = new android.hardware.input.InputManager.InputDeviceListener() {
+    private final PadWatch padWatch = new PadWatch();
+    private class PadWatch implements android.hardware.input.InputManager.InputDeviceListener {
         @Override public void onInputDeviceAdded(int id) { check(); }
         @Override public void onInputDeviceRemoved(int id) { check(); }
         @Override public void onInputDeviceChanged(int id) { check(); }
-        private void check() {
+        void check() {
             String k = padKind();
             if (k.equals(autoStyle)) return;
             autoStyle = k;
             jlog("controle conectado: " + k);
             if (prefs.getString("pad_style", "auto").equals("auto")) applyPadStyle();
         }
-    };
+    }
     private String padStyleEffective() {
         String p = prefs.getString("pad_style", "auto");
         if (!p.equals("auto")) return p;
@@ -829,6 +846,7 @@ public class MainActivity extends SDLActivity {
         int k = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         padUsed(e);
+        if (down && e.getDeviceId() != padInUse && KeyEvent.isGamepadButton(k) && fromPad(e)) { padInUse = e.getDeviceId(); padWatch.check(); }
         if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
         if (dialog != null) { dialog.key(k, down, e.getRepeatCount()); return true; }
         if (k == KeyEvent.KEYCODE_BUTTON_SELECT || k == KeyEvent.KEYCODE_BACK) {

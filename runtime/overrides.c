@@ -269,6 +269,30 @@ void F_4e7a80(CPU *c) {
     c->esp += 4 + 0x18;
 }
 
+/* 0x4e51e0 (thiscall(entrada, saída), uma vez por quadro e piloto): decide quedas e
+   voltas à pista. No Freeride do menu dá para explorar o mapa: os avisos de "saiu do
+   caminho" chegam apagados, como faz a opção QA_DisableRespots dos criadores do jogo.
+   Entrada: +0 posição (y para cima), +0x4c tempo do quadro, +0x9c progresso negativo,
+   +0x9d nó da pista, +0x9e material do chão, +0x9f e +0xa0 caixa de volta, +0xa3 fora da
+   pista (encurta o tempo de "preso"), +0xc0 e +0xc4 tempo na contramão. Continuam:
+   tombos, batidas, "Voltar à pista" (+0xa1) e a volta de quem fica preso. Quem passar
+   direto pelo chão e cair sem parar volta à pista (+0x9c, que nunca derruba). */
+void F_4e51e0_gen(CPU *c);
+void F_4e51e0(CPU *c) {
+    static float ly, t;
+    if (fr_on && RD32(FR_G) == 2 && !RD32(FR_G + 0x80)) {
+        const uint32_t in = RD32(c->esp + 4);
+        const float h = ldf(in + 4), dt = ldf(in + 0x4c);
+        t = dt > 0 && (ly - h) > 25 * dt && (ly - h) < 200 * dt ? t + dt : 0;
+        ly = h;
+        WR8(in + 0x9c, t > 5);
+        WR32(in + 0x9d, 0);   /* 0x9d a 0xa0 */
+        WR8(in + 0xa3, 0);
+        stf(in + 0xc0, 0); stf(in + 0xc4, 0);
+    }
+    F_4e51e0_gen(c);
+}
+
 /* 0x646750: o jogo usa WMI para listar os controles XInput (VID/PID) e marcar
    o controle do DirectInput como "Xbox" (byte +0x2ed do dispositivo). Com essa
    marca ele aplica o mapeamento padrão próprio para controle de Xbox 360
