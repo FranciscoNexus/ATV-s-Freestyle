@@ -447,6 +447,176 @@ int rt_race_state(void) {
     return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
 }
 
+/* ---------- modo foto ----------
+   O botão de câmera do app congela a corrida, apaga o HUD do jogo e deixa o dedo
+   girar a câmera em volta do piloto. Tudo acontece na thread do jogo:
+   0x411970 (thiscall, corrida; 2 args) roda uma vez por quadro, com a corrida
+   andando ou pausada; 0x422460 (thiscall, corrida+8) monta a vista do quadro a
+   partir da câmera final, em [this+8]+0x100: posição (3 floats) e, em +0x10, as
+   linhas direita, cima e frente (passo de 0x10). Pausado, o jogo não refaz nem
+   essa câmera nem a vista; quem as mantém é este código.
+   Congelar = a pausa do próprio jogo sem abrir o menu dela (0x423060 com o
+   primeiro argumento 0); voltar = 0x4232a0. Online a corrida não para: só a
+   câmera e o HUD mudam. 0x91f0d4 = "Hud/Hide Everything". */
+#include <math.h>
+#define PAUSE_PTR 0x8f70b0u
+#define HUD_HIDE  0x91f0d4u
+static volatile int g_ph_want, g_ph_on, g_ph_dx, g_ph_dy;   /* pedido do app; em uso; arrasto pendente em 1/10000 da altura da tela */
+static volatile double g_ph_t;
+static struct {
+    uint32_t cam, race; int froze, moved;
+    float t[3], rel[3], row[3][3];   /* piloto, câmera em relação a ele e linhas da câmera ao entrar */
+    float az, el, el0, side;         /* giro acumulado, elevação atual e a do começo, sentido do giro */
+} ph;
+static float gf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
+static void pf(uint32_t a, float f) { uint32_t v; memcpy(&v, &f, 4); WR32(a, v); }
+static uint32_t fbits(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
+
+void rt_photo_set(int on) { if (on) g_ph_dx = g_ph_dy = 0; g_ph_want = on != 0; }
+void rt_photo_drag(float dx, float dy) {
+    __atomic_fetch_add(&g_ph_dx, (int)lrintf(dx * 10000), __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_ph_dy, (int)lrintf(dy * 10000), __ATOMIC_RELAXED);
+}
+/* 0 = fora; 1 = pedido, ainda sem quadro; 2 = na tela. Sem quadros de corrida por 1,5 s o modo acabou */
+int rt_photo_state(void) {
+    if (!g_ph_want && !g_ph_on) return 0;
+    if (g_ph_on && mono() - g_ph_t > 1.5) return 0;
+    return g_ph_on ? 2 : 1;
+}
+/* os comandos ficam presos enquanto o modo estiver na tela (corrida abandonada: soltos de novo) */
+int rt_photo_on(void) { return g_ph_want || (g_ph_on && mono() - g_ph_t < 1.5); }
+
+/* altura do terreno em (x, z): o mesmo caminho do reposicionamento na pista (0x411d20) */
+static int ph_ground(CPU *c, uint32_t game, float x, float z, float *y) {
+    static uint32_t cell;
+    uint32_t w = RD32(game + 0x68), ter = w >= 0x10000 ? RD32(w + 0x1c) : 0;
+    if (ter < 0x10000) return 0;
+    if (!cell && !(cell = rt_malloc(0x40))) return 0;
+    for (int i = 0; i < 0x40; i += 4) WR32(cell + i, 0);
+    uint32_t a[3] = { fbits(x), fbits(z), cell };
+    c->ecx = ter;
+    if (!rt_guest_call(c, 0x6051a0, 3, a)) return 0;
+    c->ecx = cell;
+    rt_guest_call(c, 0x604cd0, 2, a);
+    *y = (float)c->st[c->top++];
+    return 1;
+}
+static void ph_rider(uint32_t game, float t[3]) {
+    uint32_t r = RD32(RD32(game + 0xd0) + 4 * RD32(RD32(game + 0xe4) + 0x50));
+    for (int i = 0; i < 3; i++) t[i] = gf(r + 0xa6c + 4 * i);
+}
+static void ph_yaw(const float v[3], float a, float o[3]) {
+    float s = sinf(a), k = cosf(a);
+    o[0] = v[0] * k + v[2] * s; o[1] = v[1]; o[2] = v[2] * k - v[0] * s;
+}
+/* gira v em volta do eixo horizontal (kx, 0, kz) */
+static void ph_tilt(const float v[3], float kx, float kz, float a, float o[3]) {
+    float s = sinf(a), k = cosf(a), d = (kx * v[0] + kz * v[2]) * (1 - k);
+    o[0] = v[0] * k - kz * v[1] * s + kx * d;
+    o[1] = v[1] * k + (kz * v[0] - kx * v[2]) * s;
+    o[2] = v[2] * k + kx * v[1] * s + kz * d;
+}
+/* câmera (posição e linhas) para o giro az e a elevação el; o conjunto gira inteiro,
+   então o enquadramento do começo é mantido */
+static void ph_pose(float az, float el, float pos[3], float row[3][3]) {
+    float r[3], q[3];
+    ph_yaw(ph.rel, az, r);
+    float h = hypotf(r[0], r[2]), kx = h > 1e-4f ? -r[2] / h : 1, kz = h > 1e-4f ? r[0] / h : 0;
+    ph_tilt(r, kx, kz, el - ph.el0, q);
+    for (int i = 0; i < 3; i++) pos[i] = ph.t[i] + q[i];
+    if (row) for (int i = 0; i < 3; i++) { ph_yaw(ph.row[i], az, r); ph_tilt(r, kx, kz, el - ph.el0, row[i]); }
+}
+#define PH_CLEAR 0.4f    /* folga até o chão */
+#define PH_TOP   1.48f   /* ~85 graus */
+static int ph_clear(CPU *c, uint32_t game, float el) {
+    float p[3], y;
+    ph_pose(ph.az, el, p, NULL);
+    return !ph_ground(c, game, p[0], p[2], &y) || p[1] >= y + PH_CLEAR;
+}
+static void ph_turn(CPU *c, uint32_t game) {
+    int dx = __atomic_exchange_n(&g_ph_dx, 0, __ATOMIC_RELAXED), dy = __atomic_exchange_n(&g_ph_dy, 0, __ATOMIC_RELAXED);
+    if (!dx && !dy) return;
+    ph.moved = 1;
+    ph.az = remainderf(ph.az + ph.side * dx * 1e-4f * 3.0f, 6.2831853f);   /* a altura da tela = ~170 graus */
+    float lo = ph.el, el = fmaxf(-1.2f, fminf(PH_TOP, ph.el + dy * 1e-4f * 2.2f));
+    if (ph_clear(c, game, el)) { ph.el = el; return; }
+    /* embaixo do chão: sobe até a primeira elevação livre */
+    lo = el;
+    float hi = el;
+    do { lo = hi; hi += 0.035f; } while (hi < PH_TOP && !ph_clear(c, game, hi));
+    if (hi > PH_TOP) hi = PH_TOP;
+    for (int i = 0; i < 6; i++) { float m = (lo + hi) / 2; if (ph_clear(c, game, m)) hi = m; else lo = m; }
+    ph.el = hi;
+}
+static void ph_begin(CPU *c, uint32_t race) {
+    uint32_t game = RD32(race + 4), cam = RD32(game + 0x9c), P = RD32(PAUSE_PTR), net = RD32(0x8f315c);
+    if (cam < 0x10000 || P < 0x10000 || RD32(P + 0xc) != 0) { g_ph_want = 0; diag("foto", "pedido recusado: a corrida já está parada"); return; }
+    memset(&ph, 0, sizeof ph);
+    ph.race = race; ph.cam = cam + 0x100;
+    ph_rider(game, ph.t);
+    for (int i = 0; i < 3; i++) {
+        ph.rel[i] = gf(ph.cam + 4 * i) - ph.t[i];
+        for (int j = 0; j < 3; j++) ph.row[i][j] = gf(ph.cam + 0x10 + 0x10 * i + 4 * j);
+    }
+    ph.el = ph.el0 = atan2f(ph.rel[1], hypotf(ph.rel[0], ph.rel[2]));
+    /* arrastar para a direita leva a câmera para a esquerda dela, como nos jogos de celular */
+    ph.side = ph.rel[2] * ph.row[0][0] - ph.rel[0] * ph.row[0][2] > 0 ? -1.0f : 1.0f;
+    int online = net >= 0x10000 && (RD32(net + 8) == 2 || RD32(net + 8) == 3);
+    if (!online) {
+        uint32_t a[2] = { 0, 0 };
+        c->ecx = P;
+        rt_guest_call(c, 0x423060, 2, a);
+        ph.froze = RD32(P + 0xc) == 1;
+        if (!ph.froze) { g_ph_want = 0; diag("foto", "pedido recusado: o jogo não pausou"); return; }
+    }
+    WR8(HUD_HIDE, 1);
+    g_ph_on = 1;
+    diag("foto", "modo foto ligado (%s); câmera a %.1f do piloto, elevação %.0f graus", online ? "online, a corrida continua" : "corrida congelada",
+         sqrtf(ph.rel[0] * ph.rel[0] + ph.rel[1] * ph.rel[1] + ph.rel[2] * ph.rel[2]), ph.el0 * 57.29578f);
+}
+static void ph_end(CPU *c) {
+    uint32_t P = RD32(PAUSE_PTR);
+    WR8(HUD_HIDE, 0);
+    g_ph_on = 0;
+    if (ph.froze && P >= 0x10000 && RD32(P + 0xc) == 1) { c->ecx = P; rt_guest_call(c, 0x4232a0, 0, NULL); }
+    diag("foto", "modo foto desligado; giro %.0f graus, elevação %.0f graus", ph.az * 57.29578f, ph.el * 57.29578f);
+}
+void F_411970_gen(CPU *c);
+void F_411970(CPU *c) {
+    uint32_t race = c->ecx;
+    if (g_ph_want || g_ph_on) {
+        if (g_ph_on && race != ph.race) { WR8(HUD_HIDE, 0); g_ph_on = g_ph_want = 0; }   /* outra corrida */
+        else if (g_ph_on && !g_ph_want) ph_end(c);
+        else if (!g_ph_on) ph_begin(c, race);
+        if (g_ph_on) {
+            g_ph_t = mono();
+            ph_turn(c, RD32(race + 4));
+            if (ph.froze) { c->ecx = race + 8; rt_guest_call(c, 0x422460, 0, NULL); }
+        }
+        c->ecx = race;
+    }
+    F_411970_gen(c);
+}
+void F_422460_gen(CPU *c);
+void F_422460(CPU *c) {
+    if (g_ph_on && RD32(c->ecx + 8) + 0x100 == ph.cam) {
+        float p[3], r[3][3];
+        if (!ph.froze) ph_rider(RD32(ph.race + 4), ph.t);
+        ph_pose(ph.az, ph.el, p, r);
+        if (ph.moved || !ph.froze) for (int i = 0; i < 3; i++) {
+            pf(ph.cam + 4 * i, p[i]);
+            for (int j = 0; j < 3; j++) pf(ph.cam + 0x10 + 0x10 * i + 4 * j, r[i][j]);
+        }
+    }
+    F_422460_gen(c);
+}
+/* 0x41faf0 (thiscall, sem args): textos do tutorial por cima da corrida */
+void F_41faf0_gen(CPU *c);
+void F_41faf0(CPU *c) {
+    if (g_ph_on) { c->esp += 4; return; }
+    F_41faf0_gen(c);
+}
+
 /* Falas do narrador (voz.c). fmodex, stdcall:
    0x304049d System::createSound(sistema, nome, modo, exinfo, Sound **saída): guarda quais
    sons são o arquivo de falas; exinfo+0x1c = fala com que o arquivo já abre.

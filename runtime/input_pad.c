@@ -62,7 +62,9 @@ static SDL_GameController *pad;
 /* 1 = quadros de redesenho com o menu lateral aberto: o controle está mexendo
    no menu, então o jogo não pode ver nada apertado */
 extern volatile int g_menu_step __attribute__((weak));
-static int menu_step(void) { return &g_menu_step && g_menu_step; }
+int rt_photo_on(void) __attribute__((weak));
+/* menu lateral aberto ou modo foto: nada do controle vai para o jogo */
+static int menu_step(void) { return (&g_menu_step && g_menu_step) || (rt_photo_on && rt_photo_on()); }
 
 /* controle de toque (app Android, TouchControls.java): botões no formato
    XInput (B_*), analógico esquerdo no sentido do SDL (y para baixo positivo)
@@ -159,6 +161,13 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIE
     /* apresentação da pista e do piloto (0 a 2): botões de menu, porque o A pula o vídeo */
     return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused();
 }
+/* modo foto (overrides.c): dx e dy em alturas de tela */
+void rt_photo_set(int on);
+void rt_photo_drag(float dx, float dy);
+int rt_photo_state(void);
+JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhoto(JNIEnv *e, jclass c, jboolean on) { (void)e; (void)c; rt_photo_set(on); }
+JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoDrag(JNIEnv *e, jclass c, jfloat dx, jfloat dy) { (void)e; (void)c; rt_photo_drag(dx, dy); }
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoState(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_photo_state(); }
 int rt_skip_prompt(void);
 int rt_video_now(void);
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeVideo(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_video_now(); }

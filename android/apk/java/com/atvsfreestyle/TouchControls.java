@@ -63,7 +63,7 @@ public class TouchControls extends ViewGroup {
     private static final String[] TABS = { "Corrida", "Menus" };
     static final int XBOX = 0, PS = 1, PC = 2;   /* estilo do desenho */
 
-    private static final int STICK = 0, DPAD = 1, FACE = 2, PEDALS = 3, TRICKS = 4, PAUSE = 5, AUTO = 6, KB = 7;
+    private static final int STICK = 0, DPAD = 1, FACE = 2, PEDALS = 3, TRICKS = 4, PAUSE = 5, AUTO = 6, KB = 7, PHOTO = 8;
 
     private static final int DARK = Color.rgb(11, 13, 16), CREAM = SideMenu.C_CREAM, AMBER = SideMenu.C_AMBER,
         GOLD = Color.rgb(255, 200, 58), GREEN = Color.rgb(31, 174, 90),
@@ -104,12 +104,14 @@ public class TouchControls extends ViewGroup {
         new Btn("menu_y", "Y", FACE, B_Y, R(1215), 163, 36, 36) };
     private final Btn kb = new Btn("teclado", "teclado", KB, 0, R(1050), 160, 30, 30);
 
+    private final Btn photo = new Btn("foto", "modo foto", PHOTO, 0, 27.5f, 579, 21, 21);   /* canto de baixo, à esquerda do tempo de volta do jogo */
+
     private final Btn[][] screens = {
-        { stick, pedals, tricks, pause, auto },
+        { stick, pedals, tricks, pause, auto, photo },
         { dpad, mFace[0], mFace[1], mFace[2], mFace[3], kb } };
     private final List<Btn> all = new ArrayList<>();
     /* conjuntos que mudam de tamanho juntos */
-    private final Btn[][] groups = { { pause, auto }, { pedals }, { tricks }, mFace, { stick }, { dpad }, { kb } };
+    private final Btn[][] groups = { { pause, auto }, { photo }, { pedals }, { tricks }, mFace, { stick }, { dpad }, { kb } };
 
     /* barra de manobras: A, B, Y e estrela, em u a partir do centro da barra */
     private static final int[] T_MASK = { B_A, B_B, B_Y, B_LB | B_RB };
@@ -122,6 +124,7 @@ public class TouchControls extends ViewGroup {
     interface Host {
         void onEditDone();
         void onKeyboard();
+        void onPhoto();
     }
 
     private final SharedPreferences prefs;
@@ -369,6 +372,31 @@ public class TouchControls extends ViewGroup {
     /* a opacidade escolhida vale 1,0 no padrão (75%) e cresce ou some a partir daí */
     private float op(float base) { return Math.min(1, base * alpha / 0.75f); }
 
+    /* câmera do modo foto; r = raio do botão. O menu lateral usa o mesmo desenho */
+    static void photoButton(Canvas c, float x, float y, float r, boolean on) {
+        ball(c, x, y, r, on, GRAY, 1);
+        camera(c, x, y, r, Color.WHITE);
+    }
+    private static final Path CAM = new Path();
+    private static void camera(Canvas c, float x, float y, float r, int col) {
+        if (CAM.isEmpty()) {
+            CAM.setFillType(Path.FillType.EVEN_ODD);
+            Path q = new Path();
+            q.addRoundRect(-0.54f, -0.30f, 0.54f, 0.42f, 0.11f, 0.11f, Path.Direction.CW);
+            Path h = new Path();
+            h.moveTo(-0.27f, -0.24f); h.lineTo(-0.16f, -0.46f); h.lineTo(0.16f, -0.46f); h.lineTo(0.27f, -0.24f); h.close();
+            q.op(h, Path.Op.UNION);
+            CAM.addPath(q);
+            CAM.addCircle(0, 0.06f, 0.26f, Path.Direction.CW);
+            CAM.addCircle(0, 0.06f, 0.16f, Path.Direction.CW);
+        }
+        Paint q = GP;
+        q.setStyle(Paint.Style.FILL); q.setColor(col);
+        c.save(); c.translate(x, y); c.scale(r, r); c.drawPath(CAM, q); c.restore();
+    }
+    /* o ponto está no botão de câmera? A faixa da borda esquerda, que abre o menu, deixa passar */
+    boolean photoAt(float x, float y) { return getVisibility() == VISIBLE && !editing && cur == CORRIDA && hit(photo, x, y); }
+
     private void draw(Canvas c, Btn b) {
         float r = hw(b), x = b.cx, y = b.cy;
         switch (b.kind) {
@@ -385,6 +413,11 @@ public class TouchControls extends ViewGroup {
                 rf.set(x - 9 * k, y - 11 * k, x - 3 * k, y + 11 * k); c.drawRoundRect(rf, 2 * k, 2 * k, p);
                 rf.set(x + 3 * k, y - 11 * k, x + 9 * k, y + 11 * k); c.drawRoundRect(rf, 2 * k, 2 * k, p);
                 break; }
+            case PHOTO:
+                if (style != PC) ball(c, x, y, r, b.down, GRAY, op(1));
+                else disc(c, x, y, r, DARK, op(b.down ? 0.9f : 0.62f), Color.WHITE, op(0.75f), 2);
+                camera(c, x, y, r, al(Color.WHITE, op(1)));
+                break;
             case AUTO: {
                 if (style != PC) {   /* ligado: aro e letras verdes */
                     plate(c, x, y, 2 * hw(b), 2 * hh(b), hh(b), autoOn, GXB[0]);
@@ -728,7 +761,8 @@ public class TouchControls extends ViewGroup {
         if (frozen) return true;
         int act = e.getActionMasked(), idx = e.getActionIndex();
         touching = act != MotionEvent.ACTION_UP && act != MotionEvent.ACTION_CANCEL;
-        if (act == MotionEvent.ACTION_DOWN) { waking = away && cur == MENUS; if (waking) buzz(); }
+        /* câmera escondida: o toque no canto só traz os botões, para não congelar a corrida sem querer */
+        if (act == MotionEvent.ACTION_DOWN) { waking = away && (cur == MENUS || find(cur, e.getX(), e.getY()) == photo); if (waking) buzz(); }
         wake();
         if (waking) { if (!touching) waking = false; return true; }
         switch (act) {
@@ -805,6 +839,7 @@ public class TouchControls extends ViewGroup {
                 lastVis = -1;
                 break;
             case KB: if (host != null) post(() -> host.onKeyboard()); break;
+            case PHOTO: if (host != null) post(() -> host.onPhoto()); break;
             default: break;
         }
         if (b.kind == PEDALS || b.kind == TRICKS) { px0[id] = x; py0[id] = y; } else latch(b.mask);

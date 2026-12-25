@@ -35,6 +35,7 @@ final class SideMenu {
     interface Host {
         void close();
         void quit();
+        void photo();                 /* modo foto (só aparece durante a corrida) */
         void editTouch();
         void changed(String key);     /* uma opção mudou: a atividade aplica na hora */
         void extra(String what);      /* update, bug, credits, driver_import */
@@ -111,8 +112,12 @@ final class SideMenu {
     }
 
     /* ---------- ao abrir ---------- */
-    void onOpen() {
-        open = null; focusKey = ROWS[0][0];
+    private boolean race;                   /* há corrida para fotografar */
+    private static final String FOTO = "foto";
+    void onOpen(boolean race) {
+        this.race = race;
+        /* na corrida o menu abre com a câmera escolhida: Select e A já entram no modo foto */
+        open = null; focusKey = race ? FOTO : ROWS[0][0];
         rebuild();
         scroll.scrollTo(0, 0);
     }
@@ -144,7 +149,20 @@ final class SideMenu {
             t.setScaleType(ImageView.ScaleType.FIT_XY);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(tb.getWidth()), px(tb.getHeight()));
             lp.leftMargin = px(X + 30); lp.topMargin = px(20); lp.bottomMargin = px(14);
-            list.addView(t, lp);
+            LinearLayout top = new LinearLayout(ctx);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.addView(t, lp);
+            if (race) {   /* vão entre o título e a borda da terra: não empurra nenhuma linha */
+                View p = new Photo(ctx);
+                p.setTag(FOTO); p.setClickable(true); p.setContentDescription("Modo foto");
+                p.setOnClickListener(v -> host.photo());
+                int h = px(20) + px(tb.getHeight()) + px(14);
+                LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(112), h);
+                pl.leftMargin = px(4);
+                top.addView(p, pl);
+                addRow(p);
+            }
+            list.addView(top);
         }
         for (String[] r : ROWS) {
             header(r[0], r[1], r[2]);
@@ -508,12 +526,14 @@ final class SideMenu {
         if (scrollTo) ensureVisible(v);
     }
     private static boolean isHeader(View v) {
+        if (v instanceof Photo) return false;
         if (!(v instanceof LinearLayout) || ((LinearLayout) v).getChildCount() == 0) return false;
         View k = ((LinearLayout) v).getChildAt(0);
         return k instanceof TextView && "❯".contentEquals(((TextView) k).getText());
     }
     private void mark(View v, boolean on) {
-        if (isHeader(v)) {
+        if (v instanceof Photo) { ((Photo) v).on = on; v.invalidate(); }
+        else if (isHeader(v)) {
             ((LinearLayout) v).getChildAt(0).setVisibility(on ? View.VISIBLE : View.INVISIBLE);
             v.setBackground(on && strip != null ? new StripDrawable(strip) : null);
         } else if (on) {
@@ -542,6 +562,7 @@ final class SideMenu {
         View cur = nav.get(row).get(col);
         boolean head = isHeader(cur);
         if (dy != 0) { if (head) wantCol = 0; focus(row + dy, wantCol, true); return; }
+        if (cur instanceof Photo) return;
         String key = head ? keyOf(focusKey) : null;
         if (dx > 0) {
             if (head) {
@@ -593,6 +614,18 @@ final class SideMenu {
     /* ---------- desenhos ---------- */
     private static void shadow(Paint p, float s) { p.setShadowLayer(3 * s, 3 * s, 3 * s, Color.argb(200, 0, 0, 0)); }
 
+    /* botão do modo foto, ao lado do título; escolhido pelo controle, ganha um aro âmbar */
+    private static final class Photo extends View {
+        boolean on; private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Photo(Context c) { super(c); }
+        @Override protected void onDraw(Canvas c) {
+            float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) * 0.84f;
+            TouchControls.photoButton(c, x, y, r, isPressed());
+            pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(r * 0.1f); pt.setColor(on ? C_AMBER : Color.argb(120, 240, 228, 206));
+            c.drawCircle(x, y, r * 1.06f, pt);
+        }
+        @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
+    }
     /* seta do título: direita = fechada, baixo = aberta */
     private final class Arrow extends View {
         private final boolean down; private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);

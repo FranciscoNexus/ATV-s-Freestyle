@@ -133,6 +133,7 @@ public class MainActivity extends SDLActivity {
             touch.setHost(new TouchControls.Host() {
                 @Override public void onEditDone() { onTouchEditDone(); }
                 @Override public void onKeyboard() { showTextEntry(); }
+                @Override public void onPhoto() { startPhoto(); }
             });
             touch.setStyle(padStyleEffective());
             logPads();
@@ -170,6 +171,8 @@ public class MainActivity extends SDLActivity {
             skipIcon.setVisibility(View.GONE);
             addContentView(skipIcon, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ui.postDelayed(skipPoll, 1000);
+            photo = new PhotoMode(this);
+            addContentView(photo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             buildMenu();
         } catch (Exception e) { }
     }
@@ -192,7 +195,7 @@ public class MainActivity extends SDLActivity {
         v.setOnTouchListener(new View.OnTouchListener() {
             float x0;
             @Override public boolean onTouch(View view, MotionEvent e) {
-                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { x0 = e.getRawX(); return true; }
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { x0 = e.getRawX(); return touch == null || !touch.photoAt(e.getX() + view.getLeft(), e.getY() + view.getTop()); }
                 if (e.getActionMasked() == MotionEvent.ACTION_MOVE && !menuOpen && e.getRawX() - x0 > 40 * dp) { openMenu(); return true; }
                 return true;
             }
@@ -253,6 +256,7 @@ public class MainActivity extends SDLActivity {
         side = new SideMenu(this, prefs, screenH(), new SideMenu.Host() {
             @Override public void close() { closeMenu(); }
             @Override public void quit() { MainActivity.this.quit(); }
+            @Override public void photo() { startPhoto(); }
             @Override public void editTouch() { MainActivity.this.editTouch(); }
             @Override public void changed(String key) { optionChanged(key); }
             @Override public void extra(String what) { extraAction(what); }
@@ -489,6 +493,51 @@ public class MainActivity extends SDLActivity {
        aqui desenhamos "Aperte (B) para pular" inteiro, com o botão do controle (B
        ou ○) recortado da imagem circle_buttons do próprio jogo (Common.textures,
        128x64, 32 bits). No tutorial ele fica logo acima da caixa da legenda. No estilo PC vale o texto original do jogo. */
+    /* ---------- modo foto ----------
+       Entra pelo botão de câmera da tela ou pelo do menu lateral; sai pelo voltar do
+       Android (sem abrir o menu) ou pelo B do controle. */
+    private PhotoMode photo;
+    private boolean photoOn, photoB, photoTouch, photoSeen;   /* B apertado dentro do modo; botões de toque estavam na tela */
+    private long photoT;
+    private static boolean racing() { try { return TouchControls.nativeRaceState() == 1; } catch (Throwable e) { return false; } }
+    private void startPhoto() {
+        if (photo == null || photoOn || !menuOpen && !racing() || touch != null && touch.isEditing()) return;
+        photoTouch = menuOpen ? touchBefore : touch != null && touch.getVisibility() == View.VISIBLE;
+        photoOn = true; photoB = photoSeen = false; photoT = android.os.SystemClock.uptimeMillis();
+        try { PhotoMode.nativePhoto(true); } catch (Throwable e) { photoOn = false; return; }
+        if (menuOpen) closeMenu();
+        if (touch != null) { touch.setFrozen(true); touch.setVisibility(View.GONE); }
+        if (hud != null) hud.setVisibility(View.GONE);
+        if (heat != null) heat.setVisibility(View.GONE);
+        if (skipIcon != null) skipIcon.setVisibility(View.GONE);
+        photo.open();
+        ui.removeCallbacks(photoPoll); ui.postDelayed(photoPoll, 100);
+        jlog("modo foto: entrou");
+    }
+    private void endPhoto(String why) {
+        if (!photoOn) return;
+        photoOn = false;
+        ui.removeCallbacks(photoPoll);
+        try { PhotoMode.nativePhoto(false); } catch (Throwable e) { }
+        photo.close();
+        hudBack();
+        if (touch != null) { touch.setFrozen(false); touch.setVisibility(photoTouch && touchWanted() ? View.VISIBLE : View.GONE); }
+        jlog("modo foto: saiu (" + why + ")");
+    }
+    /* o jogo recusou o pedido ou a corrida acabou (online ela não para) */
+    private final Runnable photoPoll = new Runnable() {
+        @Override public void run() {
+            if (!photoOn) return;
+            int st = 2;
+            try { st = PhotoMode.nativePhotoState(); } catch (Throwable e) { }
+            /* 3 s seguidos sem quadros de corrida, com o app na frente: ao voltar de outro app o jogo ainda está acordando */
+            if (st == 2 || !hasWindowFocus()) photoT = android.os.SystemClock.uptimeMillis();
+            else if (android.os.SystemClock.uptimeMillis() - photoT > (st == 0 && !photoSeen ? 300 : 3000)) { endPhoto("o jogo encerrou"); return; }
+            photoSeen |= st == 2;
+            ui.postDelayed(this, 200);
+        }
+    };
+
     private SkipView skipIcon;
     private String skipStyle;
     private int skipShown;
@@ -572,7 +621,7 @@ public class MainActivity extends SDLActivity {
         @Override public void run() {
             try {
                 String st = padStyleEffective();
-                int want = menuOpen || st.equals("pc") ? 0 : TouchControls.nativeSkipPrompt();
+                int want = menuOpen || photoOn || st.equals("pc") ? 0 : TouchControls.nativeSkipPrompt();
                 if (want != skipShown || want != 0 && !st.equals(skipStyle)) {
                     if (want != 0 && !st.equals(skipStyle)) {
                         skipIcon.btn = loadButton(st);
@@ -646,7 +695,7 @@ public class MainActivity extends SDLActivity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (touch != null && touchWanted() && touch.getVisibility() != View.VISIBLE
-            && e.getActionMasked() == MotionEvent.ACTION_DOWN && !menuOpen) { touch.setVisibility(View.VISIBLE); jlog("comando: toque (botões de volta)"); }
+            && e.getActionMasked() == MotionEvent.ACTION_DOWN && !menuOpen && !photoOn) { touch.setVisibility(View.VISIBLE); jlog("comando: toque (botões de volta)"); }
         return super.dispatchTouchEvent(e);
     }
     static native void nativeSetShadowBoost(float k);
@@ -777,7 +826,7 @@ public class MainActivity extends SDLActivity {
         return autoStyle;
     }
     private void openMenu() {
-        if (side == null || menuOpen || (touch != null && touch.isEditing())) return;
+        if (side == null || menuOpen || photoOn || (touch != null && touch.isEditing())) return;
         menuOpen = true;
         if (touch != null) { touchBefore = touch.getVisibility() == View.VISIBLE; touch.setFrozen(true); touch.setVisibility(View.GONE); }
         try { nativeSetMenu(true); } catch (Throwable e) { }
@@ -793,7 +842,7 @@ public class MainActivity extends SDLActivity {
         /* sem animação: aberto pelo controle (fora do modo de toque), a animação
            de entrada parava no primeiro quadro no HyperOS e o menu ficava
            escondido na borda (vídeos da 0.38 e 0.39). Agora aparece direto. */
-        side.onOpen();
+        side.onOpen(racing());
         side.root.bringToFront();
         side.root.setVisibility(View.VISIBLE);
         side.root.requestLayout();
@@ -849,6 +898,13 @@ public class MainActivity extends SDLActivity {
         if (down && e.getDeviceId() != padInUse && KeyEvent.isGamepadButton(k) && fromPad(e)) { padInUse = e.getDeviceId(); padWatch.check(); }
         if (touch != null && touch.isEditing() && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
         if (dialog != null) { dialog.key(k, down, e.getRepeatCount()); return true; }
+        if (photoOn) {
+            if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) { if (down && e.getRepeatCount() == 0) endPhoto("voltar"); return true; }
+            if (k == KeyEvent.KEYCODE_BUTTON_SELECT) return true;
+            /* sai ao soltar o B, para ele não valer também na corrida */
+            if (k == KeyEvent.KEYCODE_BUTTON_B) { if (down) { photoB = true; return true; } boolean r = super.dispatchKeyEvent(e); if (photoB) endPhoto("B"); return r; }
+            return super.dispatchKeyEvent(e);   /* o que for solto aqui tem de chegar ao controle do jogo */
+        }
         if (k == KeyEvent.KEYCODE_BUTTON_SELECT || k == KeyEvent.KEYCODE_BACK) {
             android.view.InputDevice d = e.getDevice();
             boolean pad = k == KeyEvent.KEYCODE_BUTTON_SELECT;
@@ -902,6 +958,7 @@ public class MainActivity extends SDLActivity {
     public void onBackPressed() {
         if (touch != null && touch.isEditing()) return;
         if (dialog != null) { dialog.close(false); return; }
+        if (photoOn) { endPhoto("voltar"); return; }
         if (menuOpen) closeMenu(); else openMenu();
     }
 }
