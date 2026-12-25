@@ -627,7 +627,7 @@ public class TouchControls extends ViewGroup {
     }
 
     /* nitro em cima, acelerador no meio, freio embaixo; com AUTO só nitro e freio */
-    static int VAR = 0;   /* 0 = só a chama (atual); 1 = lado a lado e 2 = no canto aguardam aprovação */
+    static int VAR = 0;   /* 0 = só a chama (atual); 1 = botão dentro da chama, aguarda aprovação */
     private void drawPedals(Canvas c, Btn b) {
         float k = k(b), x = b.cx;
         bar(c, b);
@@ -638,12 +638,9 @@ public class TouchControls extends ViewGroup {
         /* a chama divide o espaço com o botão do nitro no controle, o que os tutoriais mandam apertar */
         if (pc) flame(c, x, ny - nr * 0.18f, nr / 38, n ? Color.WHITE : XBC[2]);
         else if (VAR == 0) flame(c, x, ny, nr / 30, n ? Color.WHITE : FIRE);
-        else if (VAR == 1) {
-            flame(c, x - nr * 0.4f, ny, nr / 42, n ? Color.WHITE : FIRE);
-            gameButton(c, B_X, style == PS, x + nr * 0.38f, ny + nr * 0.04f, nr * 0.4f, false, op(1));
-        } else {
-            flame(c, x, ny, nr / 30, n ? Color.WHITE : FIRE);
-            gameButton(c, B_X, style == PS, x + nr * 0.8f, ny + nr * 0.66f, nr * 0.48f, false, op(1));
+        else {
+            flame(c, x, ny - nr * 0.02f, nr / 25.5f, n ? Color.WHITE : FIRE);
+            gameButton(c, B_X, style == PS, x, ny + nr * 0.33f, nr * 0.42f, false, op(1));
         }
         if (pc) tag(c, "Espaço", x, ny + nr * 0.95f, 33 * k, 12 * k, 15.5f * k, 1);
         float by = b.cy + (autoOn ? 72.5f : 117.5f) * k, bw = (autoOn ? 100 : 96) * k, bh = (autoOn ? 150 : 74) * k;
