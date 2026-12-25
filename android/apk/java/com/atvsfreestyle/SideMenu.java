@@ -435,6 +435,10 @@ final class SideMenu {
                 note("Menus, dicas e mensagens do jogo em português do Brasil.");
                 toggle("textos_pt", true, null);
                 gap(12);
+                sub("Legendas em vídeos");
+                note("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.");
+                toggle("legenda_video", false, null);
+                gap(12);
                 sub("Dublagem");
                 note("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.");
                 if (MainActivity.dubOffset(ctx) >= 0) toggle("dublagem", true, null);

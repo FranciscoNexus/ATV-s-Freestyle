@@ -843,6 +843,7 @@ extern "C" void atv_dxvk_set_pacing(int on);
 extern "C" void rt_set_unlock(int on);
 extern "C" void rt_texts_set(int on);
 extern "C" void rt_voz_set(int on);
+extern "C" void rt_leg_video_set(int on);
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeRedraw(JNIEnv *, jclass) { g_redraw_req = 1; }
 /* opções trocadas com o jogo aberto: 0 = assíncrono, 1 = ritmo estável,
    2 = pistas liberadas, 3 = medição do processador, 4 = estilo dos botões,
@@ -856,6 +857,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetO
     case 4: g_restyle_req = 1; break;
     case 5: rt_texts_set(v); break;
     case 6: rt_voz_set(v); break;
+    case 7: rt_leg_video_set(v); break;
     }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_HudOverlay_nativeWarn(JNIEnv *env, jclass, jstring js) {

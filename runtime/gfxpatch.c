@@ -547,6 +547,225 @@ static int patch_dict(const uint8_t *in, size_t n, Buf *out) {
     return hits > 0;
 }
 
+/* ---------- legendas dos vídeos dublados (UI/Overlays) ----------
+   Cada vídeo com narração abre junto uma tela Flash de UI/Overlays. Nas dos
+   tutoriais (Tutorial*.gfx) ela traz a caixa cinza ("Subtitlebar") e os textos
+   TEXT_TUT_VID_*; nas de Race, Sprint, Freestyle e Freeride só o aviso de pular.
+   Opção "Legendas em vídeos" (ATV_LEGENDA_VIDEO, menu lateral):
+   desligada: os clipes da caixa e dos textos ficam vazios, com o mesmo número de
+   quadros, e as animações e desenhos de botões continuam como são;
+   ligada: a tela dos tutoriais é a original, e as outras ganham a mesma caixa e
+   os textos abaixo, na fonte do jogo, no tempo da narração (só com os textos do
+   jogo em português). A opção vale a partir do próximo vídeo. */
+static volatile int leg_video = -1;
+int rt_leg_video_on(void) {
+    if (leg_video < 0) { const char *e = getenv("ATV_LEGENDA_VIDEO"); leg_video = e && *e == '1'; }
+    return leg_video;
+}
+void rt_leg_video_set(int on) { leg_video = on != 0; diag("textos", "legendas em vídeos: %s", on ? "ligadas" : "desligadas"); }
+
+typedef struct { const char *arq; float t; const char *txt; } Leg;   /* t = começo da fala, em s */
+static const Leg LEGS[] = {
+    {"Race", 2.20f, "Parece que você está pronto para corridas de verdade."},
+    {"Race", 10.84f, "Vá logo para a pista e acelere contra quinze adversários."},
+    {"Race", 19.34f, "O objetivo é simples: cruze a linha antes dos outros pilotos."},
+    {"Race", 23.58f, "Para acompanhar os líderes, faça manobras sempre que der e ganhe o máximo de energia."},
+    {"Race", 30.96f, "Assim você capricha no nitro e deixa o pelotão para trás!"},
+    {"Race", 35.44f, "Fique de olho nos atalhos. Eles nem sempre são óbvios, e às vezes é preciso saltar mais alto para alcançá-los."},
+    {"Race", 42.60f, NULL},
+    {"Sprint", 0.88f, "Quer uma dose rápida de corrida? Então veio ao lugar certo."},
+    {"Sprint", 8.38f, "Nestas pistas planas e travadas, você ganha segundos acertando o melhor traçado e aproveitando ao máximo a aderência nas curvas."},
+    {"Sprint", 19.40f, "Aproveite bem os saltos, porque eles são poucos."},
+    {"Sprint", 25.70f, "Não existe corrida de quadriciclo mais intensa que esta. Não alivie, e fique de olho nos adversários, porque eles vão tentar te fechar!"},
+    {"Sprint", 35.00f, NULL},
+    {"Freestyle", 3.82f, "No Freestyle, o negócio é fazer o máximo de pontos antes que a gasolina acabe."},
+    {"Freestyle", 12.08f, "Acerte uma manobra e ganhe gasolina. Quanto mais insana, mais o tanque enche."},
+    {"Freestyle", 20.48f, "Só não vá cair, senão não ganha nada."},
+    {"Freestyle", 25.26f, "Fique de olho nos itens, porque eles dão vantagem. Não existe item ruim, então pegue todos!"},
+    {"Freestyle", 33.04f, "Enchemos a pista de rampas incríveis. Use todas e voe o mais alto que puder."},
+    {"Freestyle", 40.10f, "Lembre-se: no Freestyle, o que vale são os pontos. Entre lá e mostre do que você é capaz!"},
+    {"Freestyle", 46.70f, NULL},
+    {"Freeride", 0.36f, "Depois de um dia puxado de quadriciclo, você quer um lugar para curtir a paisagem."},
+    {"Freeride", 6.56f, "É para isso que existe o Freeride."},
+    {"Freeride", 9.86f, "A pista é toda sua, sem limite de caminho ou direção."},
+    {"Freeride", 14.68f, "Ideal para treinar trajetos, achar atalhos, aperfeiçoar saltos, ou só curtir com os amigos."},
+    {"Freeride", 22.44f, "E para os mais competitivos, há muitas estatísticas para você se gabar à vontade."},
+    {"Freeride", 29.00f, NULL},
+};
+enum { NLEG = sizeof LEGS / sizeof LEGS[0], LEG_FPS = 60, LEG_IDS = 60040 };
+/* "Race_FE_xbox.gfx" -> "Race"; NULL quando a tela não é de um desses vídeos */
+static const char *leg_name(const char *base) {
+    for (int i = 0; i < NLEG; i++) {
+        size_t l = strlen(LEGS[i].arq);
+        if (!strncasecmp(base, LEGS[i].arq, l) && base[l] == '_') return LEGS[i].arq;
+    }
+    return NULL;
+}
+static size_t swf_hdr(const uint8_t *in, size_t n) { return n < 40 || memcmp(in, "GFX", 3) ? 0 : 8 + (5 + 4 * (in[8] >> 3) + 7) / 8 + 4; }
+static int stage_h(const uint8_t *in) {   /* retângulo do cabeçalho: 5 bits de tamanho e xmin, xmax, ymin, ymax */
+    int nb = in[8] >> 3, v = 0;
+    for (int i = 5 + 3 * nb; i < 5 + 4 * nb; i++) v = v << 1 | (in[8 + i / 8] >> (7 - i % 8) & 1);
+    return v;
+}
+static int leg_bar_bmp(const uint8_t *in, size_t n, size_t hdr) {
+    Tag t = { in, hdr, n };
+    while (next_tag(&t) && t.code)
+        if (t.code == 1001 && t.len > 24 && memmem(in + t.body, t.len, "Subtitlebar", 11)) return in[t.body] | in[t.body + 1] << 8;
+    return -1;
+}
+/* algum quadro do clipe coloca um dos objetos marcados em alvo? */
+static int sprite_places(const uint8_t *in, const Tag *t, const uint8_t *alvo) {
+    Tag u = { in, t->body + 4, t->body + t->len };
+    while (next_tag(&u)) {
+        size_t k = u.code == 26 ? 3 : u.code == 70 ? 4 : 0;
+        if (k && u.len >= k + 2 && (in[u.body] & 2) && alvo[in[u.body + k] | in[u.body + k + 1] << 8]) return 1;
+    }
+    return 0;
+}
+static int leg_strip(const uint8_t *in, size_t n, Buf *out) {
+    size_t hdr = swf_hdr(in, n);
+    int bmp = hdr ? leg_bar_bmp(in, n, hdr) : -1, k = 0;
+    if (!hdr) return 0;
+    uint8_t *alvo = calloc(1, 65536);
+    if (!alvo) return 0;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n };
+    while (next_tag(&t)) {
+        const uint8_t *b = in + t.body;
+        int id = t.len > 1 ? b[0] | b[1] << 8 : 0;
+        if (t.code == 37 && memmem(b, t.len, "TEXT_TUT_VID_", 13)) alvo[id] = 1;
+        if (t.code == 2 && bmp >= 0 && t.len < 128) {
+            /* preenchimento com a imagem da caixa: tipo 0x43, número da imagem, matriz com escala */
+            uint8_t f[4] = { 0x43, bmp & 255, bmp >> 8, 0xd9 };
+            if (memmem(b + 2, t.len - 2, f, 4)) alvo[id] = 1;
+        }
+        if (t.code == 39 && t.len > 4 && sprite_places(in, &t, alvo)) {
+            Buf s = {0};
+            bput(&s, b, 4);
+            Tag u = { in, t.body + 4, t.body + t.len };
+            while (next_tag(&u)) if (u.code != 26 && u.code != 70 && u.code != 28) bput(&s, in + u.hdr, u.body + u.len - u.hdr);
+            btag(out, 39, &s); free(s.b); k++;
+        } else bput(out, in + t.hdr, t.body + t.len - t.hdr);
+        if (!t.code) break;
+    }
+    free(alvo);
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return k >= 2;   /* a caixa e os textos */
+}
+static int sbits(int v) { int n = 1; while (v < -(1 << (n - 1)) || v >= 1 << (n - 1)) n++; return n; }
+static void bmove(Buf *o, int x, int y) {   /* matriz só com posição, em twips */
+    BW w = { o, 0, 0 }; int a = sbits(x), b = sbits(y), n = a > b ? a : b;
+    bw(&w, 0, 2); bw(&w, n, 5); bw(&w, (uint32_t)x & ((1u << n) - 1), n); bw(&w, (uint32_t)y & ((1u << n) - 1), n); bwflush(&w);
+}
+/* PlaceObject2: id >= 0 coloca, id < 0 move o que está na camada; alfa de 0 a 256 */
+static void leg_place(Buf *o, int depth, int id, int x, int y, int alfa) {
+    Buf p = {0}; BW w = { &p, 0, 0 };
+    b8(&p, (id >= 0 ? 2 : 1) | 4 | 8); b16(&p, depth); if (id >= 0) b16(&p, id);
+    bmove(&p, x, y);
+    bw(&w, 1, 2); bw(&w, 10, 4); bw(&w, 256, 10); bw(&w, 256, 10); bw(&w, 256, 10); bw(&w, alfa, 10); bwflush(&w);
+    btag(o, 26, &p); free(p.b);
+}
+static void leg_remove(Buf *o, int depth) { Buf r = {0}; b16(&r, depth); btag(o, 28, &r); free(r.b); }
+/* mesmas medidas da legenda dos tutoriais: caixa de 1024x238 centrada, com o
+   topo em 326,9 e 179/256 de opacidade; texto de 989x114, letra de 23 px */
+enum { BAR_W = 20484, BAR_H = 4752, BAR_X = -10242, BAR_Y = 6538, BAR_OUT = 10922, BAR_A = 179, TXT_X = -9878, TXT_Y = 7881, BAR_FR = 24, TXT_FR = 8 };
+static void leg_bar(Buf *o, int id, int bmp) {
+    Buf s = {0}; BW w = { &s, 0, 0 };
+    b16(&s, id);
+    bw(&w, 16, 5); bw(&w, 0, 16); bw(&w, BAR_W, 16); bw(&w, 0, 16); bw(&w, BAR_H, 16); bwflush(&w);
+    b8(&s, 1); b8(&s, 0x43); b16(&s, bmp);
+    bw(&w, 1, 1); bw(&w, 22, 5); bw(&w, BAR_W * 64, 22); bw(&w, BAR_H * 256, 22);   /* 1024x256 px na caixa toda */
+    bw(&w, 0, 1); bw(&w, 0, 5); bwflush(&w);
+    b8(&s, 0);
+    bw(&w, 1, 4); bw(&w, 0, 4);
+    bw(&w, 0, 4); bw(&w, 1, 1); bw(&w, 1, 1); bw(&w, 1, 5); bw(&w, 0, 2); bw(&w, 1, 1);
+    static const int ed[4][2] = { {BAR_W, 0}, {0, BAR_H}, {-BAR_W, 0}, {0, -BAR_H} };
+    for (int i = 0; i < 4; i++) {
+        bw(&w, 3, 2); bw(&w, 14, 4); bw(&w, 0, 1); bw(&w, ed[i][0] == 0, 1);
+        bw(&w, (uint32_t)(ed[i][0] + ed[i][1]) & 0xffff, 16);
+    }
+    bw(&w, 0, 6); bwflush(&w);
+    btag(o, 2, &s); free(s.b);
+}
+static void leg_text(Buf *o, int id, int font, const char *txt) {
+    Buf s = {0}; BW w = { &s, 0, 0 };
+    b16(&s, id);
+    bw(&w, 16, 5); bw(&w, (uint32_t)-40 & 0xffff, 16); bw(&w, 19739, 16); bw(&w, (uint32_t)-40 & 0xffff, 16); bw(&w, 2242, 16); bwflush(&w);
+    b8(&s, 0xed); b8(&s, 0x21); b16(&s, font); b16(&s, 460); b32(&s, 0xffffffff);
+    b8(&s, 2); b16(&s, 0); b16(&s, 0); b16(&s, 0); b16(&s, 140);   /* centrado */
+    b8(&s, 0);
+    bput(&s, txt, strlen(txt) + 1);
+    btag(o, 37, &s); free(s.b);
+    /* clipe do texto, com a mesma sombra da legenda original */
+    static const uint8_t sombra[] = { 1, 0, 0, 0, 0, 0xff, 0, 0, 3, 0, 0, 0, 3, 0, 0x0f, 0xc9, 0, 0, 0, 0, 0, 0, 0, 3, 0x22 };
+    Buf c = {0}, p = {0};
+    b16(&c, id + 1); b16(&c, 1);
+    b8(&p, 6); b8(&p, 1); b16(&p, 1); b16(&p, id); bmove(&p, 0, 0); bput(&p, sombra, sizeof sombra);
+    btag(&c, 70, &p); b16(&c, 1 << 6); b16(&c, 0);
+    btag(o, 39, &c); free(p.b); free(c.b);
+}
+static int leg_add(const uint8_t *in, size_t n, const char *nome, Buf *out) {
+    size_t hdr = swf_hdr(in, n);
+    int bmp = hdr ? leg_bar_bmp(in, n, hdr) : -1, font = -1, pronto = 0;
+    if (bmp < 0) return 0;
+    Tag t = { in, hdr, n };
+    while (next_tag(&t) && t.code)
+        if (t.code == 71) {
+            const uint8_t *q = memmem(in + t.body, t.len, "$EtelkaMediumPro", 17);
+            if (q && q - (in + t.body) >= 2) font = q[-2] | q[-1] << 8;
+        }
+    if (font < 0) return 0;
+    int alt = stage_h(in), raiz = -1;   /* altura do palco, em twips; camada do aviso de pular */
+    if (alt < 7200 || alt > 19200) return 0;
+    bput(out, in, hdr);
+    t = (Tag){ in, hdr, n };
+    while (next_tag(&t)) {
+        if (t.code == 26 && t.len > 3) raiz = in[t.body + 1] | in[t.body + 2] << 8;
+        if (t.code == 1 && !pronto) {   /* antes de mostrar o único quadro da raiz */
+            leg_bar(out, LEG_IDS, bmp);
+            Buf s = {0}; int fr = 0, nf = 62 * LEG_FPS, ult = -1, k = 0;
+            for (int i = 0; i < NLEG; i++) if (!strcmp(LEGS[i].arq, nome) && LEGS[i].txt) leg_text(out, LEG_IDS + 1 + 2 * i, font, LEGS[i].txt);
+            b16(&s, LEG_IDS + 1 + 2 * NLEG); b16(&s, nf);
+            int de[16], qual[16], m = 0;
+            for (int i = 0; i < NLEG && m < 16; i++) if (!strcmp(LEGS[i].arq, nome)) { de[m] = (int)(LEGS[i].t * LEG_FPS + 0.5f) - 6; qual[m++] = i; }
+            int fim = de[m - 1], ini = de[0] - BAR_FR > 0 ? de[0] - BAR_FR : 0;
+            for (; fr < nf; fr++) {
+                if (fr >= ini && fr <= ini + BAR_FR) {
+                    float u = 1.f - (float)(fr - ini) / BAR_FR;
+                    leg_place(&s, 1, fr == ini ? LEG_IDS : -1, BAR_X, BAR_Y + (int)((BAR_OUT - BAR_Y) * u * u), BAR_A);
+                }
+                if (fr >= fim && fr < fim + BAR_FR) {
+                    float u = (float)(fr - fim) / BAR_FR;
+                    leg_place(&s, 1, -1, BAR_X, BAR_Y + (int)((BAR_OUT - BAR_Y) * u * u), BAR_A);
+                }
+                if (fr == fim + BAR_FR) leg_remove(&s, 1);
+                if (k < m && fr == (de[k] > 0 ? de[k] : 0)) {
+                    if (ult >= 0) leg_remove(&s, 2);
+                    ult = LEGS[qual[k]].txt ? fr : -1;
+                    if (ult >= 0) leg_place(&s, 2, LEG_IDS + 2 + 2 * qual[k], TXT_X, TXT_Y, 0);
+                    k++;
+                } else if (ult >= 0 && fr - ult <= TXT_FR) leg_place(&s, 2, -1, TXT_X, TXT_Y, 256 * (fr - ult) / TXT_FR);
+                b16(&s, 1 << 6);
+            }
+            b16(&s, 0);
+            btag(out, 39, &s); free(s.b);
+            Buf p = {0};
+            b8(&p, 6); b16(&p, 900); b16(&p, LEG_IDS + 1 + 2 * NLEG);
+            BW w = { &p, 0, 0 };   /* as medidas são de um palco de 960 px de altura; as telas _ps3 têm 720 */
+            bw(&w, 1, 1); bw(&w, 18, 5); bw(&w, 65536, 18); bw(&w, (uint32_t)(65536LL * alt / 19200), 18);
+            bw(&w, 0, 1); bw(&w, 15, 5); bw(&w, 12800, 15); bw(&w, 7200 * alt / 19200, 15); bwflush(&w);
+            btag(out, 26, &p); free(p.b);
+            /* o aviso de pular do jogo (só no estilo PC) sobe para cima da caixa */
+            if (raiz >= 0) { Buf q = {0}; b8(&q, 5); b16(&q, raiz); bmove(&q, 12800, 7200 - 3300 * alt / 19200); btag(out, 26, &q); free(q.b); }
+            pronto = 1;
+        }
+        bput(out, in + t.hdr, t.body + t.len - t.hdr);
+        if (!t.code) break;
+    }
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return pronto;
+}
+
 /* 1 quando o dicionário carregado é o inglês: o texto de pular vídeo passa a ser
    nosso (rt_prompt_refresh) e o app desenha o aviso da apresentação da corrida */
 volatile int g_skip_gap;
@@ -564,6 +783,13 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     int pt = rt_texts_on();
     if (pt && !strcasecmp(base, "QA_Menu.gfx")) which = 4;
     if (style && bl > 10 && !strcasecmp(base + bl - 10, "_WIN32.dct")) which = 3;
+    /* telas dos vídeos com narração */
+    const char *vid = NULL;
+    if (bl > 4 && !strcasecmp(base + bl - 4, ".gfx") && base - src > 10 && !strncasecmp(base - 10, "/Overlays/", 10)) {
+        vid = leg_name(base);
+        if (!rt_leg_video_on()) which = !strncasecmp(base, "Tutorial", 8) ? 5 : 0;
+        else which = vid && pt ? 6 : 0;
+    }
     if (!which) return 0;
     /* nome no cache: pasta-mãe + nome, para separar Common/Frontend/InGame */
     char tag[256] = "";
@@ -592,6 +818,8 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     if (got == (size_t)ss.st_size && which == 3) ok = patch_dict(in, got, &o);
     if (got == (size_t)ss.st_size && which == 4) ok = patch_qa_menu(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 5) ok = leg_strip(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 6) ok = leg_add(in, got, vid, &o);
     free(in);
     if (ok) {
         char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);

@@ -32,7 +32,7 @@ public class MainActivity extends SDLActivity {
     static native void nativeSetMenu(boolean open);
     static native void nativeRedraw();                    /* redesenha o quadro congelado com a opção nova */
     static native void nativeSetOption(int what, int v);
-    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4, OPT_TEXTS = 5, OPT_DUB = 6;
+    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4, OPT_TEXTS = 5, OPT_DUB = 6, OPT_LEG_VIDEO = 7;
 
     /* o SDL liga o acelerômetro sozinho e a interface acordava a cada leitura
        (~50 por segundo) durante a corrida; o jogo não usa esse sensor */
@@ -84,6 +84,7 @@ public class MainActivity extends SDLActivity {
             copyAsset("pt.bin", pt);
             android.system.Os.setenv("ATV_TEXTS", pt.getAbsolutePath(), true);
             android.system.Os.setenv("ATV_TEXTS_ON", prefs.getBoolean("textos_pt", true) ? "1" : "0", true);
+            android.system.Os.setenv("ATV_LEGENDA_VIDEO", prefs.getBoolean("legenda_video", false) ? "1" : "0", true);
             /* narrador em português: as falas são lidas direto de dentro do APK, sem ocupar espaço de novo */
             long at = dubOffset(this);
             if (at >= 0) {
@@ -363,6 +364,7 @@ public class MainActivity extends SDLActivity {
                 option(OPT_TEXTS, prefs.getBoolean("textos_pt", true));
                 if (skipIcon != null) { skipIcon.language(prefs.getBoolean("textos_pt", true)); skipIcon.invalidate(); }
                 break;
+            case "legenda_video": option(OPT_LEG_VIDEO, prefs.getBoolean("legenda_video", false)); break;
             case "dublagem": option(OPT_DUB, prefs.getBoolean("dublagem", true)); break;
             case "prof": option(OPT_PROF, prefs.getBoolean("prof", false)); break;
             case "pacing": option(OPT_PACING, prefs.getBoolean("pacing", false)); break;
@@ -494,6 +496,7 @@ public class MainActivity extends SDLActivity {
         android.graphics.Bitmap btn;
         String letter = "B";   /* só se a imagem do jogo não for encontrada */
         int video = 1;
+        boolean legenda;       /* "Legendas em vídeos" ligada */
         private String before = "Press", after = "to skip";
         void language(boolean pt) { before = pt ? "Aperte" : "Press"; after = pt ? "para pular" : "to skip"; }
         private final android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
@@ -507,7 +510,7 @@ public class MainActivity extends SDLActivity {
         @Override protected void onDraw(android.graphics.Canvas cv) {
             int w = getWidth(), h = getHeight();
             if (w <= 0) return;
-            boolean story = video == 2;
+            boolean story = video == 2 && legenda;   /* acima da caixa; sem legenda, no pé da tela */
             float d = w * SKIP_D;
             /* tamanho da letra para o aviso em inglês ocupar a mesma largura do original; o português usa a mesma letra */
             tp.setTextSize(100f);
@@ -575,7 +578,7 @@ public class MainActivity extends SDLActivity {
                         skipIcon.letter = st.equals("ps") ? "O" : "B";
                         skipStyle = st;
                     }
-                    if (want != 0) skipIcon.video = want;
+                    if (want != 0) { skipIcon.video = want; skipIcon.legenda = prefs.getBoolean("legenda_video", false); }
                     skipIcon.invalidate();
                     skipIcon.setVisibility(want != 0 ? View.VISIBLE : View.GONE);
                     if (want != skipShown) jlog("aviso de pular vídeo: " + (want != 0 ? "mostrado (" + want + ")" : "escondido"));
