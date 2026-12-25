@@ -268,6 +268,10 @@ O executável esperado está descrito em "Qual versão do jogo é necessária".
   (BSD-3-Clause, © Qualcomm Innovation Center, Inc.), na opção "Imagem mais nítida (SGSR 1)".
   A licença completa está em `src/dxvk/shaders/atv_sgsr1.glsl`, dentro de `android/dxvk-2.6.2-android.patch`.
 
+- **Opus 1.5.2** (Xiph.Org e colaboradores, licença BSD de 3 cláusulas): lê as
+  gravações do narrador em português. O código não fica neste repositório;
+  veja `OPUS=` em `android/build_native.sh` e https://opus-codec.org/license/.
+
 ## Créditos das imagens do passo a passo
 
 As silhuetas do passo a passo de instalação são preenchidas com fotos de

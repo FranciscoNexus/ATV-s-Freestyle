@@ -15,7 +15,7 @@ for d in "$HERE"/icon/mipmap-* "$HERE"/apk/res/*; do cp -r "$d" "$W/res/"; done
 # XL_AN=<pasta com *_an.txt>: versão final (tradutor no aparelho); a análise vai em assets/xl
 # pt.bin: textos do jogo em português
 mkdir -p "$W/assets"; python3 "$HERE/../tools/textos.py" "$HERE/textos/pt.tsv" "$W/assets/pt.bin"
-# VOZ=<narrador.voz>: narrador em português (tools/voz.py); não fica no repositório. Sem compressão: é lido de dentro do APK
+# VOZ=<narrador.voz>: narrador em português (tools/voz.py; a biblioteca precisa ter sido feita com OPUS=); não fica no repositório. Sem compressão: é lido de dentro do APK
 if [ -n "${VOZ:-}" ]; then cp "$VOZ" "$W/assets/narrador.voz"; fi
 if [ -n "${XL_AN:-}" ]; then mkdir -p "$W/assets/xl"; cp "$XL_AN"/*_an.txt "$W/assets/xl/"; fi
 "$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay -0 .voz -A "$W/assets"

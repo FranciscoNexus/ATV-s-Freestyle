@@ -10,9 +10,10 @@
    A última posição da lista é um silêncio curto: a fala que manda usar o
    controle do PS3 vai sempre para ela.
 
-   Pacote (tools/voz.py): "VOZ1", nº de gravações, nº de nomes, tamanho do áudio,
-   gravações {amostras, bytes, taxa, posição}, nomes {nome no FSB [32], gravação},
-   áudio no mesmo formato do jogo (IMA ADPCM, blocos de 36 bytes). */
+   Pacote (tools/voz.py): "VOZ2", nº de gravações, nº de nomes, tamanho do áudio,
+   gravações {amostras, bytes em ADPCM, bytes em Opus, posição, amostras a pular},
+   nomes {nome no FSB [32], gravação}, áudio em Opus (pacotes de 20 ms com o
+   tamanho em 2 bytes na frente). */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef ATV_OPUS
+#include <opus.h>
+#endif
+#include <pthread.h>
 #include "rt.h"
 #include "diag.h"
 #include "voz.h"
@@ -28,13 +33,94 @@
 #define SMP_HEAD 80
 #define MUTE_BYTES 1152   /* 2048 amostras zeradas */
 
-typedef struct { uint32_t samples, bytes, rate, off; } Rec;
+typedef struct { uint32_t samples, bytes, packed, off, skip; } Rec;   /* bytes: em ADPCM; packed: em Opus, a partir de off */
 typedef struct { char name[32]; uint32_t rec; } Name;
 
+static int rd_all(int fd, void *b, size_t n, int64_t off) {
+    for (size_t k = 0; k < n; ) { ssize_t r = pread(fd, (char *)b + k, n - k, (off_t)(off + (int64_t)k)); if (r <= 0) return 0; k += (size_t)r; }
+    return 1;
+}
 static int pk_fd = -1;
 static int64_t pk_data;            /* onde começa o áudio dentro do pacote */
 static Rec *pk_rec; static Name *pk_name;
 static uint32_t pk_nrec, pk_nname, pk_bytes;
+static uint32_t *pk_at;            /* onde cada gravação começa na lista vista pelo jogo */
+
+/* As gravações ficam em Opus (48 kHz) e viram IMA ADPCM, o formato das falas do
+   jogo, só quando ele lê, e só até onde ele leu. As últimas abertas ficam
+   guardadas; ler de novo ou voltar no meio não refaz nada. */
+#define PKT 960                    /* 20 ms */
+#ifdef ATV_OPUS
+typedef struct { int32_t rec; uint32_t use, in, inn, out, outn, skip, fill; int pred, idx; uint8_t *src, *dst; OpusDecoder *dec; int16_t pcm[PKT + 64]; } Tape;
+static Tape tapes[6]; static uint32_t tape_use;
+static pthread_mutex_t tape_mx = PTHREAD_MUTEX_INITIALIZER;
+static const uint16_t STEP[89] = {7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767};
+static const int8_t MOVE[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+
+/* 64 amostras -> 36 bytes: valor inicial, índice do passo e 64 códigos de 4 bits */
+static void ima_block(Tape *t, const int16_t *x, uint8_t *o) {
+    int p = t->pred, k = t->idx;
+    o[0] = (uint8_t)p; o[1] = (uint8_t)(p >> 8); o[2] = (uint8_t)k; o[3] = 0;
+    for (int i = 0; i < 64; i++) {
+        int s = STEP[k], d = x[i] - p, neg = d < 0, a = neg ? -d : d, q = a * 4 / s;
+        if (q > 7) q = 7;
+        int v = (s >> 3) + (q & 1 ? s >> 2 : 0) + (q & 2 ? s >> 1 : 0) + (q & 4 ? s : 0);
+        p += neg ? -v : v; p = p < -32768 ? -32768 : p > 32767 ? 32767 : p;
+        k += MOVE[q]; k = k < 0 ? 0 : k > 88 ? 88 : k;
+        q |= neg << 3;
+        if (i & 1) o[4 + i / 2] |= (uint8_t)(q << 4); else o[4 + i / 2] = (uint8_t)q;
+    }
+    t->pred = p; t->idx = k;
+}
+static Tape *tape_get(uint32_t rec) {
+    Tape *t = &tapes[0];
+    for (int i = 0; i < 6; i++) {
+        if (tapes[i].src && tapes[i].rec == (int32_t)rec) { tapes[i].use = ++tape_use; return &tapes[i]; }
+        if (tapes[i].use < t->use) t = &tapes[i];
+    }
+    OpusDecoder *dec = t->dec; free(t->src); free(t->dst); memset(t, 0, sizeof *t);
+    const Rec *r = &pk_rec[rec];
+    if (!dec) { int e; dec = opus_decoder_create(48000, 1, &e); if (!dec) return NULL; }
+    t->dec = dec; opus_decoder_ctl(dec, OPUS_RESET_STATE);
+    t->rec = (int32_t)rec; t->use = ++tape_use; t->inn = r->packed; t->outn = r->bytes; t->skip = r->skip;
+    t->src = malloc(t->inn + 1); t->dst = calloc(1, t->outn);
+    if (!t->src || !t->dst || !rd_all(pk_fd, t->src, t->inn, pk_data + r->off)) { free(t->src); free(t->dst); t->src = t->dst = NULL; t->use = 0; return NULL; }
+    return t;
+}
+static void tape_run(Tape *t, uint32_t end) {   /* prepara até o byte end */
+    while (t->out < end && t->out + 36 <= t->outn) {
+        if (t->in + 2 > t->inn) memset(t->pcm + t->fill, 0, 64 * sizeof(int16_t)), t->fill += 64;   /* fim: completa o bloco com silêncio */
+        else {
+            uint32_t n = t->src[t->in] | t->src[t->in + 1] << 8; t->in += 2;
+            if (t->in + n > t->inn) { t->in = t->inn; continue; }
+            int g = opus_decode(t->dec, t->src + t->in, (int)n, t->pcm + t->fill, PKT, 0);
+            t->in += n;
+            if (g < 0) { memset(t->pcm + t->fill, 0, PKT * sizeof(int16_t)); g = PKT; }
+            if (t->skip) { uint32_t c = t->skip < (uint32_t)g ? t->skip : (uint32_t)g; g -= (int)c; t->skip -= c; memmove(t->pcm + t->fill, t->pcm + t->fill + c, (size_t)g * sizeof(int16_t)); }
+            t->fill += (uint32_t)g;
+        }
+        uint32_t b = 0;
+        for (; b + 64 <= t->fill && t->out + 36 <= t->outn; b += 64, t->out += 36) ima_block(t, t->pcm + b, t->dst + t->out);
+        t->fill -= b; memmove(t->pcm, t->pcm + b, t->fill * sizeof(int16_t));
+    }
+}
+#endif
+/* p: posição dentro da lista das gravações; devolve quanto entregou */
+static size_t tape_read(int64_t p, uint8_t *o, size_t m) {
+    uint32_t lo = 0, hi = pk_nrec - 1;
+    while (lo < hi) { uint32_t k = (lo + hi + 1) / 2; if (pk_at[k] <= p) lo = k; else hi = k - 1; }
+    uint32_t in = (uint32_t)(p - pk_at[lo]);
+    if (m > pk_rec[lo].bytes - in) m = pk_rec[lo].bytes - in;
+#ifdef ATV_OPUS
+    pthread_mutex_lock(&tape_mx);
+    Tape *t = tape_get(lo);
+    if (t) { tape_run(t, in + (uint32_t)m); memcpy(o, t->dst + in, m); } else memset(o, 0, m);
+    pthread_mutex_unlock(&tape_mx);
+#else
+    memset(o, 0, m);
+#endif
+    return m;
+}
 
 volatile int g_voz_on = -1;        /* 1 = narrador em português; -1 = ainda não lido de ATV_DUBLAGEM */
 
@@ -45,10 +131,6 @@ static int32_t v_mute = -1;                        /* fala do PS3 */
 
 static uint32_t g32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static void p32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
-static int rd_all(int fd, void *b, size_t n, int64_t off) {
-    for (size_t k = 0; k < n; ) { ssize_t r = pread(fd, (char *)b + k, n - k, (off_t)(off + (int64_t)k)); if (r <= 0) return 0; k += (size_t)r; }
-    return 1;
-}
 
 static void pack_load(void) {
     static int done;
@@ -57,19 +139,25 @@ static void pack_load(void) {
     const char *p = getenv("ATV_VOZ"), *o = getenv("ATV_VOZ_OFF"), *on = getenv("ATV_DUBLAGEM");
     if (g_voz_on < 0) g_voz_on = on && *on == '1';
     if (!p || !*p) return;
+#ifndef ATV_OPUS
+    diag("dublagem", "app montado sem o Opus: falas originais"); return;
+#endif
     int64_t base = o ? atoll(o) : 0;
     uint8_t h[16];
     int fd = open(p, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { diag("dublagem", "não abriu o pacote de vozes"); return; }
-    if (rd_all(fd, h, 16, base) && !memcmp(h, "VOZ1", 4) && g32(h + 4) < 4096 && g32(h + 8) < 4096) {
+    if (rd_all(fd, h, 16, base) && !memcmp(h, "VOZ2", 4) && g32(h + 4) < 4096 && g32(h + 8) < 4096) {
         uint32_t nr = g32(h + 4), nn = g32(h + 8);
         pk_rec = calloc(nr + 1, sizeof *pk_rec); pk_name = calloc(nn + 1, sizeof *pk_name);
-        pk_data = base + 16 + (int64_t)nr * 16 + (int64_t)nn * 36;
-        if (pk_rec && pk_name && rd_all(fd, pk_rec, nr * sizeof *pk_rec, base + 16) && rd_all(fd, pk_name, nn * sizeof *pk_name, base + 16 + (int64_t)nr * 16)) {
-            uint32_t at = 0, ok = 1;   /* as gravações vêm em sequência, como o FSB exige */
-            for (uint32_t i = 0; i < nr; i++) { if (pk_rec[i].off != at || pk_rec[i].bytes % 32) ok = 0; at += pk_rec[i].bytes; }
+        pk_data = base + 16 + (int64_t)nr * 20 + (int64_t)nn * 36;
+        if (pk_rec && pk_name && rd_all(fd, pk_rec, nr * sizeof *pk_rec, base + 16) && rd_all(fd, pk_name, nn * sizeof *pk_name, base + 16 + (int64_t)nr * 20)) {
+            uint32_t at = 0, in = 0, ok = nr && (pk_at = malloc(nr * sizeof *pk_at)) != NULL;   /* as gravações vêm em sequência, como o FSB exige */
+            for (uint32_t i = 0; ok && i < nr; i++) {
+                if (pk_rec[i].off != in || pk_rec[i].bytes % 32 || pk_rec[i].bytes < pk_rec[i].samples / 64 * 36 || pk_rec[i].bytes > 16u << 20) ok = 0;
+                pk_at[i] = at; at += pk_rec[i].bytes; in += pk_rec[i].packed;
+            }
             for (uint32_t i = 0; i < nn; i++) { pk_name[i].name[31] = 0; if (pk_name[i].rec >= nr) ok = 0; }
-            if (ok && at == g32(h + 12)) { pk_nrec = nr; pk_nname = nn; pk_bytes = at; pk_fd = fd; return; }
+            if (ok && in == g32(h + 12)) { pk_nrec = nr; pk_nname = nn; pk_bytes = at; pk_fd = fd; return; }
         }
     }
     diag("dublagem", "pacote de vozes inválido");
@@ -109,7 +197,7 @@ static int head_build(FILE *f) {
         memcpy(b + p, model, SMP_HEAD);
         memset(b + p + 2, 0, 30); snprintf((char *)b + p + 2, 30, "PT_%u", i);
         p32(b + p + 32, smp); p32(b + p + 36, by); p32(b + p + 40, 0); p32(b + p + 44, smp - 1);
-        if (i < pk_nrec) p32(b + p + 52, pk_rec[i].rate);
+        if (i < pk_nrec) p32(b + p + 52, 48000);
     }
     p32(b + 4, n + add); p32(b + 8, sh + add * SMP_HEAD); p32(b + 12, ds + pk_bytes + MUTE_BYTES);
     v_src = FSB_HEAD + sh; v_srcn = ds; v_headn = hn; v_n = n; v_map = map; v_mute = mute; v_head = b;
@@ -143,7 +231,7 @@ size_t voz_read(FILE *f, int64_t at, void *out, size_t n) {
         if (p < 0) break;
         if (p < v_headn) { PART(v_headn - p); memcpy(o, v_head + p, m); }
         else if ((p -= v_headn) < v_srcn) { PART(v_srcn - p); if (!rd_all(fileno(f), o, m, v_src + p)) break; }
-        else if ((p -= v_srcn) < pk_bytes) { PART(pk_bytes - p); if (!rd_all(pk_fd, o, m, pk_data + p)) memset(o, 0, m); }
+        else if ((p -= v_srcn) < pk_bytes) m = tape_read(p, o, m);
         else if ((p -= pk_bytes) < MUTE_BYTES) { PART(MUTE_BYTES - p); memset(o, 0, m); }
         else break;
 #undef PART
