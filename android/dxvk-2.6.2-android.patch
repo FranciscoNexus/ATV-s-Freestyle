@@ -708,10 +708,10 @@ index 0000000..318012d
 +}
 diff --git a/src/dxvk/atv_pacer.h b/src/dxvk/atv_pacer.h
 new file mode 100644
-index 0000000..2b89d2f
+index 0000000..2bac6e4
 --- /dev/null
 +++ b/src/dxvk/atv_pacer.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,130 @@
 +#pragma once
 +/* Entrega com hora marcada (VK_GOOGLE_display_timing).
 +   A 40 quadros por segundo numa tela de 120 Hz cada quadro deve ficar 3 voltas da
@@ -739,13 +739,13 @@ index 0000000..2b89d2f
 +  double   last = 0;                    /* volta marcada para o último quadro */
 +  double   lat[LEARN]; int nlat = 0;
 +  double   prevActual = 0; uint64_t prevId = 0;
-+  int      late = 0, seen = 0, irr = 0, pairs = 0;     /* janela que decide */
++  int      late = 0, lateGpu = 0, seen = 0, irr = 0, pairs = 0;     /* janela que decide */
 +  double   minMargin = 1e18;
 +  /* para o diag: desde a última leitura */
 +  int      sPairs = 0, sIrr = 0, sLate = 0, sSeen = 0, sLateSys = 0;   /* sLateSys: pronto a tempo, o sistema é que mostrou depois */
 +
 +  void reset() { state = Learn; nlat = 0; u = avg = lead = last = 0; prevActual = 0; clearWindow(); }
-+  void clearWindow() { late = seen = irr = pairs = 0; minMargin = 1e18; }
++  void clearWindow() { late = lateGpu = seen = irr = pairs = 0; minMargin = 1e18; }
 +  void setCycle(double ns) { if (ns > 3e6 && ns < 40e6 && std::abs(ns - nominal) > 1e5) { nominal = cyc = ns; vsync = anchor = 0; measured = false; reset(); } }
 +  /* duração medida da volta (ns); 0 = ainda não medida */
 +  double cycle() const { return measured ? cyc : 0; }
@@ -812,12 +812,16 @@ index 0000000..2b89d2f
 +    if (state != On || !s.target) return;
 +    const bool l = a > s.target + 0.6 * cyc;
 +    seen++; sSeen++; late += l; sLate += l;
-+    sLateSys += l && earliest && double(earliest) < s.target + 0.6 * cyc;
++    /* No Poco F6 (0.56) quase todo quadro atrasado já estava pronto a tempo: quem
++       o mostrou depois foi o sistema. Mais folga não conserta isso, só faz o
++       comando demorar a aparecer; a folga cresce só pelos que a placa atrasou. */
++    const bool sys = l && earliest && double(earliest) < s.target + 0.6 * cyc;
++    sLateSys += sys; lateGpu += l && !sys;
 +    minMargin = std::min(minMargin, double(margin));
-+    if (seen >= 40 && late * 12 > seen && lead < maxLead()) { lead = std::min(lead + 0.5 * cyc, maxLead()); clearWindow(); return; }
++    if (seen >= 40 && lateGpu * 12 > seen && lead < maxLead()) { lead = std::min(lead + 0.5 * cyc, maxLead()); clearWindow(); return; }
 +    if (seen >= WINDOW) {
 +      if (late * 3 > seen) { state = Off; return; }        /* não adianta neste aparelho */
-+      if (!late && margin && minMargin > 1.4 * cyc + 3e6 && lead > 2.5 * cyc) lead -= cyc;
++      if (!lateGpu && margin && minMargin > 1.4 * cyc + 3e6 && lead > 2.5 * cyc) lead -= cyc;
 +      clearWindow();
 +    }
 +  }

@@ -169,10 +169,11 @@ Como o save fica fora da área interna do app:
 
 Depois de "Apagar dados" ou de reinstalar o app, o passo a passo aparece de
 novo. Se você escolher a mesma pasta e ela já tiver uma pasta `Save` com
-arquivos, o app **não apaga nem mistura** esse save:
+arquivos, o app **não apaga nem mistura** esse save: ele pergunta se você quer
+**continuar de onde parou** ou **começar um jogo novo**. No jogo novo:
 
 1. A pasta `Save` existente é renomeada para **`Save_Old`**.
-2. Se já existir uma `Save_Old`, ela vira **`Save_Old2`**, depois
+2. Se já existir uma `Save_Old`, o nome usado é **`Save_Old2`**, depois
    **`Save_Old3`**, e assim por diante. Nenhuma pasta antiga é sobrescrita.
 3. Uma pasta `Save` nova e vazia é criada, e o jogo começa um save novo.
 4. O app avisa na tela qual nome a pasta antiga recebeu.
@@ -182,13 +183,16 @@ atual para outro nome (por exemplo `Save_Novo`) e tire o `_Old...` do nome da
 pasta que você quer, deixando só **`Save`**. O jogo sempre lê a pasta chamada
 `Save`.
 
-### Trocar a pasta do save depois
+### Trocar as pastas depois
 
-Toque e segure o ícone do app e escolha a opção de trocar a pasta do save
-(há opções iguais para a pasta do jogo e a dos logs). Se a pasta nova ainda
-não tiver um `Save` com arquivos, o save atual é **copiado** para ela; o
-original fica onde estava. Se a pasta nova já tiver um `Save` com arquivos,
-o app passa a usar esse save e não copia nada por cima dele.
+Toque e segure o ícone do app. Os atalhos são **Pasta Jogos**, **Pasta Save**,
+**Pasta Logs** e **Pasta Efeitos**. Ao escolher outra pasta para save, logs ou
+efeitos, os arquivos que já existem são **movidos** para ela na próxima vez que
+o jogo abrir. Cada arquivo é copiado e conferido, e só depois o original é
+apagado; se algo falhar, nada é apagado.
+
+Se a pasta nova já tiver um `Save` com arquivos, o app pergunta qual dos dois
+você quer usar. O que não for usado continua guardado.
 
 Se nenhuma pasta for escolhida, o save fica na pasta do app
 (`Android/data/com.atvsfreestyle/files/userdata`). Nesse caso, desinstalar
