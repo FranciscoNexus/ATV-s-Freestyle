@@ -610,9 +610,18 @@ void F_422460(CPU *c) {
     }
     F_422460_gen(c);
 }
-/* 0x41faf0 (thiscall, sem args): textos do tutorial por cima da corrida */
+/* 0x41faf0 (thiscall, sem args): textos do tutorial por cima da corrida, uma vez
+   por quadro. this+0x14 = mensagem que espera o jogador, com a corrida parada
+   ("Hora do teste final!"); this+0x10 = o rodapé já mostra "Continuar" (só depois
+   da fala do narrador, em 0x420620); this+0x20 = menu de pausa por cima. */
+static volatile int g_tut_wait;   /* 0 = nada; 1 = mensagem, sem rodapé ainda; 2 = com o rodapé */
+static volatile double g_tut_t;
 void F_41faf0_gen(CPU *c);
 void F_41faf0(CPU *c) {
+    uint32_t s = c->ecx;
+    int w = !RD32(s + 0x14) || RD8(s + 0x20) ? 0 : RD8(s + 0x10) ? 2 : 1;
+    g_tut_t = mono();
+    if (w != g_tut_wait) { g_tut_wait = w; diag("toque", "mensagem do treino: %s", w == 2 ? "esperando o Continuar" : w ? "narrador falando" : "fechada"); }
     if (g_ph_on) { c->esp += 4; return; }
     F_41faf0_gen(c);
 }
@@ -1069,8 +1078,10 @@ void rt_bars_tick(void) {
 /* no formato XInput. Sem rodapé (vídeos, título, carregamento): só o A, que
    confirma ou pula. Conferido com o jogo rodando: a máscara bate com o rodapé de
    todas as telas testadas, mas não zera ao voltar da pausa para a corrida; por
-   isso só vale fora da corrida (TouchControls decide por nativeRaceState). */
-int rt_menu_buttons(void) { int m = g_menu_btn; return (m > 0 ? m << 12 : 0x1000) | (rt_skip_video() ? 0x2000 : 0); }
+   isso só vale fora da corrida (TouchControls decide por nativeRaceState). Nas
+   mensagens do treino que esperam o jogador: só o A, e nada enquanto o narrador fala. */
+int rt_tutorial_wait(void) { return race_live() && (g_race_hold >= 0 || mono() - g_tut_t < 0.5) ? g_tut_wait : 0; }
+int rt_menu_buttons(void) { int m = g_menu_btn, w = rt_tutorial_wait(); if (w) return w == 2 ? 0x1000 : 0; return (m > 0 ? m << 12 : 0x1000) | (rt_skip_video() ? 0x2000 : 0); }
 /* só na thread que desenha, entre dois quadros */
 void rt_restyle_bars(CPU *c) {
     static const char *const fn_name[3] = { "InitPC", "InitXenon", "InitPS3" }, *const st_name[3] = { "PC", "Xbox", "PlayStation" };

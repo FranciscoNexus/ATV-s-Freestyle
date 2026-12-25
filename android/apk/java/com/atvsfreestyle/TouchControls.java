@@ -96,7 +96,8 @@ public class TouchControls extends ViewGroup {
     private final Btn tricks = new Btn("manobras", "manobras", TRICKS, 0, R(1092), 337.5f, 48, 172.5f);
     private final Btn pause = new Btn("pausa", "pausa", PAUSE, B_START, R(1333), 36, 21, 21);   /* canto de cima, à direita das voltas e do placar do jogo */
     private final Btn auto = new Btn("auto", "AUTO (toque alterna)", AUTO, 0, R(1285), 36, 25, 21);
-    private final Btn dpad = new Btn("direcional", "direcional", DPAD, 0, 150, 370, 84, 84);
+    private static final float DPAD_Y = 316;
+    private final Btn dpad = new Btn("direcional", "direcional", DPAD, 0, 150, DPAD_Y, 84, 84);   /* acima do título da tela ("Menu principal") */
     private final Btn[] mFace = {
         new Btn("menu_a", "A", FACE, B_A, R(1215), 307, 36, 36),
         new Btn("menu_b", "B", FACE, B_B, R(1287), 235, 36, 36),
@@ -230,7 +231,7 @@ public class TouchControls extends ViewGroup {
             wasVideo = video; ch = true;
         }
         if (sp != special) { special = sp; ch = true; }
-        if (mb != menuBtns) { menuBtns = mb; ch = true; }
+        if (mb != menuBtns) { if (menuBtns == 0 && !touching) wake(); menuBtns = mb; ch = true; }
         if (n != cur) { dropAll(); cur = n; ch = true; if (video == 0) wake(); }
         if (ch) invalidate();
         send();
@@ -270,7 +271,7 @@ public class TouchControls extends ViewGroup {
     /* fora do rodapé do jogo o botão não é desenhado, mas o lugar dele continua
        valendo: se o jogo aceitar um botão que o rodapé não mostra, ninguém fica preso */
     private boolean visible(Btn b) {
-        if (b.kind == DPAD && !editing) return video == 0 && (b.down || menuBtns != B_A);   /* só o A na tela: não há o que escolher */
+        if (b.kind == DPAD && !editing) return video == 0 && (b.down || (menuBtns & ~B_A) != 0);   /* só o A na tela, ou nada: não há o que escolher */
         return shown(b) && (b.kind != FACE || editing || b.down || menuBtns < 0 || (menuBtns & b.mask) != 0);
     }
 
@@ -289,8 +290,9 @@ public class TouchControls extends ViewGroup {
            estreita, onde os dois não cabem ali, pausa e AUTO descem para baixo dele */
         if ((b == pause || b == auto) && getWidth() * 0.072f < 95.5f * u()) b.by = 128 * u();
     }
-    /* layout guardado antes da 0.57 com a pausa e o AUTO no lugar antigo de fábrica: vão para o novo */
+    /* layout guardado com a pausa e o AUTO (antes da 0.57) ou o direcional (antes da 1.0) no lugar antigo de fábrica: vão para o novo */
     private boolean oldSpot(Btn b, float x, float y) {
+        if (b == dpad) return Math.abs(x - b.dx * u()) < 3 * u() && Math.abs(y - 370 * u()) < 3 * u();
         if (b != pause && b != auto) return false;
         return Math.abs(x - (getWidth() + R(b == pause ? 1226 : 1300) * u())) < 3 * u() && Math.abs(y - 124 * u()) < 3 * u();
     }

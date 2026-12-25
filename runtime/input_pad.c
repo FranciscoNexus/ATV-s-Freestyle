@@ -155,11 +155,12 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeTextActive(JNI
 /* 1 = corrida em andamento (layout de corrida), 0 = menus, pausa ou corrida encerrada */
 int rt_race_state(void);
 int rt_race_paused(void);
+int rt_tutorial_wait(void);
 int rt_race_state_raw(void);
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIEnv *e, jclass c) {
     (void)e; (void)c; 
     /* apresentação da pista e do piloto (0 a 2): botões de menu, porque o A pula o vídeo */
-    return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused();
+    return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused() && !rt_tutorial_wait();
 }
 /* modo foto (overrides.c): dx e dy em alturas de tela */
 void rt_photo_set(int on);
