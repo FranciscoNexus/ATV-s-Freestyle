@@ -352,6 +352,10 @@ int rt_race_state_raw(void) { return race_live() ? g_race_st : -1; }
 int rt_bink_open(void);
 int rt_bink_story(void);
 int rt_skip_video(void) { return rt_bink_story() ? 2 : rt_race_state_raw() == 1 && rt_bink_open() ? 1 : 0; }
+/* vídeo de tela inteira agora, para os botões de toque: 1 e 2 como acima, 3 =
+   abertura e logotipos, que aceitam o A e o B, sem aviso */
+int rt_bink_full(void);
+int rt_video_now(void) { int v = rt_skip_video(); return v ? v : rt_bink_full() ? 3 : 0; }
 /* aviso de pular vídeo desenhado pelo app: o texto do jogo vira um espaço (ver
    rt_prompt_refresh). O app pergunta a cada 200 ms. */
 extern volatile int g_skip_gap;

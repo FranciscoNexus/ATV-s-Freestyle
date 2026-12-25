@@ -387,7 +387,7 @@ final class SideMenu {
                 for (int i = 0; i < 4; i++) {
                     final String val = v0[i];
                     Opt o = new Opt("pad" + val, n[i], 120, cur.equals(val), v -> { prefs.edit().putString("pad_style", val).apply(); host.changed("pad_style"); });
-                    row(i < 3 ? o.art(new Art(ctx, i)) : o.desc("escolhe pelo controle conectado"));
+                    row(i < 3 ? o.art(new Art(ctx, i)) : o.desc("pelo controle conectado; sem controle, PC"));
                 }
                 gap(12);
                 sub("Editar controles");

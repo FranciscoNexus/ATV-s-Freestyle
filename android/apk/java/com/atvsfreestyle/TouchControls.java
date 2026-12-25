@@ -52,6 +52,8 @@ public class TouchControls extends ViewGroup {
     /* botões que o rodapé da tela mostra (B_A | B_B | B_X | B_Y) */
     static native int nativeMenuButtons();
     static native int nativeSpecialReady();
+    /* vídeo de tela inteira agora: 0 = nenhum */
+    static native int nativeVideo();
 
     /* botões no formato XInput (como em input_pad.c) */
     static final int B_START = 0x10, B_LB = 0x100, B_RB = 0x200,
@@ -201,7 +203,7 @@ public class TouchControls extends ViewGroup {
     /* menu lateral aberto: solta tudo e não manda mais nada */
     void setFrozen(boolean on) { frozen = on; preview = -1; releaseAll(); }
     /* exemplo ao lado do menu enquanto o estilo dos botões muda */
-    void showPreview() { preview = cur; invalidate(); }
+    void showPreview() { wake(); preview = cur; invalidate(); }
     void setTextActive(boolean on) {
         if (on == textActive) return;
         textActive = on;
@@ -213,16 +215,46 @@ public class TouchControls extends ViewGroup {
     private void update() {
         int n = MENUS, mb = -1; boolean sp = false;
         try {
-            if (nativeRaceState() == 1) { n = CORRIDA; sp = nativeSpecialReady() != 0; }
+            video = nativeVideo();
+            if (video != 0) mb = B_B;   /* vídeo: só o botão de pular */
+            else if (nativeRaceState() == 1) { n = CORRIDA; sp = nativeSpecialReady() != 0; }
             else mb = nativeMenuButtons();
         } catch (Throwable t) { }
         boolean ch = false;
+        if (video != wasVideo) {   /* começou um vídeo: tela limpa; acabou: os botões voltam */
+            if (video != 0 && wasVideo == 0) { if (!touching) hide(); }
+            else if (video == 0) wake();
+            wasVideo = video; ch = true;
+        }
         if (sp != special) { special = sp; ch = true; }
         if (mb != menuBtns) { menuBtns = mb; ch = true; }
-        if (n != cur) { dropAll(); cur = n; ch = true; }
+        if (n != cur) { dropAll(); cur = n; ch = true; if (video == 0) wake(); }
         if (ch) invalidate();
         send();
+        if (!away && !touching && SystemClock.uptimeMillis() - lastTouch > IDLE_MS) hide();
     }
+
+    /* ---------- tela limpa ----------
+       Sem toque por 5 s, os botões somem; tocar em qualquer lugar traz de volta.
+       Nos menus e vídeos esse primeiro toque só mostra os botões; na corrida ele já
+       vale, para não perder uma freada ou um nitro. */
+    private static final long IDLE_MS = 5000;
+    private int video, wasVideo;
+    private boolean away, touching, waking;
+    private long lastTouch = SystemClock.uptimeMillis();
+    private void hide() {
+        if (away || editing || preview >= 0 || frozen) return;
+        away = true;
+        animate().alpha(0).setDuration(250);
+    }
+    void wake() {
+        lastTouch = SystemClock.uptimeMillis();
+        if (!away) return;
+        away = false;
+        animate().alpha(1).setDuration(100);
+    }
+    boolean isAway() { return away; }
+    @Override protected void onVisibilityChanged(View v, int vis) { super.onVisibilityChanged(v, vis); if (vis == VISIBLE && ui != null) wake(); }
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!editing && !frozen && getVisibility() == VISIBLE) update();
@@ -235,6 +267,7 @@ public class TouchControls extends ViewGroup {
     /* fora do rodapé do jogo o botão não é desenhado, mas o lugar dele continua
        valendo: se o jogo aceitar um botão que o rodapé não mostra, ninguém fica preso */
     private boolean visible(Btn b) {
+        if (b.kind == DPAD && !editing) return video == 0 && (b.down || menuBtns != B_A);   /* só o A na tela: não há o que escolher */
         return shown(b) && (b.kind != FACE || editing || b.down || menuBtns < 0 || (menuBtns & b.mask) != 0);
     }
 
@@ -676,7 +709,7 @@ public class TouchControls extends ViewGroup {
     private Btn find(int scr, float x, float y) {
         Btn best = null; float bd = 1e9f;
         for (Btn b : screens[scr]) {
-            if (b.kind == STICK && !editing || !shown(b) || !hit(b, x, y)) continue;
+            if (b.kind == STICK && !editing || !shown(b) || !editing && video != 0 && b.mask != B_B || !hit(b, x, y)) continue;
             float d = (float) Math.hypot(x - b.cx, y - b.cy);
             if (d < bd) { bd = d; best = b; }
         }
@@ -688,6 +721,10 @@ public class TouchControls extends ViewGroup {
         if (editing) return editTouch(e);
         if (frozen) return true;
         int act = e.getActionMasked(), idx = e.getActionIndex();
+        touching = act != MotionEvent.ACTION_UP && act != MotionEvent.ACTION_CANCEL;
+        if (act == MotionEvent.ACTION_DOWN) { waking = away && cur == MENUS; if (waking) buzz(); }
+        wake();
+        if (waking) { if (!touching) waking = false; return true; }
         switch (act) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -913,6 +950,7 @@ public class TouchControls extends ViewGroup {
     private static final float S_MIN = 0.5f, S_MAX = 1.5f, A_MIN = 0.1f;
 
     void startEdit() {
+        wake();
         releaseAll();
         tab = cur;
         frozen = false; preview = -1;

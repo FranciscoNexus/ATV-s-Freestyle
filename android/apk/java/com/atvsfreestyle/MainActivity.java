@@ -134,6 +134,7 @@ public class MainActivity extends SDLActivity {
                 @Override public void onKeyboard() { showTextEntry(); }
             });
             touch.setStyle(padStyleEffective());
+            ((android.hardware.input.InputManager) getSystemService(INPUT_SERVICE)).registerInputDeviceListener(padWatch, ui);
             addContentView(touch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             touch.setVisibility(touchWanted() && !controllerConnected() ? View.VISIBLE : View.GONE);
             ui.postDelayed(textPoll, 500);
@@ -484,8 +485,7 @@ public class MainActivity extends SDLActivity {
        na tela (1 = apresentação da pista, 2 = tutorial com narração e legenda);
        aqui desenhamos "Aperte (B) para pular" inteiro, com o botão do controle (B
        ou ○) recortado da imagem circle_buttons do próprio jogo (Common.textures,
-       128x64, 32 bits). No tutorial ele fica maior, acima da legenda e à direita
-       do direcional de toque. No estilo PC vale o texto original do jogo. */
+       128x64, 32 bits). No tutorial ele fica logo acima da caixa da legenda. No estilo PC vale o texto original do jogo. */
     private SkipView skipIcon;
     private String skipStyle;
     private int skipShown;
@@ -512,10 +512,10 @@ public class MainActivity extends SDLActivity {
             /* tamanho da letra para o aviso em inglês ocupar a mesma largura do original; o português usa a mesma letra */
             tp.setTextSize(100f);
             float ts = 100f * (w * SKIP_W - 1.7f * d) / (tp.measureText("Press") + tp.measureText("to skip"));
-            if (story) ts *= 1.25f;
+            ts = Math.min(ts, h * 0.0242f);   /* 0.59: mesma altura das letras da legenda do jogo */
             tp.setTextSize(ts);
             tp.setShadowLayer(ts * 0.12f, ts * 0.05f, ts * 0.07f, Color.argb(220, 0, 0, 0));
-            float x = w * (story ? 0.147f : 0.106f), cy = h * (story ? 0.722f : 0.873f);
+            float x = w * (story ? 0.1015f : 0.106f), cy = h * (story ? 0.748f : 0.873f);
             float base = cy - (tp.ascent() + tp.descent()) / 2f, half = ts * 0.72f, gap = ts * 0.32f;
             cv.drawText(before, x, base, tp);
             x += tp.measureText(before) + gap;
@@ -710,7 +710,7 @@ public class MainActivity extends SDLActivity {
         try { nativeSetPresentMode((prefs.getInt("grade", 0) != 0 ? 1 : 0) | (on ? 2 : 0)); } catch (Throwable e) { }
     }
     /* desenho dos botões nas telas do jogo: PC (teclas), Xbox ou PlayStation.
-       Automático: Xbox se houver um controle conectado ao abrir, senão PC. */
+       Automático: o do controle conectado; sem controle, PC. */
     private boolean controllerConnected() {
         for (int id : android.view.InputDevice.getDeviceIds()) {
             android.view.InputDevice d = android.view.InputDevice.getDevice(id);
@@ -721,13 +721,40 @@ public class MainActivity extends SDLActivity {
         }
         return false;
     }
-    private Boolean padAtStart;
+    /* AUTO: o desenho segue o controle conectado (Xbox ou PlayStation); sem
+       controle fica o do PC, que é o original do jogo */
+    private static String padKind() {
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) continue;
+            int s = d.getSources();
+            if ((s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+                || (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK) return padKind(d.getVendorId(), d.getName());
+        }
+        return "pc";
+    }
+    static String padKind(int vendor, String name) {
+        String n = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        return vendor == 0x054c || n.contains("dualshock") || n.contains("dualsense") || n.contains("playstation") ? "ps" : "xbox";
+    }
+    private String autoStyle;
+    private final android.hardware.input.InputManager.InputDeviceListener padWatch = new android.hardware.input.InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { check(); }
+        @Override public void onInputDeviceRemoved(int id) { check(); }
+        @Override public void onInputDeviceChanged(int id) { check(); }
+        private void check() {
+            String k = padKind();
+            if (k.equals(autoStyle)) return;
+            autoStyle = k;
+            jlog("controle conectado: " + k);
+            if (prefs.getString("pad_style", "auto").equals("auto")) applyPadStyle();
+        }
+    };
     private String padStyleEffective() {
         String p = prefs.getString("pad_style", "auto");
         if (!p.equals("auto")) return p;
-        if (padAtStart == null) padAtStart = controllerConnected();
-        /* com os controles de toque (A, B, X, Y na tela) os desenhos de Xbox combinam */
-        return padAtStart || touchWanted() ? "xbox" : "pc";
+        if (autoStyle == null) autoStyle = padKind();
+        return autoStyle;
     }
     private void openMenu() {
         if (side == null || menuOpen || (touch != null && touch.isEditing())) return;

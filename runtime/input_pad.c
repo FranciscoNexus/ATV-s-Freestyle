@@ -160,6 +160,8 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIE
     return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused();
 }
 int rt_skip_prompt(void);
+int rt_video_now(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeVideo(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_video_now(); }
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeSkipPrompt(JNIEnv *e, jclass c) {
     (void)e; (void)c; return rt_skip_prompt();
 }
@@ -202,9 +204,11 @@ static int pad_read(uint16_t *btn, int *lx, int *ly, int *rx, int *ry, int *lt, 
    e o A não faz nada. Depois, os dois só voltam a valer quando forem soltos,
    para o mesmo toque não mexer no menu que aparece atrás. */
 int rt_skip_video(void) __attribute__((weak));
+int rt_video_now(void) __attribute__((weak));
 static uint16_t skip_btn(uint16_t b) {
     static int hold;
     int on = rt_skip_video && rt_skip_video();
+    if (!on && rt_video_now && rt_video_now() == 3) { hold = 1; return b & B_B ? (uint16_t)((b & ~B_B) | B_A) : b; }   /* abertura: o B também pula */
     if (on) hold = 1;
     if (!hold) return b;
     int back = b & B_B;

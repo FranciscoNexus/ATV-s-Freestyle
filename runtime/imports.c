@@ -1778,7 +1778,17 @@ static _Atomic int bink_open_n;
 static _Atomic uint64_t bink_last_frame;
 /* 1 enquanto um vídeo está sendo decodificado (último quadro há menos de 0,4 s) */
 int rt_bink_open(void) { uint64_t t = bink_last_frame; return t && rt_mono_ns() - t < 400000000ull; }
-static void bink_frame_hook(CPU *c) { bink_last_frame = rt_mono_ns(); rt_call(c, bink_frame_ex); }
+/* vídeos de tela inteira (abertura, logotipos, tutoriais): abertos com a opção
+   0x4000 (faixas de som escolhidas); os fundos dos menus não têm. */
+static _Atomic uint32_t bink_full[8];
+static _Atomic uint64_t bink_full_frame;
+int rt_bink_full(void) { uint64_t t = bink_full_frame; return t && rt_mono_ns() - t < 400000000ull; }
+static void bink_frame_hook(CPU *c) {
+    uint32_t h = ARG(0);
+    bink_last_frame = rt_mono_ns();
+    for (int i = 0; i < 8; i++) if (h && bink_full[i] == h) bink_full_frame = bink_last_frame;
+    rt_call(c, bink_frame_ex);
+}
 static void bink_open_hook(CPU *c) {
     uint32_t p = ARG(0), fl = ARG(1);
     char nm[96] = "?";
@@ -1789,6 +1799,7 @@ static void bink_open_hook(CPU *c) {
     }
     rt_call(c, bink_open_ex);
     if (c->eax) voz_video_open(nm, c->eax);
+    if (c->eax && fl & 0x4000u) for (int i = 0; i < 8; i++) if (!bink_full[i]) { bink_full[i] = c->eax; break; }
     if (c->eax && (fl & 0x01ffffffu) == 0x4400u && strcasecmp(nm, "attract.bik")) bink_story = c->eax;
     if (c->eax) { int k = ++bink_open_n; diag("vídeo", "abriu %s (%d aberto%s, flags %08x)", nm, k, k > 1 ? "s" : "", fl); }
     else diag("vídeo", "não abriu %s", nm);
@@ -1797,6 +1808,7 @@ static void bink_close_hook(CPU *c) {
     uint32_t h = ARG(0);
     rt_call(c, bink_close_ex);
     voz_video_close(h);
+    for (int i = 0; i < 8; i++) if (h && bink_full[i] == h) { bink_full[i] = 0; bink_full_frame = 0; }
     if (h && bink_open_n > 0) bink_open_n--;
     if (h == bink_story) bink_story = 0;
     bink_last_frame = 0;
