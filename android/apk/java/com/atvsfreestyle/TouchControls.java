@@ -71,8 +71,8 @@ public class TouchControls extends ViewGroup {
     private static final int[] PSC = { Color.rgb(91, 155, 255), Color.rgb(255, 90, 95), Color.rgb(240, 138, 208), Color.rgb(53, 208, 160) };
     static int faceIndex(int mask) { return mask == B_A ? 0 : mask == B_B ? 1 : mask == B_X ? 2 : 3; }
     /* estilo PC: teclas padrão do jogo nos menus (as mesmas do rodapé) */
-    private static final String[] PCK = { "Enter", "ESC", "F12", "F9" };
-    static int faceColor(int mask, boolean ps) { return (ps ? PSC : XBC)[faceIndex(mask)]; }
+    static final String[] PCK = { "Enter", "ESC", "F12", "F9" };
+    private static int faceColor(int mask, boolean ps) { return (ps ? PSC : XBC)[faceIndex(mask)]; }
 
     private static final class Btn {
         final String id, name; final int kind, mask;
@@ -383,43 +383,26 @@ public class TouchControls extends ViewGroup {
         }
     }
 
-    private void center(Canvas c, String t, float x, float y, float size) {
+    private void center(Canvas c, String t, float x, float y, float size) { center(c, p, t, x, y, size); }
+    private static void center(Canvas c, Paint p, String t, float x, float y, float size) {
         p.setTextAlign(Paint.Align.CENTER); p.setTextSize(size);
-        Paint.FontMetrics fm = p.getFontMetrics();
         /* centraliza pela altura das maiúsculas, não pela da linha */
         Rect b = new Rect(); p.getTextBounds(t, 0, t.length(), b);
         c.drawText(t, x, y - b.exactCenterY(), p);
     }
 
-    /* letra do Xbox ou símbolo do PlayStation; o menu lateral usa o mesmo desenho */
-    static void glyph(Canvas c, Paint p, Path path, int mask, boolean ps, float x, float y, float r, int color, float a) {
-        p.setColor(al(color, a));
-        if (!ps) {
-            String t = mask == B_A ? "A" : mask == B_B ? "B" : mask == B_X ? "X" : "Y";
-            p.setStyle(Paint.Style.FILL); p.setTextAlign(Paint.Align.CENTER); p.setTextSize(r * 1.08f);
-            Rect b = new Rect(); p.getTextBounds(t, 0, 1, b);
-            c.drawText(t, x, y - b.exactCenterY(), p);
-            return;
-        }
-        float q = r * 0.42f;
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(r * 0.15f); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
-        if (mask == B_A) { c.drawLine(x - q, y - q, x + q, y + q, p); c.drawLine(x + q, y - q, x - q, y + q, p); }
-        else if (mask == B_B) c.drawCircle(x, y, q * 1.12f, p);
-        else if (mask == B_X) c.drawRect(x - q, y - q, x + q, y + q, p);
-        else { path.reset(); path.moveTo(x, y - q * 1.25f); path.lineTo(x + q * 1.25f, y + q * .9f); path.lineTo(x - q * 1.25f, y + q * .9f); path.close(); c.drawPath(path, p); }
-        p.setStrokeCap(Paint.Cap.BUTT); p.setStrokeJoin(Paint.Join.MITER); p.setStyle(Paint.Style.FILL);
-    }
-
-    /* tecla do estilo PC */
+    /* tecla do estilo PC; o menu lateral usa o mesmo desenho. s = largura dos traços, a = opacidade */
     private void key(Canvas c, String t, float x, float y, float w, float h, float size, boolean on, float a) {
-        float s = u();
-        rf.set(x - w, y - h, x + w, y + h);
-        p.setStyle(Paint.Style.FILL); p.setColor(al(on ? KEY : DARK, op((on ? 0.45f : 0.7f) * a))); c.drawRoundRect(rf, h * 0.38f, h * 0.38f, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((on ? 6 : 3) * s); p.setColor(al(KEY, op(0.95f * a))); c.drawRoundRect(rf, h * 0.38f, h * 0.38f, p);
-        p.setStrokeWidth(3 * s); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(al(KEY, op(0.5f * a)));
-        c.drawLine(x - w + h * 0.27f, y + h * 0.77f, x + w - h * 0.27f, y + h * 0.77f, p);
+        keyCap(c, p, t, x, y, w, h, size, u(), on, a * alpha / 0.75f);
+    }
+    static void keyCap(Canvas c, Paint p, String t, float x, float y, float w, float h, float size, float s, boolean on, float a) {
+        float l = x - w, r = x + w, o = y - h, b = y + h, q = h * 0.38f;
+        p.setStyle(Paint.Style.FILL); p.setColor(al(on ? KEY : DARK, (on ? 0.45f : 0.7f) * a)); c.drawRoundRect(l, o, r, b, q, q, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth((on ? 6 : 3) * s); p.setColor(al(KEY, 0.95f * a)); c.drawRoundRect(l, o, r, b, q, q, p);
+        p.setStrokeWidth(3 * s); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(al(KEY, 0.5f * a));
+        c.drawLine(l + h * 0.27f, y + h * 0.77f, r - h * 0.27f, y + h * 0.77f, p);
         p.setStrokeCap(Paint.Cap.BUTT); p.setStyle(Paint.Style.FILL);
-        p.setColor(al(on ? Color.WHITE : KEY, op(a))); center(c, t, x, y - h * 0.05f, size);
+        p.setColor(al(on ? Color.WHITE : KEY, a)); center(c, p, t, x, y - h * 0.05f, size);
     }
     /* etiqueta pequena com a tecla, no canto dos botões que mantêm o símbolo */
     private void tag(Canvas c, String t, float x, float y, float w, float h, float size, float a) {
@@ -495,6 +478,7 @@ public class TouchControls extends ViewGroup {
         plate(c, shape, y, h / 2 - rim, rim, on, col, op(1));
     }
     private static final int GRAY = Color.rgb(214, 218, 224), FIRE = Color.rgb(74, 160, 244);
+    /* o menu lateral usa o mesmo desenho */
     static void gameButton(Canvas c, int mask, boolean ps, float x, float y, float r, boolean on, float a) {
         int i = faceIndex(mask), col = (ps ? GPS : GXB)[i];
         Paint q = GP;

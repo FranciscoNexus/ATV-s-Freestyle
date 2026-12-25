@@ -230,7 +230,7 @@ final class SideMenu {
                 c.addView(d);
             }
             if (o.art != null) {
-                LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(px(280), px(66));
+                LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(px(o.art instanceof Art && ((Art) o.art).kind == 2 ? 396 : 280), px(66));
                 al.leftMargin = px(20);
                 c.addView(o.art, al);
             }
@@ -609,33 +609,22 @@ final class SideMenu {
             c.drawPath(q, pt);
         }
     }
-    /* amostra do estilo: 0 = XBX, 1 = PS, 2 = teclas do PC */
+    /* amostra do estilo, com os mesmos desenhos dos botões na tela: 0 = XBX, 1 = PS, 2 = teclas do PC */
     private final class Art extends View {
-        private final int kind; private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG); private final Path q = new Path();
+        private final int kind; private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
         Art(Context c, int kind) { super(c); this.kind = kind; pt.setTypeface(Typeface.create("sans-serif", Typeface.BOLD)); }
         @Override protected void onDraw(Canvas c) {
             c.scale(s, s);
             if (kind < 2) {
                 int[] m = { TouchControls.B_A, TouchControls.B_B, TouchControls.B_X, TouchControls.B_Y };
-                for (int i = 0; i < 4; i++) {
-                    float x = 33 + i * 70, y = 33; int col = TouchControls.faceColor(m[i], kind == 1);
-                    pt.setStyle(Paint.Style.FILL); pt.setColor(Color.argb(230, 11, 13, 16)); c.drawCircle(x, y, 29, pt);
-                    pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(4); pt.setColor(col); c.drawCircle(x, y, 29, pt);
-                    TouchControls.glyph(c, pt, q, m[i], kind == 1, x, y, 29, col, 1);
-                }
+                for (int i = 0; i < 4; i++) TouchControls.gameButton(c, m[i], kind == 1, 33 + i * 70, 33, 31, false, 1);
                 return;
             }
-            String[] k = { "Enter", "Esc", "↑" }; float[] w = { 112, 84, 58 }; float x = 0;
-            for (int i = 0; i < 3; i++) {
-                pt.setStyle(Paint.Style.FILL);
-                pt.setColor(Color.rgb(30, 22, 16)); c.drawRoundRect(x, 4, x + w[i], 62, 10, 10, pt);
-                pt.setShader(new android.graphics.LinearGradient(0, 6, 0, 55, Color.rgb(244, 241, 234), Color.rgb(207, 200, 186), android.graphics.Shader.TileMode.CLAMP));
-                c.drawRoundRect(x + 2, 6, x + w[i] - 2, 55, 8, 8, pt);
-                pt.setShader(null);
-                pt.setColor(Color.rgb(36, 28, 20)); pt.setTextAlign(Paint.Align.CENTER); pt.setTextSize(28);
-                Paint.FontMetrics fm = pt.getFontMetrics();
-                c.drawText(k[i], x + w[i] / 2, 30.5f - (fm.ascent + fm.descent) / 2, pt);
-                x += w[i] + 12;
+            float x = 2;
+            for (int i = 0; i < 4; i++) {
+                float w = i == 0 ? 56 : 40;
+                TouchControls.keyCap(c, pt, TouchControls.PCK[i], x + w, 33, w, 28, 28, 1, false, 1);
+                x += 2 * w + 12;
             }
         }
     }
