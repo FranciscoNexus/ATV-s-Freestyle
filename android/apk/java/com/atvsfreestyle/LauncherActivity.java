@@ -158,16 +158,8 @@ public class LauncherActivity extends Activity {
         android.graphics.Point sz = new android.graphics.Point();
         getWindowManager().getDefaultDisplay().getRealSize(sz);
         scrW = Math.max(sz.x, sz.y); scrH = Math.min(sz.x, sz.y);
-        if (s == ST_LANG) {   /* piloto encostado na borda direita, na altura toda da tela */
-            android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz_idioma", "drawable", getPackageName()), null);
-            float sc = Math.min(scrH / (float) d.getIntrinsicHeight(), scrW * 0.5f / d.getIntrinsicWidth());
-            art.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Math.round(d.getIntrinsicWidth() * sc), Math.round(d.getIntrinsicHeight() * sc), Gravity.BOTTOM | Gravity.END));
-            art.setImageDrawable(d);
-            u = Math.min(scrW / 2712f, scrH / 1220f);
-            place(head, true, 0, BODY_Y); place(col, true, BODY_Y, BODY_H); place(foot, true, FOOT_Y, FOOT_H);
-            return;
-        }
-        int k = Math.max(1, Math.min(N_STEPS, s == ST_PERM ? 1 : s == ST_FX ? ST_PERF : s));
+        /* idioma e armazenamento usam as imagens dos passos 4 e 7, longe delas, para não repetir em sequência */
+        int k = Math.max(1, Math.min(N_STEPS, s == ST_LANG ? ST_GAME : s == ST_PERM ? ST_DUB : s == ST_FX ? ST_PERF : s));
         boolean artRight = (k % 2) == 1;
         android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz" + k, "drawable", getPackageName()), null);
         float sc = Math.min(scrW / 2712f, scrH / 1220f);

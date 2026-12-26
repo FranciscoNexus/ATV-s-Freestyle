@@ -370,6 +370,7 @@ public class MainActivity extends SDLActivity {
             case Lang.KEY:   /* o menu se refaz sozinho; aqui, o painel e os botões de toque */
                 if (touch != null) touch.invalidate();
                 if (hud != null) hud.setMask(hudMask());
+                option(OPT_LEG_VIDEO, prefs.getBoolean("legenda_video", false));   /* muda junto com o idioma */
                 break;
             case "textos_pt":
                 option(OPT_TEXTS, prefs.getBoolean("textos_pt", true));

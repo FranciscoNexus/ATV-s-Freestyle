@@ -72,7 +72,7 @@ final class SideMenu {
         { Lang.s("Painel de desempenho", "Performance overlay"), "painel", Lang.s("Medidor de FPS, temperatura e consumo", "FPS, temperature and power meter") },
         { Lang.s("Gráficos", "Graphics"), "gfx", Lang.s("Limite de FPS, nitidez e sombra", "FPS limit, sharpness and shadow") },
         { "Driver", "drv", Lang.s("Troca o driver da placa de vídeo", "Changes the graphics card driver") },
-        { Lang.s("Localização", "Localization"), "loc", Lang.s("Idioma, tradução, legendas e dublagem", "Language, translation, subtitles and dubbing") },
+        { Lang.s("Localização", "Localization"), "loc", Lang.s("Idioma, tradução, legendas e dublagem", "Language, translation and dubbing") },
         { Lang.s("Avançado", "Advanced"), "adv", Lang.s("Ajustes técnicos e testes", "Technical settings and tests") },
         { "Extras", "extras", Lang.s("Atualização, relato de erros e créditos", "Updates, bug reports and credits") },
         { Lang.s("Sair do jogo", "Quit game"), SAIR, Lang.s("Fecha o jogo; a corrida atual é perdida", "Closes the game; the current race is lost") } }; }
@@ -188,15 +188,7 @@ final class SideMenu {
         LinearLayout t = new LinearLayout(ctx);
         t.setOrientation(LinearLayout.VERTICAL);
         int max = (key != null ? 735 : EDGE) - 78;
-        if (id.equals("loc")) {   /* bandeira do Brasil na frente do nome */
-            LinearLayout n = new LinearLayout(ctx);
-            n.setGravity(Gravity.CENTER_VERTICAL);
-            n.addView(fit(text(label, 60, C_CREAM, true), 60, max - 90));
-            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(px(46 * FlagView.ratio(false)), px(46));
-            fp.leftMargin = px(24);
-            n.addView(new FlagView(ctx, false), fp);
-            t.addView(n);
-        } else t.addView(fit(text(label, 60, C_CREAM, true), 60, max));
+        t.addView(fit(text(label, 60, C_CREAM, true), 60, max));
         TextView d = fit(text(desc, 34, C_HDESC, false), 34, EDGE - 78 - (key != null ? 72 : 0));
         d.setPadding(0, px(4), 0, 0);
         t.addView(d);
@@ -475,9 +467,11 @@ final class SideMenu {
                 subToggle(Lang.s("Tradução", "Translation"), "textos_pt", true);
                 note(Lang.s("Menus, dicas e mensagens do jogo em português do Brasil.", "Game menus, tips and messages in Brazilian Portuguese."));
                 gap(12);
-                subToggle(Lang.s("Legendas em vídeos", "Video subtitles"), "legenda_video", false);
-                note(Lang.s("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.", "Text and gray background in narrated videos. When off, only the voice remains. Applies from the next video."));
-                gap(12);
+                if (!Lang.en) {   /* em inglês ficam sempre ligadas (Lang.set) */
+                    subToggle("Legendas em vídeos", "legenda_video", false);
+                    note("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.");
+                    gap(12);
+                }
                 if (MainActivity.dubOffset(ctx) >= 0) subToggle(Lang.s("Dublagem", "Dubbing"), "dublagem", true);
                 else { sub(Lang.s("Dublagem", "Dubbing")); note(Lang.s("Esta versão do app foi montada sem as vozes.", "This version of the app was built without the voices.")); }
                 note(Lang.s("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.", "Narrator in Brazilian Portuguese, with an AI-generated voice. The original voice was not cloned. The riders stay in English."));

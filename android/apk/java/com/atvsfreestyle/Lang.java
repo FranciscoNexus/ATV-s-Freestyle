@@ -24,14 +24,20 @@ final class Lang {
     /* qualquer português do mundo abre em português; todos os outros idiomas, em inglês */
     static boolean systemPt(Context c) { return "pt".equals(c.getResources().getConfiguration().getLocales().get(0).getLanguage()); }
 
+    /* As legendas dos vídeos acompanham o idioma: em inglês ficam sempre ligadas (há
+       instruções do tutorial sem voz) e a opção some do menu; ao passar para o português
+       a opção volta a aparecer, desligada. */
     static void set(SharedPreferences p, boolean english) {
+        SharedPreferences.Editor e = p.edit().putString(KEY, english ? "en" : "pt");
+        if (english) e.putBoolean("legenda_video", true);
+        else if (en) e.putBoolean("legenda_video", false);
+        e.apply();
         en = english;
-        p.edit().putString(KEY, english ? "en" : "pt").apply();
     }
     /* escolha da primeira tela: em inglês o jogo começa no idioma original, sem dublagem */
     static void choose(SharedPreferences p, boolean english) {
         if (!(english ? "en" : "pt").equals(p.getString(KEY, null)))
-            p.edit().putBoolean("textos_pt", !english).putBoolean("dublagem", !english).putBoolean("legenda_video", false).apply();
+            p.edit().putBoolean("textos_pt", !english).putBoolean("dublagem", !english).putBoolean("legenda_video", english).apply();
         set(p, english);
     }
 }
