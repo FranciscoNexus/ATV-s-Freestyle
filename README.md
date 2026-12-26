@@ -10,12 +10,18 @@ own copy, and all the work on it is done on your device.
 
 ![A trick in the air with the sea in the background, captured in photo mode](docs/img/gallery/18-photo-mode-2.jpg)
 
-> **Current version: 1.1.** Download the APK from the
+> **Current version: 1.2.** Download the APK from the
 > [Releases](../../releases/latest) page. You need your own copy of PURE for PC, and
 > the steps are in [How to install](#how-to-install).
 >
-> **New in 1.1:** the app is now available in English as well as Brazilian
-> Portuguese.
+> **New in 1.2:**
+>
+> - **Mali GPU support.** The game now runs on Mali graphics cards. See
+>   [where it was tested](#where-it-was-tested).
+> - **The yellow filter can be removed.** The new
+>   [Image color](#yellow-filter-bloom-and-motion-blur) option takes out half or all
+>   of the game's yellow tint.
+> - **Bloom and motion blur can be softened or turned off.**
 
 ## Contents
 
@@ -29,6 +35,7 @@ own copy, and all the work on it is done on your device.
 - [Controls](#controls)
 - [Performance overlay and temperature emoji](#performance-overlay-and-temperature-emoji)
 - [Graphics and SGSR 1](#graphics-and-sgsr-1)
+- [Yellow filter, bloom, and motion blur](#yellow-filter-bloom-and-motion-blur)
 - [Video drivers and Turnip](#video-drivers-and-turnip)
 - [Side menu](#side-menu)
 - [Guided setup](#guided-setup)
@@ -53,6 +60,8 @@ own copy, and all the work on it is done on your device.
 | **Performance overlay** | GPU, CPU, RAM, power draw, temperatures, FPS, 1% low, frame time, and resolution |
 | **Temperature emoji** | Shows at a glance how hot your phone is |
 | **Graphics** | FPS limit, SGSR 1, shadow boost, and an image that matches your screen shape |
+| **Image options** | Remove the yellow filter, the bloom, and the motion blur, or just soften them |
+| **Graphics cards** | Adreno and, since version 1.2, Mali |
 | **Video drivers** | System driver or an imported one, such as Turnip |
 | **Stored effects** | Visual effects that were already built are reused, with fewer stutters |
 | **Saves** | In a folder of yours, outside the app, with nothing erased |
@@ -60,7 +69,9 @@ own copy, and all the work on it is done on your device.
 
 ## Where it was tested
 
-**All testing was done on a single device:**
+### Adreno
+
+Most of the testing was done on this device:
 
 | | |
 |---|---|
@@ -70,8 +81,8 @@ own copy, and all the work on it is done on your device.
 | Screen | 2712 x 1220 |
 | Video driver | **The original Qualcomm driver that comes with the system** |
 
-Averages taken from the logs of a few races, with the game rendering at
-1600 x 720:
+Averages taken from the logs of a few races on the Poco F6, with the game rendering
+at 1600 x 720:
 
 | Situation | Average FPS |
 |---|---|
@@ -81,6 +92,24 @@ Averages taken from the logs of a few races, with the game rendering at
 
 Heat makes a difference: after some time playing, the phone itself slows down to
 cool off. A lower FPS limit helps keep the temperature under control.
+
+### Mali
+
+Up to version 1.1, the game closed right after opening on Mali graphics cards. Version
+1.2 fixes that, and the fix **was tested on only one Mali device**, by a player who
+reported the problem and sent the logs:
+
+| | |
+|---|---|
+| Phone | Nothing A001 |
+| Processor | MediaTek MT6878 |
+| Graphics card | **Mali-G615 MC2** |
+| System | Android 16 |
+| Result | Steady 40 FPS with the FPS limit at 40, with the battery at up to 36 °C |
+
+Other Mali models should work too, but they have not been tested. **If you have a
+problem on a Mali graphics card, please
+[open an issue](#reporting-a-problem) and attach the logs.**
 
 Other devices and custom drivers may work, but they have not been tested yet.
 
@@ -278,7 +307,29 @@ be turned off.
   stretching.
 - **Shadow boost:** brightens the rider and the ATV when they are against the sun.
   It has light and strong levels.
-- **Sharper image (SGSR 1):** explained below.
+- **Image color, bloom, and motion blur:** explained
+  [below](#yellow-filter-bloom-and-motion-blur).
+- **Sharper image (SGSR 1):** explained [below](#sgsr-1).
+
+### Yellow filter, bloom, and motion blur
+
+The original game covers every track with a yellowish filter, a strong glow, and a
+speed blur. Under **Graphics**, in the side menu, you can now remove each one or only
+soften it:
+
+| Option | Choices | What it changes |
+|---|---|---|
+| **Image color** | Original, Soft, Neutral | The yellow filter. Soft removes half of it, and Neutral removes all of it. The brightness stays the same |
+| **Bloom** | Original, Soft, Off | The glow around the sky and bright areas |
+| **Motion blur** | Original, Soft, Off | The speed blur, which gets stronger with nitro |
+
+The three options start as **Original**, so the game looks the way it always did until
+you change them. They apply to races and to the loading screen. The game menus and the
+garage do not change.
+
+The same place on the track with each **Image color** choice:
+
+![The same place on the track with the image color at Original, Soft, and Neutral](docs/img/gallery/22-image-color.jpg)
 
 ### Default settings
 
@@ -294,7 +345,7 @@ picks a starting point:
 The 120 and unlimited settings are only used if you choose them. Resolution,
 quality, and shadows are changed in the game's own video options, and the defaults
 apply to a new save: if you already have a save, it keeps the options stored in it.
-Only the mid-range level was tested on a real phone.
+Only the mid-range level was tested on real phones.
 
 ### SGSR 1
 
@@ -343,7 +394,7 @@ controller.
 | **📷 next to the title** | Enters photo mode, during a race |
 | **Controls** | On-screen buttons, style, position, size, and vibration |
 | **Performance overlay** | Overlay items, layout, and temperature emoji |
-| **Graphics** | FPS limit, shadow boost, and SGSR 1 |
+| **Graphics** | FPS limit, shadow boost, image color, bloom, motion blur, and SGSR 1 |
 | **Driver** | Import, turn on, turn off, and remove drivers |
 | **Localization** | Language of the app and the game |
 | **Advanced** | Technical settings, explained below |
@@ -490,7 +541,6 @@ or clearing its data erases the save too.
 
 - **Online and local network play:** they do not work in this version, so they were
   removed from the main menu. Freeride takes the place of online play.
-- **Color filter:** appears under Graphics as "coming soon".
 - **Rider voices in Portuguese:** only the narrator is dubbed.
 
 ## Reporting a problem
@@ -499,6 +549,11 @@ In the side menu, under **Extras**, tap **Send logs and report a bug**. The app 
 the logs into a `.zip` file in the Download folder and opens the report page. Attach
 the file and say what you were doing when it happened, which phone you have, and
 whether you were using an imported driver.
+
+Since version 1.2 the logs are more complete. They include the phone model, graphics
+card, app settings, messages from the system about this app, and the list of files in
+the game folder with their checksums, but not the files themselves. Issues on GitHub
+are public, so take a look at the `.zip` first if you want to.
 
 ## What it is (and what it is not)
 
@@ -598,8 +653,9 @@ the APK.
 
 The photo mode and Freeride pictures are real captures, taken on a Poco F6. The end of
 race screen is also real. The setup, controls, overlay, and menu screens were generated
-on a computer with the code of app version 1.1, the last three over one of those
-captures. The numbers in the overlay are an example. The SGSR 1 comparison was computed
+on a computer with the app's own code (version 1.1, and version 1.2 for the Controls
+and Graphics options), the last three over one of those captures. The image color
+comparison uses real captures from the Poco F6. The numbers in the overlay are an example. The SGSR 1 comparison was computed
 from a capture of the game.
 
 ## Disclaimer
