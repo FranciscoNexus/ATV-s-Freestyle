@@ -60,7 +60,7 @@ public class TouchControls extends ViewGroup {
         B_A = 0x1000, B_B = 0x2000, B_X = 0x4000, B_Y = 0x8000;
 
     static final int CORRIDA = 0, MENUS = 1;
-    private static final String[] TABS = { "Corrida", "Menus" };
+    private static String[] tabs() { return new String[] { Lang.s("Corrida", "Race"), "Menus" }; }
     static final int XBOX = 0, PS = 1, PC = 2;   /* estilo do desenho */
 
     private static final int STICK = 0, DPAD = 1, FACE = 2, PEDALS = 3, TRICKS = 4, PAUSE = 5, AUTO = 6, KB = 7, PHOTO = 8;
@@ -80,7 +80,7 @@ public class TouchControls extends ViewGroup {
         final String id, name; final int kind, mask;
         final float dx, dy;      /* centro padrão, em u (dx < 0 = distância da borda direita) */
         final float w, h;        /* metade da largura e da altura, em u */
-        float bx, by;            /* centro com "Tamanho de todos" em 100%, em px */
+        float bx, by;            /* centro com Lang.s("Tamanho de todos", "Size of all") em 100%, em px */
         float cx, cy;            /* centro atual, em px */
         float size = 1;          /* tamanho deste botão */
         boolean down;
@@ -308,7 +308,7 @@ public class TouchControls extends ViewGroup {
         arrange();
         lastW = W; lastH = H;
     }
-    /* "Tamanho de todos": cada conjunto cresce em volta do próprio centro e, se
+    /* Lang.s("Tamanho de todos", "Size of all"): cada conjunto cresce em volta do próprio centro e, se
        passar da borda da tela, volta para dentro inteiro, sem juntar os botões */
     private void arrange() {
         for (Btn[] g : groups) {
@@ -677,7 +677,7 @@ public class TouchControls extends ViewGroup {
             flame(c, x, ny - nr * 0.02f, nr / 25.5f, n ? Color.WHITE : FIRE);
             gameButton(c, B_X, style == PS, x, ny + nr * 0.33f, nr * 0.42f, false, op(1));
         }
-        if (pc) tag(c, "Espaço", x, ny + nr * 0.95f, 33 * k, 12 * k, 15.5f * k, 1);
+        if (pc) tag(c, Lang.s("Espaço", "Space"), x, ny + nr * 0.95f, 33 * k, 12 * k, 15.5f * k, 1);
         float by = b.cy + (autoOn ? 72.5f : 117.5f) * k, bw = (autoOn ? 100 : 96) * k, bh = (autoOn ? 150 : 74) * k;
         if (!autoOn) {
             float gy = b.cy - 2.5f * k;
@@ -1035,12 +1035,25 @@ public class TouchControls extends ViewGroup {
     private static final float[] SY = { 151, 205, 259 };   /* linha de cada barra */
     private float sv(int i) { return i == 0 ? (chosen != null ? (chosen.size - S_MIN) / (S_MAX - S_MIN) : 0.5f) : i == 1 ? (sizeAll - S_MIN) / (S_MAX - S_MIN) : (alpha - A_MIN) / (1 - A_MIN); }
 
+    private static String english(String id) {
+        switch (id) {
+            case "analogico": return "analog stick";
+            case "pedais": return "nitro, gas and brake";
+            case "manobras": return "tricks";
+            case "pausa": return "pause";
+            case "auto": return "AUTO (tap to toggle)";
+            case "direcional": return "D-pad";
+            case "teclado": return "keyboard";
+            case "foto": return "photo mode";
+            default: return id.substring(id.length() - 1).toUpperCase(java.util.Locale.ROOT);   /* menu_a = A */
+        }
+    }
     private String chosenName() {
-        if (chosen == null) return "Toque num botão e arraste";
-        String n = chosen.name;
+        if (chosen == null) return Lang.s("Toque num botão e arraste", "Touch a button and drag it");
+        String n = Lang.en ? english(chosen.id) : chosen.name;
         if (chosen.kind == FACE && style == PC) n = PCK[faceIndex(chosen.mask)];
         else if (chosen.kind == FACE && style == PS) n = chosen.mask == B_A ? "✕" : chosen.mask == B_B ? "○" : chosen.mask == B_X ? "□" : "△";
-        return "Botão escolhido: " + n;
+        return Lang.s("Botão escolhido: ", "Selected button: ") + n;
     }
 
     private void drawEditor(Canvas c) {
@@ -1051,7 +1064,7 @@ public class TouchControls extends ViewGroup {
         else { p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(58, 43, 30)); c.drawRoundRect(rf, 12 * s, 12 * s, p); }
         p.setStyle(Paint.Style.FILL);
         p.setShadowLayer(2 * s, 1.5f * s, 1.5f * s, Color.argb(210, 0, 0, 0));
-        for (int i = 0; i < TABS.length; i++) {
+        for (int i = 0; i < tabs().length; i++) {
             float tx = X + (185 + i * 130) * s, ty = Y + 52 * s;
             if (i == tab && strip != null) {
                 p.clearShadowLayer(); p.setColor(Color.WHITE);
@@ -1061,11 +1074,11 @@ public class TouchControls extends ViewGroup {
                 p.setShadowLayer(2 * s, 1.5f * s, 1.5f * s, Color.argb(210, 0, 0, 0));
             }
             p.setColor(i == tab ? CREAM : Color.rgb(185, 169, 143));
-            center(c, TABS[i], tx, ty, 20 * s);
+            center(c, tabs()[i], tx, ty, 20 * s);
         }
         p.setTextAlign(Paint.Align.LEFT); p.setTextSize(17 * s); p.setColor(AMBER);
         c.drawText(chosenName(), X + 44 * s, Y + 106 * s, p);
-        String[] n = { "Tamanho deste botão", "Tamanho de todos", "Opacidade" };
+        String[] n = { Lang.s("Tamanho deste botão", "Size of this button"), Lang.s("Tamanho de todos", "Size of all"), Lang.s("Opacidade", "Opacity") };
         for (int i = 0; i < 3; i++) {
             float y = Y + SY[i] * s, L = X + 44 * s, W = 412 * s, v = sv(i);
             boolean dim = i == 0 && chosen == null;
@@ -1084,9 +1097,9 @@ public class TouchControls extends ViewGroup {
         p.clearShadowLayer();
         btnRect(0); p.setColor(Color.argb(190, 29, 21, 16)); c.drawRoundRect(rf, 10 * s, 10 * s, p);
         p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(s); p.setColor(al(CREAM, 0.4f)); c.drawRoundRect(rf, 10 * s, 10 * s, p); p.setStyle(Paint.Style.FILL);
-        p.setColor(CREAM); center(c, "Restaurar padrão", rf.centerX(), rf.centerY(), 17 * s);
+        p.setColor(CREAM); center(c, Lang.s("Restaurar padrão", "Restore default"), rf.centerX(), rf.centerY(), 17 * s);
         btnRect(1); p.setColor(SideMenu.C_ON); c.drawRoundRect(rf, 10 * s, 10 * s, p);
-        p.setColor(Color.rgb(20, 33, 13)); center(c, "Salvar", rf.centerX(), rf.centerY(), 18 * s);
+        p.setColor(Color.rgb(20, 33, 13)); center(c, Lang.s("Salvar", "Save"), rf.centerX(), rf.centerY(), 18 * s);
     }
     private void btnRect(int i) {
         float s = u(), l = px() + (i == 0 ? 44 : 260) * s, t = py() + 298 * s;
@@ -1113,7 +1126,7 @@ public class TouchControls extends ViewGroup {
                 /* o botão escolhido fica por cima do painel e pode ser puxado de lá */
                 if (chosen != null && shown(chosen) && hit(chosen, x, y)) { dragB = chosen; }
                 else if (ix >= 0 && ix <= 500 && iy >= 0 && iy <= 380) {
-                    if (iy >= 22 && iy <= 82) for (int i = 0; i < TABS.length; i++) if (Math.abs(ix - 185 - i * 130) <= 62) { tab = i; chosen = null; invalidate(); return true; }
+                    if (iy >= 22 && iy <= 82) for (int i = 0; i < tabs().length; i++) if (Math.abs(ix - 185 - i * 130) <= 62) { tab = i; chosen = null; invalidate(); return true; }
                     btnRect(0); if (rf.contains(x, y)) { restore(); return true; }
                     btnRect(1); if (rf.contains(x, y)) { finishEdit(); return true; }
                     if (ix >= 20 && ix <= 480) for (int i = 0; i < 3; i++) if (iy >= SY[i] - 22 && iy < SY[i] + 32) {

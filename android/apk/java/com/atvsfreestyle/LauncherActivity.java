@@ -25,7 +25,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 
-/* Tela de entrada. Na primeira abertura, um passo a passo:
+/* Tela de entrada. Na primeira abertura, a escolha do idioma e um passo a passo:
      1. permissão de acesso aos arquivos
      2. pasta onde será criada a pasta "Logs" (ou a padrão do app)
      3. pasta onde será criada a pasta "Save" (ou a padrão do app); o save que
@@ -40,7 +40,8 @@ public class LauncherActivity extends Activity {
                         KEY_SETUP = "passo_a_passo_feito";
     static final int REQ_GAME = 1, REQ_SAVE = 2, REQ_LOGS = 3, REQ_FX = 4, REQ_DRV = 5;
     static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_PERF = 3, ST_GAME = 4, ST_PREP = 5, ST_TRAD = 6, ST_DUB = 7, N_STEPS = 7,
-                     ST_FX = 8;   /* só a pasta de efeitos, pelo atalho do ícone */
+                     ST_FX = 8,   /* só a pasta de efeitos, pelo atalho do ícone */
+                     ST_LANG = 9; /* idioma do app, antes de tudo, só numa instalação nova */
 
     private SharedPreferences prefs;
     private int step = -1;
@@ -66,9 +67,9 @@ public class LauncherActivity extends Activity {
         for (String[] k : KNOWN) {
             File f = null;
             if (names != null) for (String n : names) if (n.equalsIgnoreCase(k[0])) f = new File(dir, n);
-            if (f == null) { sb.append("• ").append(k[0]).append(": não encontrado\n"); continue; }
+            if (f == null) { sb.append("• ").append(k[0]).append(Lang.s(": não encontrado\n", ": not found\n")); continue; }
             String h = sha256(f);
-            if (!k[1].equals(h)) sb.append("• ").append(k[0]).append(h == null ? ": não consegui ler\n" : ": versão diferente\n");
+            if (!k[1].equals(h)) sb.append("• ").append(k[0]).append(h == null ? Lang.s(": não consegui ler\n", ": could not be read\n") : Lang.s(": versão diferente\n", ": different version\n"));
         }
         return sb.length() == 0 ? null : sb.toString();
     }
@@ -123,6 +124,7 @@ public class LauncherActivity extends Activity {
            apagou e o passo a passo pulou os passos 5 e 6) */
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        Lang.load(this, prefs);
         dp = getResources().getDisplayMetrics().density;
         root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -156,6 +158,15 @@ public class LauncherActivity extends Activity {
         android.graphics.Point sz = new android.graphics.Point();
         getWindowManager().getDefaultDisplay().getRealSize(sz);
         scrW = Math.max(sz.x, sz.y); scrH = Math.min(sz.x, sz.y);
+        if (s == ST_LANG) {   /* piloto encostado na borda direita, na altura toda da tela */
+            android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz_idioma", "drawable", getPackageName()), null);
+            float sc = Math.min(scrH / (float) d.getIntrinsicHeight(), scrW * 0.5f / d.getIntrinsicWidth());
+            art.setLayoutParams(new android.widget.FrameLayout.LayoutParams(Math.round(d.getIntrinsicWidth() * sc), Math.round(d.getIntrinsicHeight() * sc), Gravity.BOTTOM | Gravity.END));
+            art.setImageDrawable(d);
+            u = Math.min(scrW / 2712f, scrH / 1220f);
+            place(head, true, 0, BODY_Y); place(col, true, BODY_Y, BODY_H); place(foot, true, FOOT_Y, FOOT_H);
+            return;
+        }
         int k = Math.max(1, Math.min(N_STEPS, s == ST_PERM ? 1 : s == ST_FX ? ST_PERF : s));
         boolean artRight = (k % 2) == 1;
         android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz" + k, "drawable", getPackageName()), null);
@@ -255,6 +266,7 @@ public class LauncherActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (isFinishing()) return;
+        if (step == ST_LANG) { show(step); return; }
         if (waiting) { waiting = false; if (step == ST_PERM) decide(); else show(step); return; }
         decide();
     }
@@ -262,6 +274,7 @@ public class LauncherActivity extends Activity {
     /* escolhe o passo a mostrar */
     private void decide() {
         String act = getIntent() != null ? getIntent().getAction() : null;
+        if (!Lang.chosen(prefs)) { show(ST_LANG); return; }
         if (!hasPermission()) { show(ST_PERM); return; }
         if (act != null && act.endsWith("TROCAR_PASTA")) { single = true; show(ST_GAME); return; }
         if (act != null && act.endsWith("TROCAR_SAVE")) { single = true; show(ST_SAVE); return; }
@@ -303,6 +316,7 @@ public class LauncherActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (!single && step > ST_LOGS && step <= ST_DUB) show(step - 1);
+        else if (!single && (step == ST_LOGS || step == ST_PERM) && !prefs.getBoolean(KEY_SETUP, false)) show(ST_LANG);
         else super.onBackPressed();
     }
 
@@ -385,8 +399,8 @@ public class LauncherActivity extends Activity {
         lp.topMargin = (int) (6 * dp);
         box.addView(row, lp);
     }
-    private static final String HOLD = "Para trocar esta pasta depois, toque e segure no ícone do jogo.";
-    private String stepLabel(int s) { return single || s == ST_PERM ? "" : "Passo " + s + " de " + N_STEPS; }
+    private static String hold() { return Lang.s("Para trocar esta pasta depois, toque e segure no ícone do jogo.", "To change this folder later, touch and hold the game icon."); }
+    private String stepLabel(int s) { return single || s == ST_PERM || s == ST_LANG ? "" : Lang.s("Passo ", "Step ") + s + Lang.s(" de ", " of ") + N_STEPS; }
 
     private void show(int s) {
         step = s;
@@ -403,12 +417,21 @@ public class LauncherActivity extends Activity {
     }
     private void build(int s) {
         switch (s) {
+        case ST_LANG:
+            header(Lang.s("Escolha o idioma", "Choose your language"));
+            text(Lang.s("Toque em uma bandeira. A instalação, o menu lateral e os avisos vão aparecer no idioma escolhido.",
+                        "Tap a flag. The setup, the side menu and the messages will use the language you choose."), 14, C_GRAY, false);
+            gap(12);
+            flags();
+            gap(12);
+            text(Lang.s("Dá para mudar depois no menu lateral, em Localização.", "You can change this later in the side menu, under Localization."), 13, C_TIP, false);
+            footer(Lang.s("Próximo passo", "Next step"), true, v -> { Lang.choose(prefs, Lang.en); step = -1; decide(); });
+            break;
         case ST_PERM:
-            header("Acesso ao armazenamento");
-            text("O app precisa ler os arquivos do seu jogo e gravar o save e os logs nas pastas que você escolher. " +
-                 "Na próxima tela, ative \"Permitir acesso para gerenciar todos os arquivos\" e volte para o app.", 14, C_GRAY, false);
+            header(Lang.s("Acesso ao armazenamento", "Storage access"));
+            text(Lang.s("O app precisa ler os arquivos do seu jogo e gravar o save e os logs nas pastas que você escolher. Na próxima tela, ative \"Permitir acesso para gerenciar todos os arquivos\" e volte para o app.", "The app needs to read your game files and write the save and the logs to the folders you choose. On the next screen, turn on \"Allow access to manage all files\" and come back to the app."), 14, C_GRAY, false);
             gap(6);
-            footer("Liberar acesso", true, v -> {
+            footer(Lang.s("Liberar acesso", "Allow access"), true, v -> {
                 waiting = true;
                 try {
                     startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
@@ -416,28 +439,25 @@ public class LauncherActivity extends Activity {
                     try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); } catch (Exception e2) { waiting = false; }
                 }
             });
-            button("Sair", false, v -> finish());
+            button(Lang.s("Sair", "Exit"), false, v -> finish());
             break;
         case ST_LOGS:
-            folderStep("Pasta dos logs", "Os logs são relatórios do que acontece enquanto você joga. Se tiver algum problema, " +
-                "use \"Enviar logs e reportar um bug\" em Extras, no menu lateral do jogo: os logs são juntados num arquivo e a página para relatar abre sozinha.\n" + HOLD,
+            folderStep(Lang.s("Pasta dos logs", "Logs folder"), Lang.s("Os logs são relatórios do que acontece enquanto você joga. Se tiver algum problema, use \"Enviar logs e reportar um bug\" em Extras, no menu lateral do jogo: os logs são juntados num arquivo e a página para relatar abre sozinha.\n", "Logs are reports of what happens while you play. If you run into a problem, use \"Send logs and report a bug\" under Extras, in the in-game side menu: the logs are packed into one file and the report page opens by itself.\n") + hold(),
                 prefs.getString(KEY_LOGS, null) != null ? logsDir(this).getAbsolutePath() : null, REQ_LOGS);
             break;
         case ST_SAVE:
-            folderStep("Pasta do save", "O save guarda seu progresso e suas configurações. Ele fica nesta pasta, fora do app: " +
-                "atualizar ou reinstalar não apaga nada. Se você trocar de pasta, o save vai junto.\n" + HOLD,
+            folderStep(Lang.s("Pasta do save", "Save folder"), Lang.s("O save guarda seu progresso e suas configurações. Ele fica nesta pasta, fora do app: atualizar ou reinstalar não apaga nada. Se você trocar de pasta, o save vai junto.\n", "The save keeps your progress and settings. It stays in this folder, outside the app: updating or reinstalling erases nothing. If you change folders, the save moves too.\n") + hold(),
                 prefs.getString(KEY_SAVE, null) != null ? saveDir(this).getAbsolutePath() : null, REQ_SAVE);
             break;
         case ST_GAME: {
             String dir = prefs.getString(KEY_DIR, null);
             if (dir != null && !hasExe(new File(dir))) dir = null;
-            folderStep("Pasta do jogo", "Escolha a pasta que tem o Pure.exe e a pasta Data. O app recompila só o executável e as DLLs; " +
-                "fases, músicas e vídeos continuam sendo lidos desta pasta sempre que você joga. Não apague a pasta do jogo.\n" + HOLD,
+            folderStep(Lang.s("Pasta do jogo", "Game folder"), Lang.s("Escolha a pasta que tem o Pure.exe e a pasta Data. O app recompila só o executável e as DLLs; fases, músicas e vídeos continuam sendo lidos desta pasta sempre que você joga. Não apague a pasta do jogo.\n", "Choose the folder that contains Pure.exe and the Data folder. The app only recompiles the executable and the DLLs; tracks, music and videos are still read from this folder every time you play. Do not delete the game folder.\n") + hold(),
                 dir, REQ_GAME);
             break;
         }
         case ST_FX:
-            header("Pasta de efeitos");
+            header(Lang.s("Pasta de efeitos", "Effects folder"));
             fxPart();
             break;
         case ST_PERF:
@@ -447,63 +467,91 @@ public class LauncherActivity extends Activity {
             prepare();
             break;
         case ST_TRAD:
-            question("Tradução", "Deseja traduzir todos os textos do jogo para português do Brasil?",
-                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Localização.", "Próximo passo", "textos_pt", v -> show(ST_DUB));
+            question(Lang.s("Tradução", "Translation"), Lang.s("Deseja traduzir todos os textos do jogo para português do Brasil?", "Do you want to translate all the game text into Brazilian Portuguese?"),
+                     Lang.s("Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Localização.", "The game menus, tips and messages will appear in Portuguese. Choose No to keep the game in English. You can change this later in the side menu, under Localization."), Lang.s("Próximo passo", "Next step"), "textos_pt", v -> show(ST_DUB));
             break;
         case ST_DUB:
-            question("Dublagem", "Deseja dublar as vozes do narrador do jogo para português do Brasil?",
-                     "Somente o narrador é dublado. Os pilotos continuam em inglês.\nA dublagem usa uma voz gerada por I.A. A voz original não foi clonada.", "Iniciar jogo", MainActivity.dubOffset(this) >= 0 ? "dublagem" : null,
+            question(Lang.s("Dublagem", "Dubbing"), Lang.s("Deseja dublar as vozes do narrador do jogo para português do Brasil?", "Do you want the game narrator dubbed into Brazilian Portuguese?"),
+                     Lang.s("Somente o narrador é dublado. Os pilotos continuam em inglês.\nA dublagem usa uma voz gerada por I.A. A voz original não foi clonada.", "Only the narrator is dubbed. The riders stay in English.\nThe dubbing uses an AI-generated voice. The original voice was not cloned. Choose No to keep the original narrator."), Lang.s("Iniciar jogo", "Start game"), MainActivity.dubOffset(this) >= 0 ? "dublagem" : null,
                      v -> { step = -1; startGame(); });
             break;
         }
     }
-    /* passos 1 a 3: antes de escolher, "Escolher pasta" no rodapé; depois, o
-       caminho com 🔄 e "Trocar pasta", e "Próximo passo" no rodapé */
+    /* as duas bandeiras; a escolhida tem contorno azul e a tela muda de idioma na hora */
+    private void flags() {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER);
+        for (int i = 0; i < 2; i++) {
+            final boolean us = i == 0, on = Lang.en == us;
+            LinearLayout c = new LinearLayout(this);
+            c.setOrientation(LinearLayout.VERTICAL);
+            c.setGravity(Gravity.CENTER_HORIZONTAL);
+            int m = Math.round(34 * u);
+            c.setPadding(m, m, m, Math.round(20 * u));
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(32 * u); g.setColor(on ? Color.rgb(24, 44, 60) : Color.rgb(20, 22, 27));
+            g.setStroke(Math.max(1, Math.round((on ? 7 : 2) * u)), on ? C_BLUE : Color.rgb(60, 66, 80));
+            c.setBackground(g);
+            int h = Math.round(230 * u);
+            FlagView f = new FlagView(this, us);
+            f.setAlpha(on ? 1 : 0.55f);
+            c.addView(f, new LinearLayout.LayoutParams(Math.round(h * FlagView.ratio(us)), h));
+            TextView t = text(c, us ? "English" : "Português (Brasil)", 0, on ? Color.WHITE : C_GRAY, on);
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 46 * u * fs);
+            t.setPadding(0, Math.round(18 * u), 0, 0);
+            c.setClickable(true); c.setFocusable(true);
+            c.setContentDescription(us ? "English" : "Português (Brasil)");
+            c.setOnClickListener(v -> { if (Lang.en != us) { Lang.en = us; show(step); } });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(470 * u), LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = lp.rightMargin = Math.round(22 * u);
+            row.addView(c, lp);
+        }
+        box.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+    /* passos 1 a 3: antes de escolher, Lang.s("Escolher pasta", "Choose folder") no rodapé; depois, o
+       caminho com 🔄 e Lang.s("Trocar pasta", "Change folder"), e Lang.s("Próximo passo", "Next step") no rodapé */
     private void folderStep(String title, String tip, String path, int req) {
         header(title);
         text(tip, 14, C_GRAY, false);
         gap(4);
         if (path == null) {
-            footer("Escolher pasta", true, v -> pick(req));
-            if (req == REQ_GAME) button("Sair", false, v -> finish());
+            footer(Lang.s("Escolher pasta", "Choose folder"), true, v -> pick(req));
+            if (req == REQ_GAME) button(Lang.s("Sair", "Exit"), false, v -> finish());
             return;
         }
         pathRow(path, req);
         if (req == REQ_GAME) {
             boolean ok = path.equals(prefs.getString("jogo_conferido", ""));
-            text((ok ? "✓ Pure.exe versão 1.0.0.1 conferido" : "Pure.exe diferente da versão testada (1.0.0.1)"), 13,
+            text((ok ? Lang.s("✓ Pure.exe versão 1.0.0.1 conferido", "✓ Pure.exe version 1.0.0.1 verified") : Lang.s("Pure.exe diferente da versão testada (1.0.0.1)", "Pure.exe differs from the tested version (1.0.0.1)")), 13,
                  ok ? Color.rgb(110, 220, 130) : Color.rgb(255, 196, 90), false);
         }
-        button("Trocar pasta", false, v -> pick(req));
-        footer(single ? "Concluir" : "Próximo passo", true, v -> next());
+        button(Lang.s("Trocar pasta", "Change folder"), false, v -> pick(req));
+        footer(single ? Lang.s("Concluir", "Done") : Lang.s("Próximo passo", "Next step"), true, v -> next());
     }
     /* passo 3: Performance e Estabilidade (tudo opcional) */
-    private static final String FX_TIP = "Os efeitos visuais são montados enquanto você joga, o que pode causar pequenos engasgos na primeira vez. "
-        + "Eles ficam guardados nesta pasta e, nas próximas vezes, o jogo fica mais rápido e estável. Se você mantiver a pasta, eles são "
-        + "reaproveitados mesmo depois de reinstalar ou atualizar o app. Sem pasta personalizada, o app usa uma pasta interna, que se perde "
-        + "ao reinstalar ou apagar os dados.";
+    private static String fxTip() { return Lang.s("Os efeitos visuais são montados enquanto você joga, o que pode causar pequenos engasgos na primeira vez. Eles ficam guardados nesta pasta e, nas próximas vezes, o jogo fica mais rápido e estável. Se você mantiver a pasta, eles são reaproveitados mesmo depois de reinstalar ou atualizar o app. Sem pasta personalizada, o app usa uma pasta interna, que se perde ao reinstalar ou apagar os dados.", "Visual effects are built while you play, which can cause small stutters the first time. They are kept in this folder and, from then on, the game runs faster and smoother. If you keep the folder, they are reused even after you reinstall or update the app. Without a custom folder, the app uses an internal one, which is lost when you reinstall or clear the data."); }
     private void perfStep() {
-        header("Performance e Estabilidade");
-        question2("Importar driver de vídeo?");
-        text("Sem driver de vídeo, o jogo usa o driver do sistema.", 13, C_GRAY, false);
+        header(Lang.s("Performance e Estabilidade", "Performance and Stability"));
+        question2(Lang.s("Importar driver de vídeo?", "Import a video driver?"));
+        text(Lang.s("Sem driver de vídeo, o jogo usa o driver do sistema.", "Without one, the game uses the system driver."), 13, C_GRAY, false);
         for (Drivers.Info d : Drivers.list(this)) removableRow(Drivers.label(d), () -> { Drivers.remove(this, d.id); show(step); });
         plus(v -> pickDriver(this, REQ_DRV));
         gap(6);
         fxPart();
     }
     private void fxPart() {
-        question2("Criar ou vincular pasta de efeitos?");
-        text(FX_TIP, 12, C_GRAY, false);
+        question2(Lang.s("Criar ou vincular pasta de efeitos?", "Create or link an effects folder?"));
+        text(fxTip(), 12, C_GRAY, false);
         File fx = Drivers.fxDir(this);
         if (fx != null) {
             removableRow(fx.getAbsolutePath(), () -> { Mover.unlinkFx(this, prefs); changed = true; show(step); });
             int n = Drivers.fxCount(fx);
-            text(n > 0 ? "✓ Pasta vinculada: " + n + " efeitos guardados" : "✓ Pasta vinculada (os efeitos aparecem aqui conforme você joga)", 13, Color.rgb(110, 220, 130), false);
+            text(n > 0 ? Lang.s("✓ Pasta vinculada: ", "✓ Folder linked: ") + n + Lang.s(" efeitos guardados", " effects stored") : Lang.s("✓ Pasta vinculada (os efeitos aparecem aqui conforme você joga)", "✓ Folder linked (effects show up here as you play)"), 13, Color.rgb(110, 220, 130), false);
         } else plus(v -> pick(REQ_FX));
-        footer(single ? "Concluir" : "Próximo passo", true, v -> next());
+        footer(single ? Lang.s("Concluir", "Done") : Lang.s("Próximo passo", "Next step"), true, v -> next());
     }
     private void question2(String q) {
-        TextView t = text(q + "  (Opcional)", 16, Color.WHITE, true);
+        TextView t = text(q + Lang.s("  (Opcional)", "  (Optional)"), 16, Color.WHITE, true);
         android.text.SpannableString sp = new android.text.SpannableString(t.getText());
         int i = q.length();
         sp.setSpan(new android.text.style.ForegroundColorSpan(Color.rgb(142, 160, 176)), i, sp.length(), 0);
@@ -558,25 +606,25 @@ public class LauncherActivity extends Activity {
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
         if (a instanceof LauncherActivity) ((LauncherActivity) a).waiting = true;
         try { a.startActivityForResult(i, req); }
-        catch (Exception e) { Toast.makeText(a, "Não consegui abrir o seletor de arquivos.", Toast.LENGTH_LONG).show(); }
+        catch (Exception e) { Toast.makeText(a, Lang.s("Não consegui abrir o seletor de arquivos.", "Could not open the file picker."), Toast.LENGTH_LONG).show(); }
     }
     /* importa em segundo plano; o novo driver já fica ligado */
     static void importDriver(Activity a, Uri uri, Runnable done) {
-        Toast.makeText(a, "Importando o driver…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(a, Lang.s("Importando o driver…", "Importing the driver…"), Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String err = null; Drivers.Info d = null;
             try { d = Drivers.importZip(a, uri); Drivers.setActive(a, d.id); } catch (Exception e) { err = e.getMessage(); }
             final String fe = err; final Drivers.Info fd = d;
             a.runOnUiThread(() -> {
-                if (fe != null) new android.app.AlertDialog.Builder(a).setTitle("Driver não importado").setMessage(fe).setPositiveButton("OK", null).show();
-                else Toast.makeText(a, "Driver importado e ligado: " + Drivers.label(fd), Toast.LENGTH_LONG).show();
+                if (fe != null) new android.app.AlertDialog.Builder(a).setTitle(Lang.s("Driver não importado", "Driver not imported")).setMessage(fe).setPositiveButton("OK", null).show();
+                else Toast.makeText(a, Lang.s("Driver importado e ligado: ", "Driver imported and turned on: ") + Drivers.label(fd), Toast.LENGTH_LONG).show();
                 if (done != null) done.run();
             });
         }).start();
     }
 
     /* passos 6 e 7: ainda não disponíveis */
-    /* key: opção que o Sim/Não grava; null = ainda não existe ("Em breve") */
+    /* key: opção que o Sim/Não grava; null = ainda não existe (Lang.s("Em breve", "Coming soon")) */
     private void question(String title, String q, String tip, String go, String key, View.OnClickListener l) {
         header(title);
         text(q, 17, Color.WHITE, false).setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -584,33 +632,33 @@ public class LauncherActivity extends Activity {
         gap(4);
         if (key != null) {
             boolean yes = prefs.getBoolean(key, true);
-            buttons2("Sim", yes, true, v -> { prefs.edit().putBoolean(key, true).apply(); show(step); },
-                     "Não", !yes, true, v -> { prefs.edit().putBoolean(key, false).apply(); show(step); }, 36);
+            buttons2(Lang.s("Sim", "Yes"), yes, true, v -> { prefs.edit().putBoolean(key, true).apply(); show(step); },
+                     Lang.s("Não", "No"), !yes, true, v -> { prefs.edit().putBoolean(key, false).apply(); show(step); }, 36);
         } else {
-            buttons2("Sim", false, false, null, "Não", false, false, null, 36);
-            text("Em breve", 13, Color.rgb(255, 196, 90), true);
+            buttons2(Lang.s("Sim", "Yes"), false, false, null, Lang.s("Não", "No"), false, false, null, 36);
+            text(Lang.s("Em breve", "Coming soon"), 13, Color.rgb(255, 196, 90), true);
         }
         footer(go, true, l);
     }
 
     /* ---------- recompilação com dicas ---------- */
-    private static final String[] TIPS = {
-        "Seu save nunca é apagado. Se a pasta escolhida já tiver um Save, o app pergunta se você quer continuar com ele ou começar um jogo novo; no jogo novo o antigo vira Save_Old (depois Save_Old2, Save_Old3...). Para voltar a um save antigo, com o jogo fechado, renomeie a pasta atual e deixe só \"Save\" no nome da que você quer.",
-        "Para fazer backup do seu progresso, é só copiar a pasta Save para outro lugar.",
-        "Atualizar, reinstalar ou apagar os dados do app não apaga o save, porque ele fica na pasta que você escolheu.",
-        "Para trocar a pasta do jogo, do save, dos logs ou dos efeitos depois, toque e segure no ícone do jogo.",
-        "Não apague a pasta do jogo: o app recompila só o executável e as DLLs, e fases, músicas e vídeos são lidos dela sempre que você joga.",
-        "O menu lateral abre com o Select do controle ou tocando na borda esquerda da tela.",
-        "No menu lateral você liga o painel de desempenho (FPS, CPU, GPU e temperatura) e escolhe linha ou coluna.",
-        "No menu lateral você escolhe o desenho dos botões na tela: Xbox, PlayStation ou automático.",
-        "Em Driver, no menu lateral, você liga, desliga, importa e remove drivers de vídeo. Com todos desligados, o jogo usa o driver do sistema.",
-        "Os efeitos visuais montados enquanto você joga ficam guardados na pasta de efeitos: da segunda vez em diante o jogo engasga menos.",
-    };
+    private static String[] tips() { return new String[] {
+        Lang.s("Seu save nunca é apagado. Se a pasta escolhida já tiver um Save, o app pergunta se você quer continuar com ele ou começar um jogo novo; no jogo novo o antigo vira Save_Old (depois Save_Old2, Save_Old3...). Para voltar a um save antigo, com o jogo fechado, renomeie a pasta atual e deixe só \"Save\" no nome da que você quer.", "Your save is never erased. If the chosen folder already has a Save, the app asks whether you want to continue with it or start a new game; with a new game, the old one becomes Save_Old (then Save_Old2, Save_Old3...). To go back to an old save, close the game, rename the current folder and give the name \"Save\" to the one you want."),
+        Lang.s("Para fazer backup do seu progresso, é só copiar a pasta Save para outro lugar.", "To back up your progress, just copy the Save folder somewhere else."),
+        Lang.s("Atualizar, reinstalar ou apagar os dados do app não apaga o save, porque ele fica na pasta que você escolheu.", "Updating, reinstalling or clearing the app data does not erase the save, because it stays in the folder you chose."),
+        Lang.s("Para trocar a pasta do jogo, do save, dos logs ou dos efeitos depois, toque e segure no ícone do jogo.", "To change the game, save, logs or effects folder later, touch and hold the game icon."),
+        Lang.s("Não apague a pasta do jogo: o app recompila só o executável e as DLLs, e fases, músicas e vídeos são lidos dela sempre que você joga.", "Do not delete the game folder: the app only recompiles the executable and the DLLs, and tracks, music and videos are read from it every time you play."),
+        Lang.s("O menu lateral abre com o Select do controle ou tocando na borda esquerda da tela.", "The side menu opens with Select on your controller or by touching the left edge of the screen."),
+        Lang.s("No menu lateral você liga o painel de desempenho (FPS, CPU, GPU e temperatura) e escolhe linha ou coluna.", "In the side menu you can turn on the performance overlay (FPS, CPU, GPU and temperature) and choose row or column."),
+        Lang.s("No menu lateral você escolhe o desenho dos botões na tela: Xbox, PlayStation ou automático.", "In the side menu you can choose how the on-screen buttons look: Xbox, PlayStation, PC or automatic."),
+        Lang.s("Em Driver, no menu lateral, você liga, desliga, importa e remove drivers de vídeo. Com todos desligados, o jogo usa o driver do sistema.", "Under Driver, in the side menu, you can turn on, turn off, import and remove video drivers. With all of them off, the game uses the system driver."),
+        Lang.s("Os efeitos visuais montados enquanto você joga ficam guardados na pasta de efeitos: da segunda vez em diante o jogo engasga menos.", "Visual effects built while you play are kept in the effects folder: from the second time on, the game stutters less."),
+    }; }
     private volatile int prepGen;
     private static final Object PREP_LOCK = new Object();
     private void prepare() {
         final boolean xl = Recomp.available(this);
-        header("Recompilando o jogo");
+        header(Lang.s("Recompilando o jogo", "Recompiling the game"));
         final ProgressBar pb = xl ? new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal) : new ProgressBar(this);
         if (xl) {
             pb.setMax(1000);
@@ -619,13 +667,13 @@ public class LauncherActivity extends Activity {
             lp.gravity = Gravity.CENTER_HORIZONTAL;
             box.addView(pb, lp);
         } else box.addView(pb);
-        TextView status = text("Conferindo os arquivos…", 13, C_GRAY, false);
+        TextView status = text(Lang.s("Conferindo os arquivos…", "Checking the files…"), 13, C_GRAY, false);
         /* dicas: passam sozinhas ou arrastando para os lados; as bolinhas mostram qual é */
-        final TipPager tips = new TipPager(this, TIPS, 54 * u, C_TIP);
+        final TipPager tips = new TipPager(this, tips(), 54 * u, C_TIP);
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         box.addView(tips, tl);
         box.addView(tips.dots(u), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(56 * u)));
-        footer("Próximo passo", false, null);
+        footer(Lang.s("Próximo passo", "Next step"), false, null);
         Handler h = new Handler(Looper.getMainLooper());
         final int gen = ++prepGen;
         new Thread(() -> {
@@ -636,11 +684,11 @@ public class LauncherActivity extends Activity {
             h.post(() -> {
                 /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */
                 if (gen != prepGen || step != ST_PREP) return;
-                if (msg != null) { status.setText(msg); footer("Escolher a pasta do jogo", true, v -> show(ST_GAME)); return; }
+                if (msg != null) { status.setText(msg); footer(Lang.s("Escolher a pasta do jogo", "Choose the game folder"), true, v -> show(ST_GAME)); return; }
                 prefs.edit().putBoolean(KEY_SETUP, true).apply();
-                if (xl) status.setText("Recompilado: 100%  ·  pronto para jogar");
+                if (xl) status.setText(Lang.s("Recompilado: 100%  ·  pronto para jogar", "Recompiled: 100%  ·  ready to play"));
                 /* o usuário lê as dicas no tempo dele e segue pelo botão */
-                footer("Próximo passo", true, v -> show(ST_TRAD)).setOnKeyListener(tips.keys);
+                footer(Lang.s("Próximo passo", "Next step"), true, v -> show(ST_TRAD)).setOnKeyListener(tips.keys);
             });
         }).start();
     }
@@ -649,18 +697,18 @@ public class LauncherActivity extends Activity {
     private String translate(Handler h, ProgressBar pb, TextView status) {
         String dir = prefs.getString(KEY_DIR, null);
         File exe = Recomp.find(new File(dir), "Pure.exe");
-        h.post(() -> status.setText("Conferindo o Pure.exe…"));
+        h.post(() -> status.setText(Lang.s("Conferindo o Pure.exe…", "Checking Pure.exe…")));
         String sha = Recomp.sha256(exe);
         final boolean known = sha.equals(Recomp.KNOWN_SHA);
         try { Recomp.copyAssets(this); Recomp.load(); }
-        catch (Throwable e) { return "Não consegui iniciar o tradutor: " + e.getMessage(); }
+        catch (Throwable e) { return Lang.s("Não consegui iniciar o tradutor: ", "Could not start the translator: ") + e.getMessage(); }
         final boolean[] done = { false };
         Runnable poll = new Runnable() { public void run() {
             if (done[0]) return;
             int p = Recomp.nativeProgress();
             pb.setProgress(p);
-            status.setText("Recompilado: " + p / 10 + "%" +
-                           (known ? "" : "\nAviso: este Pure.exe é diferente da versão testada; pode não funcionar."));
+            status.setText(Lang.s("Recompilado: ", "Recompiled: ") + p / 10 + "%" +
+                           (known ? "" : Lang.s("\nAviso: este Pure.exe é diferente da versão testada; pode não funcionar.", "\nWarning: this Pure.exe differs from the tested version; it may not work.")));
             h.postDelayed(this, 250);
         }};
         h.post(poll);
@@ -669,16 +717,16 @@ public class LauncherActivity extends Activity {
         done[0] = true;
         if (r != 0) return Recomp.error(r);
         prefs.edit().putString("xl_stamp", Recomp.stamp(this, dir)).putString("xl_sha", sha).apply();
-        h.post(() -> { pb.setProgress(1000); status.setText("Recompilado: 100%  ·  pronto para jogar"); });
+        h.post(() -> { pb.setProgress(1000); status.setText(Lang.s("Recompilado: 100%  ·  pronto para jogar", "Recompiled: 100%  ·  ready to play")); });
         return null;
     }
     private String checkGame() {
         String dir = prefs.getString(KEY_DIR, null);
-        if (dir == null || !hasExe(new File(dir))) return "A pasta do jogo não tem o Pure.exe.";
+        if (dir == null || !hasExe(new File(dir))) return Lang.s("A pasta do jogo não tem o Pure.exe.", "The game folder does not contain Pure.exe.");
         File data = null;
         String[] n = new File(dir).list();
         if (n != null) for (String s : n) if (s.equalsIgnoreCase("Data")) data = new File(dir, s);
-        if (data == null || !data.isDirectory()) return "A pasta do jogo não tem a pasta Data.";
+        if (data == null || !data.isDirectory()) return Lang.s("A pasta do jogo não tem a pasta Data.", "The game folder does not contain the Data folder.");
         saveDir(this).mkdirs(); logsDir(this).mkdirs();
         return null;
     }
@@ -687,7 +735,7 @@ public class LauncherActivity extends Activity {
     private void pick(int req) {
         waiting = true;
         try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), req); }
-        catch (Exception e) { waiting = false; Toast.makeText(this, "Não consegui abrir o seletor de pastas.", Toast.LENGTH_LONG).show(); }
+        catch (Exception e) { waiting = false; Toast.makeText(this, Lang.s("Não consegui abrir o seletor de pastas.", "Could not open the folder picker."), Toast.LENGTH_LONG).show(); }
     }
 
     /* content://...tree/primary%3AATVsFreestyle%2FPure -> /storage/emulated/0/ATVsFreestyle/Pure */
@@ -718,11 +766,11 @@ public class LauncherActivity extends Activity {
         if (res != RESULT_OK || data == null || data.getData() == null) return; /* fica no mesmo passo */
         if (req == REQ_DRV) { importDriver(this, data.getData(), () -> show(step)); return; }
         String path = treeToPath(data.getData());
-        if (path == null) { Toast.makeText(this, "Não consegui usar essa pasta.", Toast.LENGTH_LONG).show(); return; }
+        if (path == null) { Toast.makeText(this, Lang.s("Não consegui usar essa pasta.", "Could not use that folder."), Toast.LENGTH_LONG).show(); return; }
         File dir = new File(path);
         if (req == REQ_GAME) {
             if (!hasExe(dir) && hasExe(new File(dir, "Pure"))) dir = new File(dir, "Pure");
-            if (!hasExe(dir)) { Toast.makeText(this, "Essa pasta não tem o Pure.exe. Escolha outra.", Toast.LENGTH_LONG).show(); return; }
+            if (!hasExe(dir)) { Toast.makeText(this, Lang.s("Essa pasta não tem o Pure.exe. Escolha outra.", "That folder does not contain Pure.exe. Choose another one."), Toast.LENGTH_LONG).show(); return; }
             final File gdir = dir;
             String bad = checkFiles(gdir);
             if (bad == null) {
@@ -731,13 +779,11 @@ public class LauncherActivity extends Activity {
                 picked();
             } else {
                 new android.app.AlertDialog.Builder(this)
-                    .setTitle("Versão do jogo diferente")
-                    .setMessage("Estes arquivos não são a versão que o app conhece:\n\n" + bad
-                        + "\nO app foi preparado para o Pure.exe 1.0.0.1 (agosto de 2008) com as DLLs que vêm com ele. "
-                        + "Com outra versão o jogo provavelmente não abre ou fecha sozinho.\n\n"
-                        + "Veja no GitHub do projeto qual versão é a certa.")
-                    .setPositiveButton("Escolher outra pasta", (d, w) -> pick(REQ_GAME))
-                    .setNegativeButton("Usar mesmo assim", (d, w) -> {
+                    .setTitle(Lang.s("Versão do jogo diferente", "Different game version"))
+                    .setMessage(Lang.s("Estes arquivos não são a versão que o app conhece:\n\n", "These files are not the version the app knows:\n\n") + bad
+                        + Lang.s("\nO app foi preparado para o Pure.exe 1.0.0.1 (agosto de 2008) com as DLLs que vêm com ele. Com outra versão o jogo provavelmente não abre ou fecha sozinho.\n\nVeja no GitHub do projeto qual versão é a certa.", "\nThe app was made for Pure.exe 1.0.0.1 (August 2008) with the DLLs that come with it. With another version the game will probably not open, or will close by itself.\n\nSee the project page on GitHub to find out which version is the right one."))
+                    .setPositiveButton(Lang.s("Escolher outra pasta", "Choose another folder"), (d, w) -> pick(REQ_GAME))
+                    .setNegativeButton(Lang.s("Usar mesmo assim", "Use it anyway"), (d, w) -> {
                         changed = true;
                         prefs.edit().putString(KEY_DIR, gdir.getAbsolutePath()).remove("jogo_conferido").apply();
                         picked();
@@ -748,13 +794,13 @@ public class LauncherActivity extends Activity {
             /* pasta que já tem efeitos guardados (ou que já se chama Efeitos) é usada
                como está; senão cria a subpasta Efeitos dentro dela */
             File fx = Drivers.fxCount(dir) > 0 ? dir : sub(dir, "Efeitos");
-            if (!fx.isDirectory() && !fx.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Efeitos aí.", Toast.LENGTH_LONG).show(); return; }
+            if (!fx.isDirectory() && !fx.mkdirs()) { Toast.makeText(this, Lang.s("Não consegui criar a pasta Efeitos aí.", "Could not create the Efeitos (effects) folder there."), Toast.LENGTH_LONG).show(); return; }
             Mover.choose(this, prefs, Mover.FX, fx, true);
             changed = true;
             show(step);
         } else if (req == REQ_LOGS) {
             File logs = sub(dir, "Logs");
-            if (!logs.isDirectory() && !logs.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Logs aí.", Toast.LENGTH_LONG).show(); return; }
+            if (!logs.isDirectory() && !logs.mkdirs()) { Toast.makeText(this, Lang.s("Não consegui criar a pasta Logs aí.", "Could not create the Logs folder there."), Toast.LENGTH_LONG).show(); return; }
             Mover.choose(this, prefs, KEY_LOGS, logs, true);
             changed = true;
             picked();
@@ -767,29 +813,26 @@ public class LauncherActivity extends Activity {
             if (!prefs.getBoolean(KEY_SETUP, false) && save.isDirectory() && !isEmpty(save)) {
                 final File found = save;
                 new android.app.AlertDialog.Builder(this)
-                    .setTitle("Encontrei um save anterior")
-                    .setMessage("Esta pasta já tem um save do jogo. Quer continuar de onde parou ou começar um jogo novo?\n\n"
-                        + "No jogo novo o save antigo não é apagado: ele é guardado como Save_Old.")
+                    .setTitle(Lang.s("Encontrei um save anterior", "Previous save found"))
+                    .setMessage(Lang.s("Esta pasta já tem um save do jogo. Quer continuar de onde parou ou começar um jogo novo?\n\nNo jogo novo o save antigo não é apagado: ele é guardado como Save_Old.", "This folder already has a game save. Do you want to pick up where you left off or start a new game?\n\nA new game does not erase the old save: it is kept as Save_Old."))
                     .setCancelable(false)
-                    .setPositiveButton("Continuar o save", (d, w) -> useSave(found, null, false))
-                    .setNegativeButton("Começar novo jogo", (d, w) -> replaceSave(found, false))
+                    .setPositiveButton(Lang.s("Continuar o save", "Continue save"), (d, w) -> useSave(found, null, false))
+                    .setNegativeButton(Lang.s("Começar novo jogo", "Start new game"), (d, w) -> replaceSave(found, false))
                     .show();
                 return;
             }
             File now = Mover.source(this, prefs, KEY_SAVE);
-            if (!Mover.same(now, save) && Mover.nested(now, save)) { Toast.makeText(this, "Essa pasta fica dentro da pasta Save atual, ou o contrário. Escolha outra.", Toast.LENGTH_LONG).show(); return; }
+            if (!Mover.same(now, save) && Mover.nested(now, save)) { Toast.makeText(this, Lang.s("Essa pasta fica dentro da pasta Save atual, ou o contrário. Escolha outra.", "That folder is inside the current Save folder, or the other way around. Choose another one."), Toast.LENGTH_LONG).show(); return; }
             /* trocando de pasta com dois saves: a pessoa escolhe qual vale */
             if (!Mover.same(now, save) && Mover.hasSave(save) && Mover.hasSave(now)) {
                 final File found = save;
                 new android.app.AlertDialog.Builder(this)
-                    .setTitle("Esta pasta já tem um save")
-                    .setMessage("Qual save você quer usar?\n\n"
-                        + "Meu save atual: ele vai para esta pasta, e o que já está nela é guardado como Save_Old.\n\n"
-                        + "O save desta pasta: o jogo passa a usar ele, e o seu save atual fica guardado em " + now.getAbsolutePath() + ".")
+                    .setTitle(Lang.s("Esta pasta já tem um save", "This folder already has a save"))
+                    .setMessage(Lang.s("Qual save você quer usar?\n\nMeu save atual: ele vai para esta pasta, e o que já está nela é guardado como Save_Old.\n\nO save desta pasta: o jogo passa a usar ele, e o seu save atual fica guardado em ", "Which save do you want to use?\n\nMy current save: it moves to this folder, and the one already there is kept as Save_Old.\n\nThe save in this folder: the game starts using it, and your current save stays in ") + now.getAbsolutePath() + ".")
                     .setCancelable(false)
-                    .setPositiveButton("Meu save atual", (d, w) -> replaceSave(found, true))
-                    .setNegativeButton("O save desta pasta", (d, w) -> useSave(found, null, false))
-                    .setNeutralButton("Cancelar", null)
+                    .setPositiveButton(Lang.s("Meu save atual", "My current save"), (d, w) -> replaceSave(found, true))
+                    .setNegativeButton(Lang.s("O save desta pasta", "The save in this folder"), (d, w) -> useSave(found, null, false))
+                    .setNeutralButton(Lang.s("Cancelar", "Cancel"), null)
                     .show();
                 return;
             }
@@ -798,14 +841,14 @@ public class LauncherActivity extends Activity {
     }
 
     private void useSave(File save, String renamed, boolean move) {
-        if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, "Não consegui criar a pasta Save aí.", Toast.LENGTH_LONG).show(); return; }
+        if (!save.isDirectory() && !save.mkdirs()) { Toast.makeText(this, Lang.s("Não consegui criar a pasta Save aí.", "Could not create the Save folder there."), Toast.LENGTH_LONG).show(); return; }
         File old = Mover.source(this, prefs, KEY_SAVE);
         move = move && !Mover.same(old, save) && Mover.hasSave(old);
         Mover.choose(this, prefs, KEY_SAVE, save, move);
         changed = true;
-        Toast.makeText(this, move ? "O save vai para " + save.getAbsolutePath() + (renamed != null ? ". O que estava lá foi guardado como " + renamed + "." : ".")
-            : renamed != null ? "O save antigo foi guardado como " + renamed + ". Um jogo novo vai começar."
-            : "Save em " + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
+        Toast.makeText(this, move ? Lang.s("O save vai para ", "The save will move to ") + save.getAbsolutePath() + (renamed != null ? Lang.s(". O que estava lá foi guardado como ", ". The one that was there is kept as ") + renamed + "." : ".")
+            : renamed != null ? Lang.s("O save antigo foi guardado como ", "The old save was kept as ") + renamed + Lang.s(". Um jogo novo vai começar.", ". A new game will start.")
+            : Lang.s("Save em ", "Save in ") + save.getAbsolutePath(), Toast.LENGTH_LONG).show();
         picked();
     }
     /* guarda o save que já está na pasta como Save_Old, Save_Old2... e usa a pasta; move: traz o save atual */
@@ -813,11 +856,11 @@ public class LauncherActivity extends Activity {
         File o = new File(found.getParentFile(), "Save_Old");
         for (int k = 2; o.exists(); k++) o = new File(found.getParentFile(), "Save_Old" + k);
         if (found.renameTo(o)) useSave(new File(found.getParentFile(), "Save"), o.getName(), move);
-        else Toast.makeText(this, "Não consegui renomear a pasta Save antiga.", Toast.LENGTH_LONG).show();
+        else Toast.makeText(this, Lang.s("Não consegui renomear a pasta Save antiga.", "Could not rename the old Save folder."), Toast.LENGTH_LONG).show();
     }
 
     /* pasta escolhida: no passo a passo a tela mostra o caminho e espera o
-       "Próximo passo"; pelo atalho do ícone (um passo só) segue direto */
+       Lang.s("Próximo passo", "Next step"); pelo atalho do ícone (um passo só) segue direto */
     private void picked() {
         if (single) { next(); return; }
         show(step);
@@ -832,23 +875,23 @@ public class LauncherActivity extends Activity {
         /* o jogo ainda está aberto com a pasta antiga: abre o app de novo do zero */
         if (MainActivity.used && (changed || Mover.pending(prefs))) {
             box.removeAllViews(); foot.removeAllViews();
-            text("Reabrindo o jogo com a pasta nova", 22, Color.WHITE, true);
+            text(Lang.s("Reabrindo o jogo com a pasta nova", "Reopening the game with the new folder"), 22, Color.WHITE, true);
             RestartActivity.go(this);
             return;
         }
         if (Mover.pending(prefs)) {
             moving = true;
             box.removeAllViews(); foot.removeAllViews();
-            text("Movendo os arquivos para a pasta nova", 22, Color.WHITE, true);
-            text("Não feche o app.", 16, C_GRAY, false);
+            text(Lang.s("Movendo os arquivos para a pasta nova", "Moving the files to the new folder"), 22, Color.WHITE, true);
+            text(Lang.s("Não feche o app.", "Do not close the app."), 16, C_GRAY, false);
             new Thread(() -> {
                 String msg = Mover.run(getApplicationContext(), prefs);
                 new Handler(Looper.getMainLooper()).post(() -> {
                     moving = false;
                     if (isFinishing() || isDestroyed()) return;
                     if (msg == null) { startGame(); return; }
-                    new android.app.AlertDialog.Builder(this).setTitle("Os arquivos não foram movidos").setMessage(msg)
-                        .setCancelable(false).setPositiveButton("Abrir o jogo", (d, w) -> startGame()).show();
+                    new android.app.AlertDialog.Builder(this).setTitle(Lang.s("Os arquivos não foram movidos", "The files were not moved")).setMessage(msg)
+                        .setCancelable(false).setPositiveButton(Lang.s("Abrir o jogo", "Open the game"), (d, w) -> startGame()).show();
                 });
             }, "mover").start();
             return;
@@ -859,8 +902,8 @@ public class LauncherActivity extends Activity {
             updateTried = true;
             if (Updater.install(this, false)) {
                 box.removeAllViews();
-                text("Atualizando o ATV's Freestyle", 22, Color.WHITE, true);
-                text("Quando a instalação terminar, abra o jogo de novo.", 16, C_GRAY, false);
+                text(Lang.s("Atualizando o ATV's Freestyle", "Updating ATV's Freestyle"), 22, Color.WHITE, true);
+                text(Lang.s("Quando a instalação terminar, abra o jogo de novo.", "When the installation finishes, open the game again."), 16, C_GRAY, false);
                 return;
             }
         }
@@ -870,12 +913,12 @@ public class LauncherActivity extends Activity {
         if (bad != null && act != null && bad.equals(act.id)) {
             Drivers.clearTry(this);
             new android.app.AlertDialog.Builder(this)
-                .setTitle("O jogo fechou ao abrir")
-                .setMessage("Na última vez o jogo fechou logo ao abrir com o driver de vídeo " + Drivers.label(act)
-                    + ". Quer voltar para o driver do sistema?\n\nVocê pode trocar de driver depois em Driver, no menu lateral do jogo.")
+                .setTitle(Lang.s("O jogo fechou ao abrir", "The game closed while opening"))
+                .setMessage(Lang.s("Na última vez o jogo fechou logo ao abrir com o driver de vídeo ", "Last time the game closed right after opening with the video driver ") + Drivers.label(act)
+                    + Lang.s(". Quer voltar para o driver do sistema?\n\nVocê pode trocar de driver depois em Driver, no menu lateral do jogo.", ". Do you want to go back to the system driver?\n\nYou can change drivers later under Driver, in the in-game side menu."))
                 .setCancelable(false)
-                .setPositiveButton("Voltar ao driver do sistema", (dl, w) -> { Drivers.setActive(this, null); startGame(); })
-                .setNegativeButton("Tentar de novo", (dl, w) -> startGame())
+                .setPositiveButton(Lang.s("Voltar ao driver do sistema", "Use the system driver"), (dl, w) -> { Drivers.setActive(this, null); startGame(); })
+                .setNegativeButton(Lang.s("Tentar de novo", "Try again"), (dl, w) -> startGame())
                 .show();
             return;
         }

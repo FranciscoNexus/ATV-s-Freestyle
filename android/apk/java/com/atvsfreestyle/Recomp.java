@@ -81,10 +81,10 @@ final class Recomp {
         int m = r / 10 - 1, e = r % 10;
         String name = m >= 0 && m < 4 ? f[m] : "?";
         switch (e) {
-        case 1: return "Não consegui ler o " + name + " na pasta do jogo.";
-        case 2: return "Faltou um arquivo do app (análise do " + name + "). Reinstale o app.";
-        case 3: return "Não consegui gravar o código traduzido do " + name + " (memória cheia?).";
-        default: return "A tradução do " + name + " falhou (erro " + r + ").";
+        case 1: return Lang.s("Não consegui ler o ", "Could not read ") + name + Lang.s(" na pasta do jogo.", " in the game folder.");
+        case 2: return Lang.s("Faltou um arquivo do app (análise do ", "An app file is missing (analysis of ") + name + Lang.s("). Reinstale o app.", "). Reinstall the app.");
+        case 3: return Lang.s("Não consegui gravar o código traduzido do ", "Could not write the translated code of ") + name + Lang.s(" (memória cheia?).", " (storage full?).");
+        default: return Lang.s("A tradução do ", "The translation of ") + name + Lang.s(" falhou (erro ", " failed (error ") + r + ").";
         }
     }
 }

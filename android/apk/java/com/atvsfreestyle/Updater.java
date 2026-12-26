@@ -140,7 +140,7 @@ final class Updater {
         if (Build.VERSION.SDK_INT >= 26 && !c.getPackageManager().canRequestPackageInstalls()) {
             if (!ask) return false;   /* automático: sem permissão, não mostra nada */
             /* primeira vez: o Android precisa liberar "instalar apps desconhecidos" */
-            Toast.makeText(c, "Para atualizar, permita instalar apps do ATV's Freestyle e volte", Toast.LENGTH_LONG).show();
+            Toast.makeText(c, Lang.s("Para atualizar, permita instalar apps do ATV's Freestyle e volte", "To update, allow ATV's Freestyle to install apps and come back"), Toast.LENGTH_LONG).show();
             Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 android.net.Uri.parse("package:" + c.getPackageName()));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

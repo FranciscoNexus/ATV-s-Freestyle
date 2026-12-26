@@ -297,7 +297,9 @@ public class HudOverlay extends View {
     volatile Heat heat;
     private int nRows() { int n = 0; for (int i = 0; i < 9; i++) if (item(i)) n++; return n; }
 
-    private static final String[] LAB = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "1% LOW ", "RES " };
+    private static final String[] LAB_PT = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "1% LOW ", "RES " },
+        LAB_EN = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Battery ", "FPS ", "1% LOW ", "RES " };
+    private static String[] lab() { return Lang.en ? LAB_EN : LAB_PT; }
     private String[] vals() { return new String[] { gpu, cpu, ram, pwr, ctemp, temp, fps, low, res }; }
     private float graphW() { return 60 * dp; }
 
@@ -305,8 +307,8 @@ public class HudOverlay extends View {
     private float wantW() {
         String[] v = vals();
         float gap = 5 * dp, pad = 7 * dp, sum = 0, max = 0;
-        for (int i = 0; i < LAB.length; i++) if (item(i)) {
-            float w = lbl.measureText(LAB[i]) + txt.measureText(v[i]);
+        for (int i = 0; i < lab().length; i++) if (item(i)) {
+            float w = lbl.measureText(lab()[i]) + txt.measureText(v[i]);
             sum += w + 2 * gap; max = Math.max(max, w);
         }
         float g = on(7) ? graphW() + msW() : 0;
@@ -339,7 +341,7 @@ public class HudOverlay extends View {
         String[] tpl = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120", "", "1080→1220 SGSR" };
         if (column) return x + getWidth() / 2f;
         float w = (on(7) ? 70 * dp : 0) + 16 * dp;
-        for (int i = 0; i < LAB.length; i++) if (i != 7 && item(i)) w += lbl.measureText(LAB[i]) + txt.measureText(tpl[i]) + 14 * dp;
+        for (int i = 0; i < lab().length; i++) if (i != 7 && item(i)) w += lbl.measureText(lab()[i]) + txt.measureText(tpl[i]) + 14 * dp;
         return x + w / 2;
     }
 
@@ -451,7 +453,7 @@ public class HudOverlay extends View {
     @Override protected void onDraw(Canvas cv) {
         float H = getHeight(), W = getWidth();
         float gw = graphW();                       /* largura do gráfico */
-        String[] lab = LAB, val = vals();
+        String[] lab = lab(), val = vals();
         int[] col = { C_GPU, C_CPU, C_RAM, C_PWR, C_TMP, C_TMP, C_FPS, C_LOW, C_RES };
         if (column) { drawColumn(cv, lab, val, col); return; }
         float gap = 5 * dp, pad = 7 * dp, x0 = pad;

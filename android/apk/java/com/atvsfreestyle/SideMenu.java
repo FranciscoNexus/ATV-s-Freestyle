@@ -63,18 +63,19 @@ final class SideMenu {
     private final ArrayList<ArrayList<View>> nav = new ArrayList<>();
     private int row, col, wantCol;
     private String open;                    /* seção aberta, ou null */
-    private String focusKey = ROWS[0][0];  /* para manter o foco ao reconstruir */
+    private String focusKey = "ctrl";  /* para manter o foco ao reconstruir */
 
-    /* nome, chave da seção (null = ação direta) e explicação */
-    private static final String[][] ROWS = {
-        { "Controles", "ctrl", "Botões na tela: estilo, posição e vibração" },
-        { "Painel de desempenho", "painel", "Medidor de FPS, temperatura e consumo" },
-        { "Gráficos", "gfx", "Limite de FPS, nitidez e sombra" },
-        { "Driver", "drv", "Troca o driver da placa de vídeo" },
-        { "Localização", "loc", "Tradução, legendas e dublagem" },
-        { "Avançado", "adv", "Ajustes técnicos e testes" },
-        { "Extras", "extras", "Atualização, relato de erros e créditos" },
-        { "Sair do jogo", null, "Fecha o jogo; a corrida atual é perdida" } };
+    /* nome, chave da linha (SAIR = ação direta; as outras são seções) e explicação */
+    private static final String SAIR = "sair";
+    private static String[][] rows() { return new String[][] {
+        { Lang.s("Controles", "Controls"), "ctrl", Lang.s("Botões na tela: estilo, posição e vibração", "Button style, position and vibration") },
+        { Lang.s("Painel de desempenho", "Performance overlay"), "painel", Lang.s("Medidor de FPS, temperatura e consumo", "FPS, temperature and power meter") },
+        { Lang.s("Gráficos", "Graphics"), "gfx", Lang.s("Limite de FPS, nitidez e sombra", "FPS limit, sharpness and shadow") },
+        { "Driver", "drv", Lang.s("Troca o driver da placa de vídeo", "Changes the graphics card driver") },
+        { Lang.s("Localização", "Localization"), "loc", Lang.s("Idioma, tradução, legendas e dublagem", "Language, translation, subtitles and dubbing") },
+        { Lang.s("Avançado", "Advanced"), "adv", Lang.s("Ajustes técnicos e testes", "Technical settings and tests") },
+        { "Extras", "extras", Lang.s("Atualização, relato de erros e créditos", "Updates, bug reports and credits") },
+        { Lang.s("Sair do jogo", "Quit game"), SAIR, Lang.s("Fecha o jogo; a corrida atual é perdida", "Closes the game; the current race is lost") } }; }
 
     SideMenu(Context c, SharedPreferences p, int screenH, Host h) {
         ctx = c; prefs = p; host = h;
@@ -117,7 +118,7 @@ final class SideMenu {
     void onOpen(boolean race) {
         this.race = race;
         /* na corrida o menu abre com a câmera escolhida: Select e A já entram no modo foto */
-        open = null; focusKey = race ? FOTO : ROWS[0][0];
+        open = null; focusKey = race ? FOTO : "ctrl";
         rebuild();
         scroll.scrollTo(0, 0);
     }
@@ -129,7 +130,7 @@ final class SideMenu {
         host.section(key);
         /* a seção aberta sobe até o título dela ficar no alto da tela */
         if (key != null) {
-            View h = byTag(headerOf(key));
+            View h = byTag(key);
             if (h != null) scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, h.getTop() - px(20))));
         }
     }
@@ -154,7 +155,7 @@ final class SideMenu {
             top.addView(t, lp);
             if (race) {   /* vão entre o título e a borda da terra: não empurra nenhuma linha */
                 View p = new Photo(ctx);
-                p.setTag(FOTO); p.setClickable(true); p.setContentDescription("Modo foto");
+                p.setTag(FOTO); p.setClickable(true); p.setContentDescription(Lang.s("Modo foto", "Photo mode"));
                 p.setOnClickListener(v -> host.photo());
                 int h = px(20) + px(tb.getHeight()) + px(14);
                 LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(px(112), h);
@@ -164,9 +165,9 @@ final class SideMenu {
             }
             list.addView(top);
         }
-        for (String[] r : ROWS) {
+        for (String[] r : rows()) {
             header(r[0], r[1], r[2]);
-            if (r[1] != null && r[1].equals(open)) section(r[1]);
+            if (r[1].equals(open)) section(r[1]);
         }
         int fr = 0, fc = 0;
         for (int i = 0; i < nav.size(); i++) for (int j = 0; j < nav.get(i).size(); j++)
@@ -175,18 +176,27 @@ final class SideMenu {
     }
     private void addRow(View v) { ArrayList<View> r = new ArrayList<>(); r.add(v); nav.add(r); }
 
-    private void header(String label, String key, String desc) {
+    private void header(String label, String id, String desc) {
+        final String key = id.equals(SAIR) ? null : id;
         LinearLayout h = new LinearLayout(ctx);
         h.setOrientation(LinearLayout.HORIZONTAL);
         h.setGravity(Gravity.CENTER_VERTICAL);
-        h.setTag(label);
+        h.setTag(id);
         TextView mark = text("❯", 60, C_CREAM, true);
         mark.setVisibility(View.INVISIBLE);
         h.addView(mark, new LinearLayout.LayoutParams(px(58), ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout t = new LinearLayout(ctx);
         t.setOrientation(LinearLayout.VERTICAL);
         int max = (key != null ? 735 : EDGE) - 78;
-        t.addView(fit(text(label, 60, C_CREAM, true), 60, max));
+        if (id.equals("loc")) {   /* bandeira do Brasil na frente do nome */
+            LinearLayout n = new LinearLayout(ctx);
+            n.setGravity(Gravity.CENTER_VERTICAL);
+            n.addView(fit(text(label, 60, C_CREAM, true), 60, max - 90));
+            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(px(46 * FlagView.ratio(false)), px(46));
+            fp.leftMargin = px(24);
+            n.addView(new FlagView(ctx, false), fp);
+            t.addView(n);
+        } else t.addView(fit(text(label, 60, C_CREAM, true), 60, max));
         TextView d = fit(text(desc, 34, C_HDESC, false), 34, EDGE - 78 - (key != null ? 72 : 0));
         d.setPadding(0, px(4), 0, 0);
         t.addView(d);
@@ -195,7 +205,7 @@ final class SideMenu {
         h.setPadding(px(X + 20), 0, 0, 0);
         h.setClickable(true);
         h.setOnClickListener(v -> {
-            focusKey = label;
+            focusKey = id;
             if (key == null) { host.quit(); return; }
             setOpen(key.equals(open) ? null : key);
         });
@@ -248,7 +258,7 @@ final class SideMenu {
                 c.addView(d);
             }
             if (o.art != null) {
-                LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(px(o.art instanceof Art && ((Art) o.art).kind == 2 ? 396 : 280), px(66));
+                LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(px(o.art instanceof FlagView ? 87 : o.art instanceof Art && ((Art) o.art).kind == 2 ? 396 : 280), px(o.art instanceof FlagView ? 58 : 66));
                 al.leftMargin = px(20);
                 c.addView(o.art, al);
             }
@@ -301,8 +311,8 @@ final class SideMenu {
         t.setClickable(true);
         t.setOnClickListener(v -> {
             focusKey = "drvdel:" + d.id;
-            host.confirm("Remover driver?", Drivers.label(d) + " sai do app. O arquivo .zip original não é apagado.", "Sim", "Não",
-                () -> { Drivers.remove(ctx, d.id); focusKey = "Driver"; host.changed("driver"); rebuild(); });
+            host.confirm(Lang.s("Remover driver?", "Remove driver?"), Drivers.label(d) + Lang.s(" sai do app. O arquivo .zip original não é apagado.", " will be removed from the app. The original .zip file is not deleted."), Lang.s("Sim", "Yes"), Lang.s("Não", "No"),
+                () -> { Drivers.remove(ctx, d.id); focusKey = "drv"; host.changed("driver"); rebuild(); });
         });
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(px(86), ViewGroup.LayoutParams.MATCH_PARENT);
         tl.leftMargin = px(8);
@@ -351,7 +361,7 @@ final class SideMenu {
     }
     private void toggle(String key, boolean def, String label) {
         boolean on = prefs.getBoolean(key, def);
-        row(new Opt(key, label != null ? label : on ? "Ligado" : "Desligado", 0, on, v -> {
+        row(new Opt(key, label != null ? label : on ? Lang.s("Ligado", "On") : Lang.s("Desligado", "Off"), 0, on, v -> {
             prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); host.changed(key); }));
         gap(12);
     }
@@ -368,17 +378,17 @@ final class SideMenu {
     private int gameW, gameH, scrW, scrH;
     void setRes(int gw, int gh, int sw, int sh) { gameW = gw; gameH = gh; scrW = sw; scrH = sh; }
     static String resText(int gw, int gh, int sw, int sh, boolean on) {
-        if (gw <= 0 || sw <= 0) return "Jogo desenha: aguardando o jogo abrir";
-        return "Jogo desenha: " + gw + "×" + gh + "\nTela recebe: " + sw + "×" + sh
-            + (gh >= sh ? on ? " (SGSR 1 sem efeito)" : "" : on ? " (com SGSR 1)" : " (ampliação simples)");
+        if (gw <= 0 || sw <= 0) return Lang.s("Jogo desenha: aguardando o jogo abrir", "Game renders: waiting for the game to open");
+        return Lang.s("Jogo desenha: ", "Game renders: ") + gw + "×" + gh + Lang.s("\nTela recebe: ", "\nScreen gets: ") + sw + "×" + sh
+            + (gh >= sh ? on ? Lang.s(" (SGSR 1 sem efeito)", " (SGSR 1 has no effect)") : "" : on ? Lang.s(" (com SGSR 1)", " (with SGSR 1)") : Lang.s(" (ampliação simples)", " (simple upscaling)"));
     }
 
     private void section(String key) {
         switch (key) {
             case "painel": {
-                sub("O que mostrar");
+                sub(Lang.s("O que mostrar", "What to show"));
                 String[] n = { "GPU", "CPU", "RAM", "PWR", "CPU °C", "BAT °C", "FPS", "1% low", "Frame Time", "RES" },
-                    d = { "uso da placa de vídeo", "uso do processador", "memória ocupada", "consumo em watts", "calor do processador", "calor da bateria", "quadros por segundo", "FPS nos piores momentos", "tempo de cada quadro", "resolução do jogo e da tela" };
+                    d = { Lang.s("uso da placa de vídeo", "graphics card usage"), Lang.s("uso do processador", "processor usage"), Lang.s("memória ocupada", "memory in use"), Lang.s("consumo em watts", "power draw in watts"), Lang.s("calor do processador", "processor temperature"), Lang.s("calor da bateria", "battery temperature"), Lang.s("quadros por segundo", "frames per second"), Lang.s("FPS nos piores momentos", "FPS at the worst moments"), Lang.s("tempo de cada quadro", "time of each frame"), Lang.s("resolução do jogo e da tela", "game and screen resolution") };
                 int[] b = { 0, 1, 2, 3, 4, 5, 6, 9, 7, 8 };   /* bit de cada item em hud_mask */
                 int m = prefs.getInt("hud_mask", 0);
                 for (int i = 0; i < n.length; i++) {
@@ -387,106 +397,111 @@ final class SideMenu {
                         prefs.edit().putInt("hud_mask", prefs.getInt("hud_mask", 0) ^ bit).apply(); host.changed("hud"); }).desc(d[i]));
                 }
                 gap(12);
-                sub("Formato");
-                note("Linha: medidor deitado. Coluna: medidor em pé.");
+                sub(Lang.s("Formato", "Layout"));
+                note(Lang.s("Linha: medidor deitado. Coluna: medidor em pé.", "Row: horizontal overlay. Column: vertical overlay."));
                 boolean c = prefs.getBoolean("hud_col", false);
-                row(new Opt("hudlin", "Linha", 0, !c, v -> { prefs.edit().putBoolean("hud_col", false).apply(); host.changed("hud"); }),
-                    new Opt("hudcol", "Coluna", 0, c, v -> { prefs.edit().putBoolean("hud_col", true).apply(); host.changed("hud"); }));
+                row(new Opt("hudlin", Lang.s("Linha", "Row"), 0, !c, v -> { prefs.edit().putBoolean("hud_col", false).apply(); host.changed("hud"); }),
+                    new Opt("hudcol", Lang.s("Coluna", "Column"), 0, c, v -> { prefs.edit().putBoolean("hud_col", true).apply(); host.changed("hud"); }));
                 gap(12);
-                sub("Emoji de temperatura");
-                note("Mostra o quanto o celular está quente.");
-                note("🥶 menos de 30°   🙂 30° a 37°   😥 37° a 40°");
-                note("🥵 40° a 43°   🔥 acima de 43°");
+                sub(Lang.s("Emoji de temperatura", "Temperature emoji"));
+                note(Lang.s("Mostra o quanto o celular está quente.", "Shows how hot your phone is."));
+                note(Lang.s("🥶 menos de 30°   🙂 30° a 37°   😥 37° a 40°", "🥶 below 30°C   🙂 30° to 37°C   😥 37° to 40°C"));
+                note(Lang.s("🥵 40° a 43°   🔥 acima de 43°", "🥵 40° to 43°C   🔥 above 43°C"));
                 int e = prefs.getInt("heat_pos", HeatView.PADRAO);
-                String[] en = { "Desligado", "Topo esquerdo", "Topo centro", "Topo direito", "Baixo esquerdo", "Baixo centro", "Baixo direito" };
+                String[] en = { Lang.s("Desligado", "Off"), Lang.s("Topo esquerdo", "Top left"), Lang.s("Topo centro", "Top center"), Lang.s("Topo direito", "Top right"), Lang.s("Baixo esquerdo", "Bottom left"), Lang.s("Baixo centro", "Bottom center"), Lang.s("Baixo direito", "Bottom right") };
                 for (int i = 0; i < en.length; i++) row(choice("heat" + i, en[i], 320, "heat_pos", i, e));
                 gap(12);
                 break; }
             case "ctrl": {
-                sub("Controles de toque");
-                note("Botões na tela. Somem quando você usa um controle.");
-                toggle("tc_on", true, "Mostrar na tela");
-                sub("Estilo dos botões");
-                note("Desenho dos botões na tela e nos menus do jogo.");
+                sub(Lang.s("Controles de toque", "Touch controls"));
+                note(Lang.s("Botões na tela. Somem quando você usa um controle.", "On-screen buttons. They hide when you use a controller."));
+                toggle("tc_on", true, Lang.s("Mostrar na tela", "Show on screen"));
+                sub(Lang.s("Estilo dos botões", "Button style"));
+                note(Lang.s("Desenho dos botões na tela e nos menus do jogo.", "How buttons look on screen and in the game menus."));
                 String cur = prefs.getString("pad_style", "auto");
                 String[] v0 = { "xbox", "ps", "pc", "auto" }, n = { "XBX", "PS", "PC", "AUTO" };
                 for (int i = 0; i < 4; i++) {
                     final String val = v0[i];
                     Opt o = new Opt("pad" + val, n[i], 120, cur.equals(val), v -> { prefs.edit().putString("pad_style", val).apply(); host.changed("pad_style"); });
-                    row(i < 3 ? o.art(new Art(ctx, i)) : o.desc("pelo controle conectado; sem controle, PC"));
+                    row(i < 3 ? o.art(new Art(ctx, i)) : o.desc(Lang.s("pelo controle conectado; sem controle, PC", "follows your controller; PC without one")));
                 }
                 gap(12);
-                sub("Editar controles");
-                link("edit", "Mudar posição e tamanho", "Arraste cada botão para onde quiser na tela.", v -> host.editTouch());
-                sub("Retorno tátil");
-                note("Vibração curta a cada toque nos botões.");
-                toggle("tc_haptic", true, "Vibrar ao tocar");
+                sub(Lang.s("Editar controles", "Edit controls"));
+                link("edit", Lang.s("Mudar posição e tamanho", "Change position and size"), Lang.s("Arraste cada botão para onde quiser na tela.", "Drag each button wherever you want on the screen."), v -> host.editTouch());
+                sub(Lang.s("Retorno tátil", "Haptic feedback"));
+                note(Lang.s("Vibração curta a cada toque nos botões.", "A short vibration each time you touch a button."));
+                toggle("tc_haptic", true, Lang.s("Vibrar ao tocar", "Vibrate on touch"));
                 break; }
             case "gfx": {
-                sub("Limite de FPS");
-                note("24 tem ar de cinema. 30 e 40 esquentam menos o celular. 120 é o mais fluido. Sem limite vai ao máximo. Os menus do jogo ficam em até 60.");
+                sub(Lang.s("Limite de FPS", "FPS limit"));
+                note(Lang.s("24 tem ar de cinema. 30 e 40 esquentam menos o celular. 120 é o mais fluido. Sem limite vai ao máximo. Os menus do jogo ficam em até 60.", "24 feels like cinema. 30 and 40 keep the phone cooler. 120 is the smoothest. Unlimited goes as high as it can. The game menus stay at up to 60."));
                 int f = prefs.getInt("fps_lim", 60);
                 row(choice("fps24", "24 FPS", 146, "fps_lim", 24, f), choice("fps60", "60 FPS", 172, "fps_lim", 60, f));
                 row(choice("fps30", "30 FPS", 146, "fps_lim", 30, f), choice("fps120", "120 FPS", 172, "fps_lim", 120, f));
-                row(choice("fps40", "40 FPS", 146, "fps_lim", 40, f), choice("fps0", "Sem limite", 172, "fps_lim", 0, f));
+                row(choice("fps40", "40 FPS", 146, "fps_lim", 40, f), choice("fps0", Lang.s("Sem limite", "Unlimited"), 172, "fps_lim", 0, f));
                 gap(12);
-                sub("Realce na sombra");
-                note("Clareia o piloto e o quadriciclo quando estão contra o sol.");
+                sub(Lang.s("Realce na sombra", "Shadow boost"));
+                note(Lang.s("Clareia o piloto e o quadriciclo quando estão contra o sol.", "Brightens the rider and the ATV when they are against the sun."));
                 int k = prefs.getInt("sombra", 0);
-                row(choice("sombra0", "Desligado", 200, "sombra", 0, k), choice("sombra1", "Leve", 0, "sombra", 1, k));
-                row(choice("sombra2", "Forte", 200, "sombra", 2, k));
+                row(choice("sombra0", Lang.s("Desligado", "Off"), 200, "sombra", 0, k), choice("sombra1", Lang.s("Leve", "Light"), 0, "sombra", 1, k));
+                row(choice("sombra2", Lang.s("Forte", "Strong"), 200, "sombra", 2, k));
                 gap(12);
-                sub("Imagem mais nítida (SGSR 1)");
-                note("Amplia a imagem até a tela com contornos mais nítidos. Usa um pouco mais da placa de vídeo.");
+                sub(Lang.s("Imagem mais nítida (SGSR 1)", "Sharper image (SGSR 1)"));
+                note(Lang.s("Amplia a imagem até a tela com contornos mais nítidos. Usa um pouco mais da placa de vídeo.", "Upscales the image to the screen with sharper edges. Uses the graphics card a little more."));
                 toggle("sgsr", false, null);
                 note(resText(gameW, gameH, scrW, scrH, prefs.getBoolean("sgsr", false)));
                 gap(12);
-                sub("Filtro de cor");
-                note("Em breve: muda as cores da imagem.");
+                sub(Lang.s("Filtro de cor", "Color filter"));
+                note(Lang.s("Em breve: muda as cores da imagem.", "Coming soon: changes the colors of the image."));
                 break; }
             case "drv": {
-                sub("Drivers importados");
-                note("Todos desligados: usa o driver do celular.\nSó um pode ficar ligado.");
+                sub(Lang.s("Drivers importados", "Imported drivers"));
+                note(Lang.s("Todos desligados: usa o driver do celular.\nSó um pode ficar ligado.", "All off: uses your phone's own driver.\nOnly one can be on."));
                 Drivers.Info act = Drivers.active(ctx);
                 for (Drivers.Info d : Drivers.list(ctx)) driverRow(d, act != null && act.id.equals(d.id));
                 gap(12);
-                link("drvadd", "+  Importar driver", "Escolha o arquivo .zip do driver no celular.", v -> host.extra("driver_import"));
-                sub("Aplicar o driver");
-                note("O driver só troca quando o jogo abre. Toque para reabrir agora, ou jogue e ele vale na próxima vez.");
-                button("reabrir", "Reabrir agora", v -> host.confirm("Reiniciar?", "O jogo fecha e abre de novo com o driver escolhido. A corrida em andamento é perdida.", "Sim", "Não", host::restart));
-                note("A corrida em andamento é perdida.");
+                link("drvadd", Lang.s("+  Importar driver", "+  Import driver"), Lang.s("Escolha o arquivo .zip do driver no celular.", "Choose the driver .zip file on your phone."), v -> host.extra("driver_import"));
+                sub(Lang.s("Aplicar o driver", "Apply the driver"));
+                note(Lang.s("O driver só troca quando o jogo abre. Toque para reabrir agora, ou jogue e ele vale na próxima vez.", "The driver only changes when the game opens. Tap to reopen now, or keep playing and it applies next time."));
+                button("reabrir", Lang.s("Reabrir agora", "Reopen now"), v -> host.confirm(Lang.s("Reiniciar?", "Restart?"), Lang.s("O jogo fecha e abre de novo com o driver escolhido. A corrida em andamento é perdida.", "The game closes and opens again with the chosen driver. The current race is lost."), Lang.s("Sim", "Yes"), Lang.s("Não", "No"), host::restart));
+                note(Lang.s("A corrida em andamento é perdida.", "The current race is lost."));
                 break; }
             case "loc":
-                subToggle("Tradução", "textos_pt", true);
-                note("Menus, dicas e mensagens do jogo em português do Brasil.");
+                sub(Lang.s("Idioma do aplicativo", "App language"));
+                note(Lang.s("Muda os textos do menu lateral, da instalação e dos avisos.", "Changes the text of the side menu, the setup and the messages."));
+                row(new Opt("lang_pt", "Português", 220, !Lang.en, v -> { Lang.set(prefs, false); host.changed(Lang.KEY); }).art(new FlagView(ctx, false)));
+                row(new Opt("lang_en", "English", 220, Lang.en, v -> { Lang.set(prefs, true); host.changed(Lang.KEY); }).art(new FlagView(ctx, true)));
                 gap(12);
-                subToggle("Legendas em vídeos", "legenda_video", false);
-                note("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.");
+                subToggle(Lang.s("Tradução", "Translation"), "textos_pt", true);
+                note(Lang.s("Menus, dicas e mensagens do jogo em português do Brasil.", "Game menus, tips and messages in Brazilian Portuguese."));
                 gap(12);
-                if (MainActivity.dubOffset(ctx) >= 0) subToggle("Dublagem", "dublagem", true);
-                else { sub("Dublagem"); note("Esta versão do app foi montada sem as vozes."); }
-                note("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.");
+                subToggle(Lang.s("Legendas em vídeos", "Video subtitles"), "legenda_video", false);
+                note(Lang.s("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.", "Text and gray background in narrated videos. When off, only the voice remains. Applies from the next video."));
                 gap(12);
-                note("Tradução e dublagem valem na hora. A tela aberta pode precisar ser reaberta.");
+                if (MainActivity.dubOffset(ctx) >= 0) subToggle(Lang.s("Dublagem", "Dubbing"), "dublagem", true);
+                else { sub(Lang.s("Dublagem", "Dubbing")); note(Lang.s("Esta versão do app foi montada sem as vozes.", "This version of the app was built without the voices.")); }
+                note(Lang.s("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.", "Narrator in Brazilian Portuguese, with an AI-generated voice. The original voice was not cloned. The riders stay in English."));
+                gap(12);
+                note(Lang.s("Tradução e dublagem valem na hora. A tela aberta pode precisar ser reaberta.", "Translation and dubbing apply right away. The current screen may need to be reopened."));
                 break;
             case "adv":
-                sub("Medir uso do processador");
-                note("Grava nos logs onde o jogo gasta tempo, para achar lentidão. Deixa o jogo mais lento.");
+                sub(Lang.s("Medir uso do processador", "Measure processor usage"));
+                note(Lang.s("Grava nos logs onde o jogo gasta tempo, para achar lentidão. Deixa o jogo mais lento.", "Writes to the logs where the game spends its time, to track down slowness. Makes the game slower."));
                 toggle("prof", false, null);
-                sub("Ritmo estável dos quadros");
-                note("Tenta manter o mesmo tempo entre os quadros.");
+                sub(Lang.s("Ritmo estável dos quadros", "Steady frame pacing"));
+                note(Lang.s("Tenta manter o mesmo tempo entre os quadros.", "Tries to keep the same time between frames."));
                 toggle("pacing", false, null);
-                sub("DXVK assíncrono (gplasync)");
-                note("Menos engasgos com efeitos novos, mas eles podem aparecer com atraso.");
+                sub(Lang.s("DXVK assíncrono (gplasync)", "Asynchronous DXVK (gplasync)"));
+                note(Lang.s("Menos engasgos com efeitos novos, mas eles podem aparecer com atraso.", "Fewer stutters with new effects, but they may show up late."));
                 toggle("dxvk_async", false, null);
-                sub("Liberar todas as pistas e eventos");
-                note("Abre tudo para jogar. Seu save não muda.");
+                sub(Lang.s("Liberar todas as pistas e eventos", "Unlock all tracks and events"));
+                note(Lang.s("Abre tudo para jogar. Seu save não muda.", "Opens everything to play. Your save does not change."));
                 toggle("liberar_tudo", false, null);
                 break;
             case "extras":
-                link("upd", "Procurar atualização", "Verifica se saiu uma versão nova do jogo.", v -> host.extra("update"));
-                link("bug", "Enviar logs e reportar um bug", "Junta os registros e abre a página de relato.", v -> host.extra("bug"));
-                link("cred", "Créditos", "Quem fez e o que foi usado no projeto.", v -> host.extra("credits"));
+                link("upd", Lang.s("Procurar atualização", "Check for updates"), Lang.s("Verifica se saiu uma versão nova do jogo.", "Checks whether a new version is out."), v -> host.extra("update"));
+                link("bug", Lang.s("Enviar logs e reportar um bug", "Send logs and report a bug"), Lang.s("Junta os registros e abre a página de relato.", "Packs the logs and opens the report page."), v -> host.extra("bug"));
+                link("cred", Lang.s("Créditos", "Credits"), Lang.s("Quem fez e o que foi usado no projeto.", "Who made it and what the project uses."), v -> host.extra("credits"));
                 gap(12);
                 break;
         }
@@ -563,19 +578,19 @@ final class SideMenu {
         boolean head = isHeader(cur);
         if (dy != 0) { if (head) wantCol = 0; focus(row + dy, wantCol, true); return; }
         if (cur instanceof Photo) return;
-        String key = head ? keyOf(focusKey) : null;
+        String key = head && !focusKey.equals(SAIR) ? focusKey : null;
         if (dx > 0) {
             if (head) {
                 if (key == null) return;
                 if (!key.equals(open)) setOpen(key);
                 wantCol = 0;
-                focusTag(headerOf(key));
+                focusTag(key);
                 focus(row + 1, 0, false);   /* setOpen já rolou até o título da seção */
             } else if (col + 1 < nav.get(row).size()) { wantCol = col + 1; focus(row, wantCol, true); }
         } else {
             if (head) { if (key != null && key.equals(open)) setOpen(null); }
             else if (col > 0) { wantCol = col - 1; focus(row, wantCol, true); }
-            else { wantCol = 0; focusTag(headerOf(open)); ensureVisible(nav.get(row).get(0)); }
+            else { wantCol = 0; focusTag(open != null ? open : "ctrl"); ensureVisible(nav.get(row).get(0)); }
         }
     }
     /* LB e RB: título anterior ou seguinte */
@@ -591,7 +606,7 @@ final class SideMenu {
         switch (k) {
             case KeyEvent.KEYCODE_BUTTON_B:
                 if (down && rep == 0) {
-                    if (open != null) { focusKey = headerOf(open); setOpen(null); }
+                    if (open != null) { focusKey = open; setOpen(null); }
                     else host.close();
                 }
                 break;
@@ -607,9 +622,6 @@ final class SideMenu {
         }
         return true;
     }
-
-    private static String headerOf(String key) { for (String[] r : ROWS) if (key.equals(r[1])) return r[0]; return ROWS[0][0]; }
-    private static String keyOf(String label) { for (String[] r : ROWS) if (r[0].equals(label)) return r[1]; return null; }
 
     /* ---------- desenhos ---------- */
     private static void shadow(Paint p, float s) { p.setShadowLayer(3 * s, 3 * s, 3 * s, Color.argb(200, 0, 0, 0)); }

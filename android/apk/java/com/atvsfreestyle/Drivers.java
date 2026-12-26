@@ -82,10 +82,10 @@ final class Drivers {
                 String n = new File(e.getName()).getName();   /* sem subpastas: nada de "../" */
                 if (n.isEmpty()) continue;
                 try (OutputStream out = new FileOutputStream(new File(tmp, n))) {
-                    int r; while ((r = z.read(buf)) > 0) { out.write(buf, 0, r); total += r; if (total > 400L << 20) throw new Exception("O arquivo é grande demais para um driver."); }
+                    int r; while ((r = z.read(buf)) > 0) { out.write(buf, 0, r); total += r; if (total > 400L << 20) throw new Exception(Lang.s("O arquivo é grande demais para um driver.", "The file is too large to be a driver.")); }
                 }
             }
-        } catch (Exception ex) { deleteTree(tmp); throw ex.getMessage() != null && ex.getMessage().startsWith("O ") ? ex : new Exception("Esse arquivo não é um .zip válido."); }
+        } catch (Exception ex) { deleteTree(tmp); throw ex.getMessage() != null && (ex.getMessage().startsWith("O ") || ex.getMessage().startsWith("The ")) ? ex : new Exception(Lang.s("Esse arquivo não é um .zip válido.", "That file is not a valid .zip.")); }
         File meta = new File(tmp, "meta.json");
         Info d = new Info();
         try {
@@ -94,12 +94,12 @@ final class Drivers {
             d.name = o.optString("name", "");
             String dv = o.optString("driverVersion", ""), pv = o.optString("packageVersion", "");
             d.version = !dv.isEmpty() ? dv : pv;
-        } catch (Exception ex) { deleteTree(tmp); throw new Exception("Esse .zip não é um driver de vídeo: falta o meta.json (o formato usado pelos emuladores e pelo Winlator)."); }
-        if (d.lib == null || d.lib.contains("/") || !new File(tmp, d.lib).isFile()) { deleteTree(tmp); throw new Exception("O meta.json aponta para " + d.lib + ", que não está dentro do .zip."); }
+        } catch (Exception ex) { deleteTree(tmp); throw new Exception(Lang.s("Esse .zip não é um driver de vídeo: falta o meta.json (o formato usado pelos emuladores e pelo Winlator).", "That .zip is not a video driver: meta.json is missing (the format used by emulators and Winlator).")); }
+        if (d.lib == null || d.lib.contains("/") || !new File(tmp, d.lib).isFile()) { deleteTree(tmp); throw new Exception(Lang.s("O meta.json aponta para ", "meta.json points to ") + d.lib + Lang.s(", que não está dentro do .zip.", ", which is not inside the .zip.")); }
         String base = (d.name.isEmpty() ? d.lib : d.name).replaceAll("[^A-Za-z0-9._-]+", "_");
         d.id = base + "_" + System.currentTimeMillis();
         File dst = new File(root(c), d.id);
-        if (!tmp.renameTo(dst)) { deleteTree(tmp); throw new Exception("Não consegui guardar o driver na pasta do app."); }
+        if (!tmp.renameTo(dst)) { deleteTree(tmp); throw new Exception(Lang.s("Não consegui guardar o driver na pasta do app.", "Could not store the driver in the app folder.")); }
         ArrayList<Info> l = list(c); l.add(d); save(c, l);
         return d;
     }

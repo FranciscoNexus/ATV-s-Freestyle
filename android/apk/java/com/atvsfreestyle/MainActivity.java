@@ -54,6 +54,7 @@ public class MainActivity extends SDLActivity {
         /* 0.43: a tela nunca apaga com o jogo aberto */
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(LauncherActivity.PREFS, MODE_PRIVATE);
+        Lang.load(this, prefs);
         String dir = prefs.getString(LauncherActivity.KEY_DIR, "");
         File logs = LauncherActivity.logsDir(this);
         logs.mkdirs();
@@ -277,28 +278,28 @@ public class MainActivity extends SDLActivity {
     private void toast(String t) { android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_LONG).show(); }
     private void openUrl(String u) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-        catch (Exception e) { toast("Não achei um navegador para abrir a página"); }
+        catch (Exception e) { toast(Lang.s("Não achei um navegador para abrir a página", "Could not find a browser to open the page")); }
     }
     private void extraAction(String what) {
         jlog("menu: extras " + what);
         if (what.equals("update")) {
-            toast("Procurando atualização…");
+            toast(Lang.s("Procurando atualização…", "Checking for updates…"));
             Updater.check(this, (code, v) -> {
-                if (code == 0) toast("Você já está na versão mais nova (" + Updater.installedVersion(this) + ")");
-                else if (code == 1) { toast("Versão " + v + " baixada. Instalando…"); Updater.install(this, true); }
-                else toast("Não deu para procurar agora. Confira a internet e tente de novo.");
+                if (code == 0) toast(Lang.s("Você já está na versão mais nova (", "You already have the latest version (") + Updater.installedVersion(this) + ")");
+                else if (code == 1) { toast(Lang.s("Versão ", "Version ") + v + Lang.s(" baixada. Instalando…", " downloaded. Installing…")); Updater.install(this, true); }
+                else toast(Lang.s("Não deu para procurar agora. Confira a internet e tente de novo.", "Could not check right now. Check your internet connection and try again."));
             });
         } else if (what.equals("bug")) {
             String zip = zipLogs();
-            String body = "**O que aconteceu:**\n\n\n**Como repetir:**\n\n\n---\n"
-                + "Versão: " + Updater.installedVersion(this) + "\nAparelho: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+            String body = Lang.s("**O que aconteceu:**\n\n\n**Como repetir:**\n\n\n---\n", "**What happened:**\n\n\n**How to reproduce it:**\n\n\n---\n")
+                + Lang.s("Versão: ", "Version: ") + Updater.installedVersion(this) + Lang.s("\nAparelho: ", "\nDevice: ") + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 + "\nAndroid: " + android.os.Build.VERSION.RELEASE + "\n\n"
-                + (zip != null ? "Logs: anexe o arquivo **" + zip + "** (pasta Download do celular) arrastando ou tocando em \"Paste, drop, or click to add files\"." : "Logs: anexe os arquivos da pasta Logs do app.");
+                + (zip != null ? Lang.s("Logs: anexe o arquivo **", "Logs: attach the file **") + zip + Lang.s("** (pasta Download do celular) arrastando ou tocando em \"Paste, drop, or click to add files\".", "** (in your phone's Download folder) by dragging it or tapping \"Paste, drop, or click to add files\".") : Lang.s("Logs: anexe os arquivos da pasta Logs do app.", "Logs: attach the files from the app Logs folder."));
             try {
-                openUrl(REPO + "/issues/new?title=" + java.net.URLEncoder.encode("Problema: ", "UTF-8")
+                openUrl(REPO + "/issues/new?title=" + java.net.URLEncoder.encode(Lang.s("Problema: ", "Problem: "), "UTF-8")
                     + "&body=" + java.net.URLEncoder.encode(body, "UTF-8"));
             } catch (Exception e) { openUrl(REPO + "/issues/new"); }
-            if (zip != null) toast("Logs juntados em Download/" + zip + " para anexar");
+            if (zip != null) toast(Lang.s("Logs juntados em Download/", "Logs packed into Download/") + zip + Lang.s(" para anexar", ", ready to attach"));
         } else if (what.equals("credits")) {
             openUrl(REPO + "#readme");
         } else if (what.equals("driver_import")) {
@@ -310,7 +311,7 @@ public class MainActivity extends SDLActivity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_DRIVER && res == RESULT_OK && data != null && data.getData() != null)
-            LauncherActivity.importDriver(this, data.getData(), () -> { if (side != null) side.refresh(); toast("Driver importado. Ele vale quando o jogo reabrir"); });
+            LauncherActivity.importDriver(this, data.getData(), () -> { if (side != null) side.refresh(); toast(Lang.s("Driver importado. Ele vale quando o jogo reabrir", "Driver imported. It applies when the game reopens")); });
     }
     /* junta a pasta Logs (atual e anteriores) num .zip em Download */
     private String zipLogs() {
@@ -366,6 +367,10 @@ public class MainActivity extends SDLActivity {
             case "sgsr": applyGrade(); redraw(); break;
             case "fps_lim": applyFps(); break;
             case "sombra": applyShadow(); redraw(); break;
+            case Lang.KEY:   /* o menu se refaz sozinho; aqui, o painel e os botões de toque */
+                if (touch != null) touch.invalidate();
+                if (hud != null) hud.setMask(hudMask());
+                break;
             case "textos_pt":
                 option(OPT_TEXTS, prefs.getBoolean("textos_pt", true));
                 if (skipIcon != null) { skipIcon.language(prefs.getBoolean("textos_pt", true)); skipIcon.invalidate(); }
@@ -424,7 +429,7 @@ public class MainActivity extends SDLActivity {
     private DirtDialog dialog;
     private void restart() {
         jlog("reabrindo o app");
-        try { RestartActivity.go(this); } catch (Throwable e) { toast("Não deu para reabrir. Feche e abra o jogo."); return; }
+        try { RestartActivity.go(this); } catch (Throwable e) { toast(Lang.s("Não deu para reabrir. Feche e abra o jogo.", "Could not reopen. Close the game and open it again.")); return; }
         try { finishAndRemoveTask(); } catch (Throwable e) { }
     }
 
@@ -440,7 +445,7 @@ public class MainActivity extends SDLActivity {
         et.setSingleLine(true);
         et.setTextColor(Color.BLACK);
         et.setTextSize(18);
-        et.setHint("Digite e toque em OK");
+        et.setHint(Lang.s("Digite e toque em OK", "Type and tap OK"));
         /* começa com o nome que já está no jogo, todo selecionado: dá para apagar ou mudar só um pedaço */
         try { String now = TouchControls.nativeTextGet(); if (now != null && now.length() > 0) { et.setText(now); et.setSelectAllOnFocus(true); } } catch (Throwable e) { }
         et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
@@ -457,7 +462,7 @@ public class MainActivity extends SDLActivity {
         textBox.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView ok = new TextView(this); ok.setText("OK"); ok.setTextColor(Color.WHITE); ok.setTextSize(18);
         ok.setPadding(2 * pp, pp, 2 * pp, pp);
-        TextView cancel = new TextView(this); cancel.setText("Cancelar"); cancel.setTextColor(Color.rgb(180, 180, 190)); cancel.setTextSize(16);
+        TextView cancel = new TextView(this); cancel.setText(Lang.s("Cancelar", "Cancel")); cancel.setTextColor(Color.rgb(180, 180, 190)); cancel.setTextSize(16);
         cancel.setPadding(pp, pp, pp, pp);
         textBox.addView(ok); textBox.addView(cancel);
         addContentView(textBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));

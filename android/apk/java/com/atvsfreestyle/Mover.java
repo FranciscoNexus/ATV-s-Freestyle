@@ -70,7 +70,7 @@ final class Mover {
             /* desvinculada e deixada assim: os arquivos ficam onde estão */
             if (p.getString(k, null) != null) {
                 File dst = current(c, k);
-                String what = k.equals(FX) ? "os efeitos" : k.equals(LauncherActivity.KEY_LOGS) ? "os logs" : "o save";
+                String what = k.equals(FX) ? Lang.s("os efeitos", "the effects") : k.equals(LauncherActivity.KEY_LOGS) ? Lang.s("os logs", "the logs") : Lang.s("o save", "the save");
                 try {
                     if (!same(src, dst) && !nested(src, dst)) {
                         if (k.equals(FX)) moveFx(src, dst);
@@ -79,7 +79,7 @@ final class Mover {
                     }
                 } catch (Exception e) {
                     if (bad.length() > 0) bad.append('\n');
-                    bad.append("Não consegui mover ").append(what).append(". Nada foi apagado: os arquivos continuam em ").append(src.getAbsolutePath()).append('.');
+                    bad.append(Lang.s("Não consegui mover ", "Could not move ")).append(what).append(Lang.s(". Nada foi apagado: os arquivos continuam em ", ". Nothing was deleted: the files are still in ")).append(src.getAbsolutePath()).append('.');
                     /* sem o save na pasta nova o progresso pareceria perdido: volta para a antiga */
                     if (k.equals(LauncherActivity.KEY_SAVE)) p.edit().putString(k, src.getAbsolutePath()).commit();
                 }
