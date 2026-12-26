@@ -882,13 +882,27 @@ public class MainActivity extends SDLActivity {
 
     /* sai e tira o app da lista de recentes: o pedido de remover a tarefa vai
        ao sistema antes de o processo morrer (antes o card branco ficava) */
+    private boolean updating;
     private void quit() {
         jlog("saindo: removendo da lista de recentes");
         /* 0.43: atualização baixada em segundo plano instala ao sair do jogo */
         boolean upd = false;
         try { upd = Updater.ready(this) != null && Updater.install(this, false); } catch (Throwable e) { }
+        updating = upd;
         try { finishAndRemoveTask(); } catch (Throwable e) { }
         ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), upd ? 2500 : 400);
+    }
+    /* App fechado pela lista de recentes: o SDL encerraria o processo com as
+       threads do jogo ainda rodando, e elas usavam travas já destruídas (sinal 6
+       ao fechar). Encerra de uma vez, como o quit(). Com atualização a instalar,
+       o quit() é quem encerra. */
+    @Override
+    protected void onDestroy() {
+        if (!updating && !isChangingConfigurations()) {
+            jlog("tela destruída: encerrando");
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+        super.onDestroy();
     }
     /* chamado pelo jogo (Quit do menu do jogo), de outra thread */
     public void quitFromNative() { runOnUiThread(this::quit); }
