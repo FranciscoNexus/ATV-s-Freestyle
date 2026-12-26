@@ -298,7 +298,7 @@ public class LauncherActivity extends Activity {
             if (step == ST_GAME || prefs.getBoolean(KEY_SETUP, false)) { decide(); return; }
         }
         if (step == ST_PERF) prefs.edit().putBoolean("passo_perf_visto", true).apply();
-        if (step < ST_DUB) show(step + 1);
+        if (step < lastStep()) show(step + 1);
     }
 
     /* 0.58: o voltar do Android (gesto ou botão) volta um passo, com tudo o que já
@@ -392,7 +392,9 @@ public class LauncherActivity extends Activity {
         box.addView(row, lp);
     }
     private static String hold() { return Lang.s("Para trocar esta pasta depois, toque e segure no ícone do jogo.", "To change this folder later, touch and hold the game icon."); }
-    private String stepLabel(int s) { return single || s == ST_PERM || s == ST_LANG ? "" : Lang.s("Passo ", "Step ") + s + Lang.s(" de ", " of ") + N_STEPS; }
+    private String stepLabel(int s) { return single || s == ST_PERM || s == ST_LANG ? "" : Lang.s("Passo ", "Step ") + s + Lang.s(" de ", " of ") + lastStep(); }
+    /* em inglês o jogo fica no original: sem os passos de tradução e dublagem */
+    private static int lastStep() { return Lang.en ? ST_PREP : ST_DUB; }
 
     private void show(int s) {
         step = s;
@@ -458,13 +460,13 @@ public class LauncherActivity extends Activity {
         case ST_PREP:
             prepare();
             break;
-        case ST_TRAD:
-            question(Lang.s("Tradução", "Translation"), Lang.s("Deseja traduzir todos os textos do jogo para português do Brasil?", "Do you want to translate all the game text into Brazilian Portuguese?"),
-                     Lang.s("Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Localização.", "The game menus, tips and messages will appear in Portuguese. Choose No to keep the game in English. You can change this later in the side menu, under Localization."), Lang.s("Próximo passo", "Next step"), "textos_pt", v -> show(ST_DUB));
+        case ST_TRAD:   /* este e o próximo passo só existem em português */
+            question("Tradução", "Deseja traduzir todos os textos do jogo para português do Brasil?",
+                     "Os menus, as dicas e as mensagens do jogo passarão a aparecer em português. Dá para mudar depois no menu lateral, em Localização.", "Próximo passo", "textos_pt", v -> show(ST_DUB));
             break;
         case ST_DUB:
-            question(Lang.s("Dublagem", "Dubbing"), Lang.s("Deseja dublar as vozes do narrador do jogo para português do Brasil?", "Do you want the game narrator dubbed into Brazilian Portuguese?"),
-                     Lang.s("Somente o narrador é dublado. Os pilotos continuam em inglês.\nA dublagem usa uma voz gerada por I.A. A voz original não foi clonada.", "Only the narrator is dubbed. The riders stay in English.\nThe dubbing uses an AI-generated voice. The original voice was not cloned. Choose No to keep the original narrator."), Lang.s("Iniciar jogo", "Start game"), MainActivity.dubOffset(this) >= 0 ? "dublagem" : null,
+            question("Dublagem", "Deseja dublar as vozes do narrador do jogo para português do Brasil?",
+                     "Somente o narrador é dublado. Os pilotos continuam em inglês.\nA dublagem usa uma voz gerada por I.A. A voz original não foi clonada.", "Iniciar jogo", MainActivity.dubOffset(this) >= 0 ? "dublagem" : null,
                      v -> { step = -1; startGame(); });
             break;
         }
@@ -624,11 +626,11 @@ public class LauncherActivity extends Activity {
         gap(4);
         if (key != null) {
             boolean yes = prefs.getBoolean(key, true);
-            buttons2(Lang.s("Sim", "Yes"), yes, true, v -> { prefs.edit().putBoolean(key, true).apply(); show(step); },
-                     Lang.s("Não", "No"), !yes, true, v -> { prefs.edit().putBoolean(key, false).apply(); show(step); }, 36);
+            buttons2("Sim", yes, true, v -> { prefs.edit().putBoolean(key, true).apply(); show(step); },
+                     "Não", !yes, true, v -> { prefs.edit().putBoolean(key, false).apply(); show(step); }, 36);
         } else {
-            buttons2(Lang.s("Sim", "Yes"), false, false, null, Lang.s("Não", "No"), false, false, null, 36);
-            text(Lang.s("Em breve", "Coming soon"), 13, Color.rgb(255, 196, 90), true);
+            buttons2("Sim", false, false, null, "Não", false, false, null, 36);
+            text("Em breve", 13, Color.rgb(255, 196, 90), true);
         }
         footer(go, true, l);
     }
@@ -680,7 +682,7 @@ public class LauncherActivity extends Activity {
                 prefs.edit().putBoolean(KEY_SETUP, true).apply();
                 if (xl) status.setText(Lang.s("Recompilado: 100%  ·  pronto para jogar", "Recompiled: 100%  ·  ready to play"));
                 /* o usuário lê as dicas no tempo dele e segue pelo botão */
-                footer(Lang.s("Próximo passo", "Next step"), true, v -> show(ST_TRAD)).setOnKeyListener(tips.keys);
+                footer(Lang.s("Próximo passo", "Start game"), true, v -> { if (Lang.en) { step = -1; startGame(); } else show(ST_TRAD); }).setOnKeyListener(tips.keys);
             });
         }).start();
     }

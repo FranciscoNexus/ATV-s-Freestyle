@@ -18,26 +18,29 @@ final class Lang {
 
     static void load(Context c, SharedPreferences p) {
         String v = p.getString(KEY, null);
-        if (v != null) en = v.equals("en");
+        if (v != null) { en = v.equals("en"); if (en) defaults(p, true); }
         else en = !p.getBoolean(LauncherActivity.KEY_SETUP, false) && !systemPt(c);
     }
     /* qualquer português do mundo abre em português; todos os outros idiomas, em inglês */
     static boolean systemPt(Context c) { return "pt".equals(c.getResources().getConfiguration().getLocales().get(0).getLanguage()); }
 
-    /* As legendas dos vídeos acompanham o idioma: em inglês ficam sempre ligadas (há
-       instruções do tutorial sem voz) e a opção some do menu; ao passar para o português
-       a opção volta a aparecer, desligada. */
-    static void set(SharedPreferences p, boolean english) {
-        SharedPreferences.Editor e = p.edit().putString(KEY, english ? "en" : "pt");
-        if (english) e.putBoolean("legenda_video", true);
-        else if (en) e.putBoolean("legenda_video", false);
-        e.apply();
-        en = english;
+    /* As opções de Localização acompanham o idioma. Em inglês o jogo fica no original,
+       com as legendas dos vídeos ligadas (há instruções do tutorial sem voz), e as três
+       opções somem do menu. Em português elas aparecem: tradução e dublagem ligadas,
+       legendas desligadas. */
+    private static void defaults(SharedPreferences p, boolean english) {
+        p.edit().putBoolean("textos_pt", !english).putBoolean("dublagem", !english).putBoolean("legenda_video", english).apply();
     }
-    /* escolha da primeira tela: em inglês o jogo começa no idioma original, sem dublagem */
+    /* menu lateral: tocar no idioma que já está em uso não desfaz as escolhas da pessoa */
+    static void set(SharedPreferences p, boolean english) {
+        if (english != en) defaults(p, english);
+        en = english;
+        p.edit().putString(KEY, english ? "en" : "pt").apply();
+    }
+    /* primeira tela: voltar a ela e seguir no mesmo idioma também mantém as escolhas */
     static void choose(SharedPreferences p, boolean english) {
-        if (!(english ? "en" : "pt").equals(p.getString(KEY, null)))
-            p.edit().putBoolean("textos_pt", !english).putBoolean("dublagem", !english).putBoolean("legenda_video", english).apply();
-        set(p, english);
+        if (!(english ? "en" : "pt").equals(p.getString(KEY, null))) defaults(p, english);
+        en = english;
+        p.edit().putString(KEY, english ? "en" : "pt").apply();
     }
 }

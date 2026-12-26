@@ -72,7 +72,7 @@ final class SideMenu {
         { Lang.s("Painel de desempenho", "Performance overlay"), "painel", Lang.s("Medidor de FPS, temperatura e consumo", "FPS, temperature and power meter") },
         { Lang.s("Gráficos", "Graphics"), "gfx", Lang.s("Limite de FPS, nitidez e sombra", "FPS limit, sharpness and shadow") },
         { "Driver", "drv", Lang.s("Troca o driver da placa de vídeo", "Changes the graphics card driver") },
-        { Lang.s("Localização", "Localization"), "loc", Lang.s("Idioma, tradução, legendas e dublagem", "Language, translation and dubbing") },
+        { Lang.s("Localização", "Localization"), "loc", Lang.s("Idioma, tradução, legendas e dublagem", "Language of the app and the game") },
         { Lang.s("Avançado", "Advanced"), "adv", Lang.s("Ajustes técnicos e testes", "Technical settings and tests") },
         { "Extras", "extras", Lang.s("Atualização, relato de erros e créditos", "Updates, bug reports and credits") },
         { Lang.s("Sair do jogo", "Quit game"), SAIR, Lang.s("Fecha o jogo; a corrida atual é perdida", "Closes the game; the current race is lost") } }; }
@@ -198,7 +198,10 @@ final class SideMenu {
         h.setClickable(true);
         h.setOnClickListener(v -> {
             focusKey = id;
-            if (key == null) { host.quit(); return; }
+            if (key == null) {
+                host.confirm(Lang.s("Sair do jogo?", "Quit the game?"), Lang.s("Você quer mesmo sair? A corrida em andamento é perdida.", "Do you really want to quit? The current race is lost."), Lang.s("Sim", "Yes"), Lang.s("Não", "No"), host::quit);
+                return;
+            }
             setOpen(key.equals(open) ? null : key);
         });
         list.addView(h, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(130)));
@@ -460,23 +463,23 @@ final class SideMenu {
                 break; }
             case "loc":
                 sub(Lang.s("Idioma do aplicativo", "App language"));
-                note(Lang.s("Muda os textos do menu lateral, da instalação e dos avisos.", "Changes the text of the side menu, the setup and the messages."));
+                note(Lang.s("Muda os textos do aplicativo. Em inglês, o jogo volta ao idioma original.", "Changes the app text. In Portuguese, the game is also translated and dubbed. The current screen may need to be reopened."));
                 row(new Opt("lang_pt", "Português", 220, !Lang.en, v -> { Lang.set(prefs, false); host.changed(Lang.KEY); }).art(new FlagView(ctx, false)));
                 row(new Opt("lang_en", "English", 220, Lang.en, v -> { Lang.set(prefs, true); host.changed(Lang.KEY); }).art(new FlagView(ctx, true)));
                 gap(12);
-                subToggle(Lang.s("Tradução", "Translation"), "textos_pt", true);
-                note(Lang.s("Menus, dicas e mensagens do jogo em português do Brasil.", "Game menus, tips and messages in Brazilian Portuguese."));
-                gap(12);
-                if (!Lang.en) {   /* em inglês ficam sempre ligadas (Lang.set) */
+                if (!Lang.en) {   /* em inglês o jogo fica no original e estas opções somem (Lang) */
+                    subToggle("Tradução", "textos_pt", true);
+                    note("Menus, dicas e mensagens do jogo em português do Brasil.");
+                    gap(12);
                     subToggle("Legendas em vídeos", "legenda_video", false);
                     note("Texto e fundo cinza nos vídeos com narração. Desligado, fica só a voz. Vale a partir do próximo vídeo.");
                     gap(12);
+                    if (MainActivity.dubOffset(ctx) >= 0) subToggle("Dublagem", "dublagem", true);
+                    else { sub("Dublagem"); note("Esta versão do app foi montada sem as vozes."); }
+                    note("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.");
+                    gap(12);
+                    note("Tradução e dublagem valem na hora. A tela aberta pode precisar ser reaberta.");
                 }
-                if (MainActivity.dubOffset(ctx) >= 0) subToggle(Lang.s("Dublagem", "Dubbing"), "dublagem", true);
-                else { sub(Lang.s("Dublagem", "Dubbing")); note(Lang.s("Esta versão do app foi montada sem as vozes.", "This version of the app was built without the voices.")); }
-                note(Lang.s("Narrador em português, com uma voz gerada por I.A. A voz original não foi clonada. Os pilotos continuam em inglês.", "Narrator in Brazilian Portuguese, with an AI-generated voice. The original voice was not cloned. The riders stay in English."));
-                gap(12);
-                note(Lang.s("Tradução e dublagem valem na hora. A tela aberta pode precisar ser reaberta.", "Translation and dubbing apply right away. The current screen may need to be reopened."));
                 break;
             case "adv":
                 sub(Lang.s("Medir uso do processador", "Measure processor usage"));
