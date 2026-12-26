@@ -1504,7 +1504,7 @@ double rt_smooth_step(double real_now, double period, int restart) {
     last = real_now;
     if (restart || real <= 0 || real > 250e6) { v = real_now; avg = 0; return 0; }
     avg = avg > 0 ? avg + (real - avg) / 16 : real;
-    double step = period > 0 && avg <= period * 1.06 ? period : avg;   /* não alcança o limite: a média */
+    double step = period > 0 && avg <= period * 1.06 && avg >= period * 0.9 ? period : avg;   /* fora do limite, para mais ou para menos: a média */
     double p = v;
     v += step;
     double e = real_now - v;

@@ -28,6 +28,7 @@
 
 extern "C" {
 #include "rt.h"
+#include "fps_gate.h"
 #include "diag.h"
 ImpFn d3d_lookup(const char *name);
 void input_DirectInput8Create(CPU *c);
@@ -1176,7 +1177,7 @@ static double refresh_hz(void) {
 /* ---------- limite de FPS (menu do app) ----------
    Espera até a hora marcada de cada quadro, com o relógio absoluto (sem
    acumular erro): o frametime fica fixo. Se a tela do celular já está na
-   mesma taxa do limite, a própria tela (vsync) segura o ritmo e não há
+   mesma taxa do limite (fps_gate.h), a própria tela (vsync) segura o ritmo e não há
    espera aqui (duas esperas do mesmo período brigariam). 0 = sem limite. */
 static std::atomic<int> g_fps_limit{0};
 static std::atomic<float> g_panel_hz{0.f};
@@ -1250,9 +1251,13 @@ static void fps_limiter(void) {
     atv_dxvk_set_period(rt_frame_period());
     timing_log();
     if (L <= 0) { next = 0; return; }
-    float ph = g_panel_hz.load(std::memory_order_relaxed);
-    if (ph > 1.f && ph > L - 1.5f && ph < L + 1.5f) { next = 0; return; }
+    static FpsGate gate; static int held = -1;
     uint64_t period = (uint64_t)rt_frame_period(), now = rt_mono_ns();
+    float ph = g_panel_hz.load(std::memory_order_relaxed);
+    int cyc = atv_dxvk_cycle_ns();
+    bool h = gate.panel_holds(L, ph, cyc, now);
+    if (h != held) { held = h; diag("fps", "limite de %d FPS seguro %s (Android informa %.0f Hz, volta medida %.2f ms)", L, h ? "pela tela" : "pelo aplicativo", (double)ph, cyc / 1e6); }
+    if (h) { next = 0; return; }
     if (!next || now > next + period) { next = now + period; return; }   /* começo ou atraso grande: recomeça */
     if (now < next) {
         struct timespec ts; ts.tv_sec = (time_t)(next / 1000000000ull); ts.tv_nsec = (long)(next % 1000000000ull);
