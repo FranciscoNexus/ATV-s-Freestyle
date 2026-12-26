@@ -8,7 +8,7 @@ main menu, and a full Brazilian Portuguese translation.
 This project **does not contain or distribute any game files**. The app uses your
 own copy, and all the work on it is done on your device.
 
-![A trick in the air with the sea in the background, captured in photo mode](docs/img/gallery/18-photo-mode-2.jpg)
+![Rider jumping over the ice next to a yellow helicopter, captured in photo mode in version 1.2](docs/img/gallery/23-ice-helicopter.jpg)
 
 > **Current version: 1.2.** Download the APK from the
 > [Releases](../../releases/latest) page. You need your own copy of PURE for PC, and
@@ -174,6 +174,10 @@ The end of a race with the translation on:
 ## Photo mode
 
 ![Rider upside down above the ATV in the air, captured in photo mode](docs/img/gallery/17-photo-mode-1.jpg)
+
+![Rider on the ice, facing the mountains, with a helicopter in the sky, captured in photo mode](docs/img/gallery/24-mountain-sky.jpg)
+
+![A trick in the air with the sea in the background, captured in photo mode](docs/img/gallery/18-photo-mode-2.jpg)
 
 Photo mode stops the race at any moment you want, even in the middle of a trick.
 
