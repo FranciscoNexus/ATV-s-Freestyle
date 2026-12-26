@@ -707,8 +707,14 @@ public class LauncherActivity extends Activity {
         }};
         h.post(poll);
         String d = Recomp.dir(this).getAbsolutePath();
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        Relatorio.compile(this, true, "começou, app " + Recomp.versionCode(this) + ", Pure.exe " + (known ? "original" : "DIFERENTE do original, sha256 " + sha));
         int r = Recomp.nativePrepare(dir, d, d);
         done[0] = true;
+        StringBuilder made = new StringBuilder();
+        File[] cs = new File(d).listFiles();
+        if (cs != null) for (File f : cs) if (!f.getName().endsWith("_an.txt")) made.append(", ").append(f.getName()).append(' ').append(f.length()).append(" bytes");
+        Relatorio.compile(this, false, (r == 0 ? "terminou bem" : "FALHOU, erro " + r) + " em " + (android.os.SystemClock.elapsedRealtime() - t0) / 1000 + " s" + made);
         if (r != 0) return Recomp.error(r);
         prefs.edit().putString("xl_stamp", Recomp.stamp(this, dir)).putString("xl_sha", sha).apply();
         h.post(() -> { pb.setProgress(1000); status.setText(Lang.s("Recompilado: 100%  ·  pronto para jogar", "Recompiled: 100%  ·  ready to play")); });
