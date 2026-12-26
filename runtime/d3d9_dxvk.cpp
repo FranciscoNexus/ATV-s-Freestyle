@@ -857,13 +857,15 @@ extern "C" float rt_screen_aspect(void) {
 extern "C" void atv_dxvk_set_async(int on);
 extern "C" void atv_dxvk_set_pacing(int on);
 extern "C" void rt_set_unlock(int on);
+extern "C" void rt_post_fx_set(int what, int v);
 extern "C" void rt_texts_set(int on);
 extern "C" void rt_voz_set(int on);
 extern "C" void rt_leg_video_set(int on);
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeRedraw(JNIEnv *, jclass) { g_redraw_req = 1; }
 /* opções trocadas com o jogo aberto: 0 = assíncrono, 1 = ritmo estável,
    2 = pistas liberadas, 3 = medição do processador, 4 = estilo dos botões,
-   5 = textos em português, 6 = narrador em português */
+   5 = textos em português, 6 = narrador em português, 8 a 10 = cor, bloom e
+   desfoque (0 original, 1 suave, 2 neutro/desligado) */
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetOption(JNIEnv *, jclass, jint what, jint v) {
     switch (what) {
     case 0: atv_dxvk_set_async(v); diag("efeitos", "assíncrono %s com o jogo aberto", v ? "ligado" : "desligado"); break;
@@ -874,6 +876,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetO
     case 5: rt_texts_set(v); break;
     case 6: rt_voz_set(v); break;
     case 7: rt_leg_video_set(v); break;
+    case 8: case 9: case 10: rt_post_fx_set(what - 8, v); break;
     }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_HudOverlay_nativeWarn(JNIEnv *env, jclass, jstring js) {
@@ -1648,6 +1651,8 @@ static void init_bridge() {
     SF(SetRenderState); SF(SetSamplerState); SF(SetTextureStageState); SF(SetVertexShaderConstantF); SF(SetVertexShader);
     SF(SetVertexDeclaration); SF(SetIndices); SF(SetStreamSource); SF(DrawPrimitive); SF(DrawIndexedPrimitive); SF(SetTexture);
 #undef SF
+    static const char *const pfx[3] = { "ATV_COR", "ATV_BLOOM", "ATV_DESFOQUE" };   /* no Android, o menu manda pelo nativeSetOption */
+    for (int i = 0; i < 3; i++) if (const char *e = getenv(pfx[i])) rt_post_fx_set(i, atoi(e));
     if (const char *e = getenv("ATV_SHADOW_BOOST")) g_shadow_boost.store((float)atof(e));
     set_special(K_DEV, "SetNPatchMode", s_SetNPatchMode);
     set_special(K_DEV, "GetNPatchMode", s_GetNPatchMode);

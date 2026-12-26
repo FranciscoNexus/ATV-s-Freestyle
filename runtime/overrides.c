@@ -1134,6 +1134,45 @@ void F_4f7b40(CPU *c) {
 }
 int rt_special_ready(void) { return g_special && (g_race_hold >= 0 || mono() - g_special_t < 0.7); }
 
+/* ---------- cor, bloom e desfoque de movimento ----------
+   0x467640 (thiscall; 3 args) entrega aos efeitos os ajustes do quadro, já
+   misturados com nitro, batida e manobras. O primeiro argumento é uma cópia na
+   pilha de 0x467d10 (sub esp,0x230 + 3 push), refeita a cada quadro: dá para
+   mudar sem desfazer. O endereço de volta de 0x467d10, 0x228 bytes acima da
+   cópia, diz qual tela pediu: corrida e carregamento mudam, garagem e menus não. */
+#include "post_fx.h"
+static volatile int g_pfx[3];
+void rt_post_fx_set(int what, int v) {
+    static const char *const nome[3] = { "cor", "bloom", "desfoque" }, *const modo[3] = { "original", "suave", "neutro/desligado" };
+    if (what < 0 || what > 2) return;
+    v = v < 0 || v > 2 ? 0 : v;
+    g_pfx[what] = v;
+    diag("imagem", "%s: %s", nome[what], modo[v]);
+}
+void F_467640_gen(CPU *c);
+void F_467640(CPU *c) {
+    uint32_t cfg = RD32(c->esp + 4), ra = cfg >= 0x10000 ? RD32(cfg + 0x228) : 0;
+    int load = ra == 0x49e315, race = ra == 0x4152b4 || ra == 0x4169c5;
+    static uint32_t seen[12]; static int last[12], ns;
+    int k = 0, now = 1 + g_pfx[0] + 3 * g_pfx[1] + 9 * g_pfx[2];
+    while (k < ns && seen[k] != ra) k++;
+    if (k == ns && ns < 12) { seen[ns] = ra; last[ns++] = 0; }
+    int log = k < 12 && last[k] != now;
+    if (log) {
+        last[k] = now;
+        diag("imagem", "%s (0x%08x): tom %.2f/%.2f/%.2f | bloom %d escala %.2f tom %.2f/%.2f/%.2f | desfoque %d força %.0f",
+             load ? "carregamento" : race ? "corrida" : "outra tela, sem mudança", ra, ldf(cfg + 0x20), ldf(cfg + 0x24), ldf(cfg + 0x28),
+             RD8(cfg + 0x58), ldf(cfg + 0x60), ldf(cfg + 0x8c), ldf(cfg + 0x90), ldf(cfg + 0x94), RD8(cfg + 0xac), ldf(cfg + 0xb0));
+    }
+    if ((load || race) && now > 1) {
+        pfx_apply(M + cfg, g_pfx[0], g_pfx[1], g_pfx[2]);
+        if (log) diag("imagem", "  depois: tom %.2f/%.2f/%.2f | bloom escala %.2f tom %.2f/%.2f/%.2f | desfoque %d força %.0f",
+                      ldf(cfg + 0x20), ldf(cfg + 0x24), ldf(cfg + 0x28), ldf(cfg + 0x60), ldf(cfg + 0x8c), ldf(cfg + 0x90), ldf(cfg + 0x94),
+                      RD8(cfg + 0xac), ldf(cfg + 0xb0));
+    }
+    F_467640_gen(c);
+}
+
 /* ---------- constantes dos shaders ----------
    O motor manda cada linha de matriz numa chamada separada
    (Set*ShaderConstantF com 1 vetor, ou 4 de cada vez); por objeto desenhado dá
