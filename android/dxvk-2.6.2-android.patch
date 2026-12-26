@@ -1503,10 +1503,21 @@ index 0000000..2bac6e4
 +  double snap(double t) const { return vsync + std::round((t - vsync) / cyc) * cyc; }
 +};
 diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
-index f9dbae1..09dffd5 100644
+index f9dbae1..65a299c 100644
 --- a/src/dxvk/dxvk_adapter.cpp
 +++ b/src/dxvk/dxvk_adapter.cpp
-@@ -327,7 +327,8 @@ namespace dxvk {
+@@ -275,6 +275,10 @@ namespace dxvk {
+   Rc<DxvkDevice> DxvkAdapter::createDevice(
+     const Rc<DxvkInstance>&   instance,
+           DxvkDeviceFeatures  enabledFeatures) {
++    // ATV: log everything the driver offers before anything can fail, so
++    // that a log from an unknown GPU tells what is missing.
++    this->logSupport();
++
+     DxvkDeviceExtensions devExtensions;
+     auto devExtensionList = getExtensionList(devExtensions);
+ 
+@@ -327,7 +331,8 @@ namespace dxvk {
      enabledFeatures.core.features.robustBufferAccess = VK_TRUE;
  
      // Always enable features used by the HUD
@@ -1516,7 +1527,7 @@ index f9dbae1..09dffd5 100644
      enabledFeatures.vk11.shaderDrawParameters = VK_TRUE;
  
      // Enable variable multisample rate if supported
-@@ -422,12 +423,11 @@ namespace dxvk {
+@@ -422,12 +427,11 @@ namespace dxvk {
      enabledFeatures.extPageableDeviceLocalMemory.pageableDeviceLocalMemory =
        m_deviceFeatures.extPageableDeviceLocalMemory.pageableDeviceLocalMemory;
  
@@ -1533,7 +1544,7 @@ index f9dbae1..09dffd5 100644
  
      // We use this to avoid decompressing SPIR-V shaders in some situations
      enabledFeatures.extShaderModuleIdentifier.shaderModuleIdentifier =
-@@ -981,7 +981,9 @@ namespace dxvk {
+@@ -981,7 +985,9 @@ namespace dxvk {
      if (m_deviceExtensions.supports(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME))
        m_deviceFeatures.khrExternalSemaphoreWin32 = VK_TRUE;
  
@@ -1544,7 +1555,7 @@ index f9dbae1..09dffd5 100644
        m_deviceFeatures.khrLoadStoreOpNone = VK_TRUE;
  
      if (m_deviceExtensions.supports(VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
-@@ -1075,8 +1077,10 @@ namespace dxvk {
+@@ -1075,8 +1081,10 @@ namespace dxvk {
        &devExtensions.extSwapchainMaintenance1,
        &devExtensions.extTransformFeedback,
        &devExtensions.extVertexAttributeDivisor,
@@ -1555,7 +1566,7 @@ index f9dbae1..09dffd5 100644
        &devExtensions.khrLoadStoreOpNone,
        &devExtensions.khrMaintenance5,
        &devExtensions.khrMaintenance7,
-@@ -1223,7 +1227,7 @@ namespace dxvk {
+@@ -1223,7 +1231,7 @@ namespace dxvk {
      if (devExtensions.khrExternalSemaphoreWin32)
        enabledFeatures.khrExternalSemaphoreWin32 = VK_TRUE;
  
@@ -1564,6 +1575,59 @@ index f9dbae1..09dffd5 100644
        enabledFeatures.khrLoadStoreOpNone = VK_TRUE;
  
      if (devExtensions.khrMaintenance5) {
+@@ -1273,6 +1281,39 @@ namespace dxvk {
+   }
+ 
+   
++  void DxvkAdapter::logSupport() const {
++    const auto& p = m_deviceInfo.core.properties;
++    Logger::info(str::format("ATV: GPU ", p.deviceName, ", vendor 0x", std::hex, p.vendorID, ", device 0x", p.deviceID,
++      ", raw driver 0x", p.driverVersion, std::dec, ", Vulkan ", VK_API_VERSION_MAJOR(p.apiVersion), ".",
++      VK_API_VERSION_MINOR(p.apiVersion), ".", VK_API_VERSION_PATCH(p.apiVersion), ", ", m_deviceInfo.vk12.driverInfo));
++
++    uint32_t count = 0;
++    m_vki->vkEnumerateDeviceExtensionProperties(m_handle, nullptr, &count, nullptr);
++    std::vector<VkExtensionProperties> exts(count);
++    m_vki->vkEnumerateDeviceExtensionProperties(m_handle, nullptr, &count, exts.data());
++    std::string line;
++    for (uint32_t i = 0; i < count; i++) {
++      line += std::string(" ") + exts[i].extensionName;
++      if (i % 6 == 5 || i + 1 == count) { Logger::info("ATV: extensions:" + line); line.clear(); }
++    }
++
++    Logger::info("ATV: features offered by the GPU (the list of enabled features comes later):");
++    this->logFeatures(m_deviceFeatures);
++
++    static const std::pair<VkFormat, const char*> formats[] = {
++      { VK_FORMAT_BC1_RGBA_UNORM_BLOCK, "BC1" }, { VK_FORMAT_BC2_UNORM_BLOCK, "BC2" }, { VK_FORMAT_BC3_UNORM_BLOCK, "BC3" },
++      { VK_FORMAT_B8G8R8A8_UNORM, "BGRA8" }, { VK_FORMAT_R5G6B5_UNORM_PACK16, "R5G6B5" },
++      { VK_FORMAT_R16G16B16A16_SFLOAT, "RGBA16F" }, { VK_FORMAT_R32_SFLOAT, "R32F" }, { VK_FORMAT_D16_UNORM, "D16" },
++      { VK_FORMAT_D24_UNORM_S8_UINT, "D24S8" }, { VK_FORMAT_D32_SFLOAT_S8_UINT, "D32S8" } };
++    for (const auto& f : formats) {
++      VkFormatProperties fp = { };
++      m_vki->vkGetPhysicalDeviceFormatProperties(m_handle, f.first, &fp);
++      line += str::format(" ", f.second, "=0x", std::hex, fp.optimalTilingFeatures);
++    }
++    Logger::info("ATV: formats:" + line);
++  }
++
++
+   void DxvkAdapter::logNameList(const DxvkNameList& names) {
+     for (uint32_t i = 0; i < names.count(); i++)
+       Logger::info(str::format("  ", names.name(i)));
+diff --git a/src/dxvk/dxvk_adapter.h b/src/dxvk/dxvk_adapter.h
+index f545849..44cfef4 100644
+--- a/src/dxvk/dxvk_adapter.h
++++ b/src/dxvk/dxvk_adapter.h
+@@ -350,6 +350,8 @@ namespace dxvk {
+       const DxvkDeviceExtensions& devExtensions,
+       const DxvkInstanceExtensions& insExtensions);
+ 
++    void logSupport() const;
++
+     static void logNameList(const DxvkNameList& names);
+     static void logFeatures(const DxvkDeviceFeatures& features);
+     static void logQueueFamilies(const DxvkAdapterQueueIndices& queues);
 diff --git a/src/dxvk/dxvk_cmdlist.cpp b/src/dxvk/dxvk_cmdlist.cpp
 index 4af4f02..f980ca4 100644
 --- a/src/dxvk/dxvk_cmdlist.cpp

@@ -1096,6 +1096,12 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
             uint64_t ps[8]; atv_dxvk_pipe_stats(ps);
             diag("estado", "%.1f fps | seções críticas %u | som: %s | efeitos montados %llu (segundo plano %llu, do arquivo %llu, na hora %llu, desenhos pulados %llu)", (g_frame - lastf) * 1000.0 / (double)(now - last), rt_cs_count(), snd,
                  (unsigned long long)ps[3], (unsigned long long)ps[5], (unsigned long long)ps[6], (unsigned long long)ps[0], (unsigned long long)ps[2]);
+            {   /* memória: a do app e a que sobra no aparelho */
+                long rss = 0, sw = 0, av = 0, v; char ln[160];
+                if (FILE *f = fopen("/proc/self/status", "r")) { while (fgets(ln, sizeof ln, f)) { if (sscanf(ln, "VmRSS: %ld", &v) == 1) rss = v; else if (sscanf(ln, "VmSwap: %ld", &v) == 1) sw = v; } fclose(f); }
+                if (FILE *f = fopen("/proc/meminfo", "r")) { while (fgets(ln, sizeof ln, f)) if (sscanf(ln, "MemAvailable: %ld", &v) == 1) av = v; fclose(f); }
+                diag("memória", "app %ld MB (+%ld MB em swap), livre no aparelho %ld MB", rss >> 10, sw >> 10, av >> 10);
+            }
             {   /* onde a thread que desenha ficou parada nesses 5 s (ms por quadro) */
                 static uint64_t prevw[RT_WAIT_N];
                 double nf = g_frame > lastf ? (double)(g_frame - lastf) : 1.0, w[RT_WAIT_N], tot = 0;

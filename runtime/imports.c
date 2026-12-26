@@ -743,6 +743,24 @@ static void k_SetThreadAffinityMask(CPU *c) { RET_STD(2, 1); }
 static void k_TerminateProcess(CPU *c) { fprintf(stderr, "[rt] TerminateProcess(%u)\n", ARG(1)); fflush(NULL); _exit((int)ARG(1)); }
 
 /* arquivos */
+/* anota a primeira vez que o jogo abre cada arquivo, com o tamanho (arquivo trocado ou incompleto) */
+static void log_opened(const char *path, FILE *f, const char *mode) {
+    static uint32_t seen[8192]; static unsigned n;   /* só os hashes; 0 = vazio */
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    uint32_t h = 2166136261u;
+    for (const char *p = path; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    if (!h) h = 1;
+    pthread_mutex_lock(&mu);
+    uint32_t i = h & 8191;
+    while (seen[i] && seen[i] != h) i = (i + 1) & 8191;
+    int novo = !seen[i] && n < 6000;
+    if (novo) { seen[i] = h; n++; }
+    pthread_mutex_unlock(&mu);
+    if (!novo) return;
+    struct stat st;
+    long long sz = fstat(fileno(f), &st) ? -1 : (long long)st.st_size;
+    diag("arquivo", "abriu: %s (%lld bytes%s)", path, sz, mode[0] == 'r' && mode[1] == 'b' ? "" : ", para gravar");
+}
 static void k_CreateFileA(CPU *c) {
     char path[4096]; map_path(STR(ARG(0)), path, sizeof path);
     uint32_t access = ARG(1), disp = ARG(4);
@@ -755,6 +773,7 @@ static void k_CreateFileA(CPU *c) {
         if (diag_once(STR(ARG(0)))) diag("arquivo", "CreateFile não achou: %s (%s)", STR(ARG(0)), path);
         last_error = 2; RET_STD(7, 0xFFFFFFFFu); return;
     }
+    log_opened(path, f, mode);
     uint32_t h = h_new(H_FILE); h_get(h)->f = f; h_get(h)->vpos = 0;
     h_get(h)->voz = !(access & 0x40000000u) && voz_open(path, f);
     RET_STD(7, h);

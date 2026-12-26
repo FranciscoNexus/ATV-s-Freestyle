@@ -122,6 +122,7 @@ public class MainActivity extends SDLActivity {
             } catch (Throwable e) { }
             android.system.Os.setenv("ATV_GPU_NAME", prefs.getString("gpu", "") + " | RAM " + prefs.getLong("ram_gb", 0) + " GB", true);
         } catch (Throwable e) { }
+        if (HudOverlay.logDir != null) Relatorio.start(this, prefs, logs, dir);
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
         /* usa também a área do furo da câmera: imagem na tela inteira */
