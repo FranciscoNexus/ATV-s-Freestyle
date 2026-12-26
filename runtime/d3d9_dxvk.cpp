@@ -652,6 +652,18 @@ static void s_Release(CPU *c, Obj *o) {
     RET_STD(1, r);
 }
 
+/* a parte gráfica não iniciou: avisa na tela e fecha (sem o aviso, o jogo segue sem
+   dispositivo, chama um endereço vazio e o aplicativo fecha sem explicação) */
+[[noreturn]] static void video_failed(void) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle",
+        "A parte gráfica (Vulkan) não iniciou neste aparelho.\n"
+        "Mande para o desenvolvedor os arquivos da pasta abaixo.\n\n"
+        "Graphics (Vulkan) could not start on this device.\n"
+        "Please send the developer the files in this folder.\n\n"
+        "ATVsFreestyle/logs", NULL);
+    fflush(stderr); _exit(1);
+}
+
 static void s_CreateDevice(CPU *c, Obj *o) {
     D3DPRESENT_PARAMETERS pp; pp_in(ARG(5), &pp);
     IDirect3DDevice9 *dev = nullptr;
@@ -659,6 +671,9 @@ static void s_CreateDevice(CPU *c, Obj *o) {
     HRESULT hr = ((IDirect3D9 *)o->host)->CreateDevice(ARG(1), (D3DDEVTYPE)ARG(2), host_window(), flags, &pp, &dev);
     fprintf(stderr, "[d3d] CreateDevice %ux%u fmt=%u (ret %08x pp %08x) -> 0x%08x\n", pp.BackBufferWidth, pp.BackBufferHeight,
             pp.BackBufferFormat, RD32(c->esp), ARG(5), (unsigned)hr);
+#ifdef __ANDROID__
+    if (FAILED(hr)) { diag("falha", "CreateDevice falhou: 0x%08x (o motivo está no atv.log)", (unsigned)hr); video_failed(); }
+#endif
     if (getenv("ATV_STACK_DEV")) for (uint32_t i = 0; i < 0x800; i += 4) { uint32_t v = RD32(c->esp + i);
         if (v > 0x401000 && v < 0x7e0000) fprintf(stderr, "[d3d]  pilha +%x: %08x\n", i, v); }
     if (SUCCEEDED(hr)) { pp_out(ARG(5), &pp); WR32(ARG(6), wrap(dev, K_DEV)); }
@@ -1754,10 +1769,7 @@ static void x_Direct3DCreate9(CPU *c) {
     }
     if (!d) {
         fprintf(stderr, "[d3d] Direct3DCreate9 falhou: o driver Vulkan não atende ao DXVK (veja o log do d3d9)\n");
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle",
-            "A parte gráfica (Vulkan) não iniciou neste aparelho.\n\n"
-            "Mande para o desenvolvedor os arquivos da pasta\nArmazenamento interno/ATVsFreestyle/logs", NULL);
-        fflush(stderr); _exit(1);
+        video_failed();
     }
     fprintf(stderr, "[d3d] Direct3DCreate9(%u) -> DXVK %p\n", ARG(0), (void *)d);
     RET_STD(1, d ? wrap(d, K_D3D) : 0);
