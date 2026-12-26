@@ -1160,15 +1160,15 @@ void F_467640(CPU *c) {
     int log = k < 12 && last[k] != now;
     if (log) {
         last[k] = now;
-        diag("imagem", "%s (0x%08x): tom %.2f/%.2f/%.2f | bloom %d escala %.2f tom %.2f/%.2f/%.2f | desfoque %d força %.0f",
+        diag("imagem", "%s (0x%08x): tom %.2f/%.2f/%.2f | bloom %d escala %.2f tom %.2f/%.2f/%.2f | desfoque %d força %.0f mistura %.2f",
              load ? "carregamento" : race ? "corrida" : "outra tela, sem mudança", ra, ldf(cfg + 0x20), ldf(cfg + 0x24), ldf(cfg + 0x28),
-             RD8(cfg + 0x58), ldf(cfg + 0x60), ldf(cfg + 0x8c), ldf(cfg + 0x90), ldf(cfg + 0x94), RD8(cfg + 0xac), ldf(cfg + 0xb0));
+             RD8(cfg + 0x58), ldf(cfg + 0x60), ldf(cfg + 0x8c), ldf(cfg + 0x90), ldf(cfg + 0x94), RD8(cfg + 0xac), ldf(cfg + 0xb0), ldf(cfg + 0xb4));
     }
     if ((load || race) && now > 1) {
         pfx_apply(M + cfg, g_pfx[0], g_pfx[1], g_pfx[2]);
-        if (log) diag("imagem", "  depois: tom %.2f/%.2f/%.2f | bloom escala %.2f tom %.2f/%.2f/%.2f | desfoque %d força %.0f",
+        if (log) diag("imagem", "  depois: tom %.2f/%.2f/%.2f | bloom escala %.2f tom %.2f/%.2f/%.2f | desfoque %d força %.0f mistura %.2f",
                       ldf(cfg + 0x20), ldf(cfg + 0x24), ldf(cfg + 0x28), ldf(cfg + 0x60), ldf(cfg + 0x8c), ldf(cfg + 0x90), ldf(cfg + 0x94),
-                      RD8(cfg + 0xac), ldf(cfg + 0xb0));
+                      RD8(cfg + 0xac), ldf(cfg + 0xb0), ldf(cfg + 0xb4));
     }
     F_467640_gen(c);
 }

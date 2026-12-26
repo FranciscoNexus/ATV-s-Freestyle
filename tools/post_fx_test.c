@@ -25,22 +25,25 @@ int main(void) {
         pfx_put(o + PFX_BASE_TONE + 4 * i, tone[i]); pfx_put(o + PFX_BLOOM_TONE + 4 * i, blo[i]);
         pfx_put(o + PFX_BLOOM_SCALE_TONE + 4 * i, 1.0f);
     }
-    pfx_put(o + PFX_BLOOM_SCALE, 1.2f); o[PFX_BLUR_ON] = 1; pfx_put(o + PFX_BLUR_AMOUNT, 20.0f);
+    pfx_put(o + PFX_BLOOM_SCALE, 1.2f); pfx_put(o + PFX_BLUR_AMOUNT, 20.0f); pfx_put(o + PFX_BLUR_BLEND, 0.75f);
+    static const float vig2[3] = { 1.0f, 0.91f, 0.79f };
+    for (int i = 0; i < 3; i++) { pfx_put(o + PFX_VIG1_OUTER + 4 * i, 0.0f); pfx_put(o + PFX_VIG2_OUTER + 4 * i, vig2[i]); }
 #define RUN(c, b, m) (memcpy(g, o, sizeof g), pfx_apply(g, c, b, m))
     RUN(0, 0, 0); OK(!memcmp(o, g, sizeof g));
-    static const int rc[][2] = { { PFX_BASE_TONE, 12 }, { PFX_BLOOM_SCALE_TONE, 12 }, { PFX_BLOOM_TONE, 12 } };
+    static const int rc[][2] = { { PFX_BASE_TONE, 12 }, { PFX_BLOOM_SCALE_TONE, 12 }, { PFX_BLOOM_TONE, 12 }, { PFX_VIG2_OUTER, 12 } };
     float l0 = lum(PFX_BASE_TONE);
-    RUN(2, 0, 0); OK(!others(rc, 3));
+    RUN(2, 0, 0); OK(!others(rc, 4)); OK(near(at(0x148), at(0x150)) && at(0x108) == 0.0f);
     OK(near(at(0x20), at(0x24)) && near(at(0x24), at(0x28)) && near(lum(PFX_BASE_TONE), l0));
     OK(near(at(0x8c), at(0x94)) && near(at(0x48), 1.0f));
-    RUN(1, 0, 0); OK(!others(rc, 3));
+    RUN(1, 0, 0); OK(!others(rc, 4));
     OK(near(at(0x28) / at(0x20), sqrtf(0.5f / 0.9f)) && fabsf(lum(PFX_BASE_TONE) - l0) < 0.02f);
-    static const int rb[][2] = { { PFX_BLOOM_SCALE, 4 } };
-    RUN(0, 1, 0); OK(near(at(PFX_BLOOM_SCALE), 0.6f) && !others(rb, 1));
-    RUN(0, 2, 0); OK(at(PFX_BLOOM_SCALE) == 0.0f && !others(rb, 1));
-    static const int rm[][2] = { { PFX_BLUR_ON, 1 }, { PFX_BLUR_AMOUNT, 4 } };
-    RUN(0, 0, 1); OK(near(at(PFX_BLUR_AMOUNT), 10.0f) && g[PFX_BLUR_ON] == 1 && !others(rm, 2));
-    RUN(0, 0, 2); OK(g[PFX_BLUR_ON] == 0 && near(at(PFX_BLUR_AMOUNT), 20.0f) && !others(rm, 2));
+    static const int rb[][2] = { { PFX_BLOOM_SCALE, 4 }, { PFX_BASE_TONE, 12 } };
+    float g2 = 1.0f + 0.186f * 1.2f * (0.2126f * blo[0] + 0.7152f * blo[1] + 0.0722f * blo[2]), g1 = (1.0f + g2) / 2;
+    RUN(0, 1, 0); OK(near(at(PFX_BLOOM_SCALE), 0.6f) && near(lum(PFX_BASE_TONE), l0 * g1) && !others(rb, 2));
+    RUN(0, 2, 0); OK(at(PFX_BLOOM_SCALE) == 0.0f && near(lum(PFX_BASE_TONE), l0 * g2) && near(at(0x28) / at(0x20), 0.5f / 0.9f) && !others(rb, 2));
+    static const int rm[][2] = { { PFX_BLUR_AMOUNT, 4 }, { PFX_BLUR_BLEND, 4 } };
+    RUN(0, 0, 1); OK(near(at(PFX_BLUR_AMOUNT), 10.0f) && near(at(PFX_BLUR_BLEND), 0.375f) && !others(rm, 2));
+    RUN(0, 0, 2); OK(at(PFX_BLUR_AMOUNT) == 0.0f && at(PFX_BLUR_BLEND) == 0.0f && !others(rm, 2));
     /* valor estranho na cor (zero, NaN): fica como está */
     pfx_put(o + PFX_BASE_TONE, NAN); RUN(2, 0, 0); OK(near(at(0x24), 0.75f));
     puts("ok"); return 0;
