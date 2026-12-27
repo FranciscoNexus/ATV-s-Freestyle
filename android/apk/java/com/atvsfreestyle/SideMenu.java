@@ -354,6 +354,13 @@ final class SideMenu {
     private Opt choice(String id, String label, int min, String key, int val, int cur) {
         return new Opt(id, label, min, cur == val, v -> { prefs.edit().putInt(key, val).apply(); host.changed(key); });
     }
+    /* original, suave ou sem o efeito */
+    private void fx3(String key, String last) {
+        int v = prefs.getInt(key, 0);
+        row(choice(key + "0", "Original", 200, key, 0, v), choice(key + "1", Lang.s("Suave", "Soft"), 0, key, 1, v));
+        row(choice(key + "2", last, 200, key, 2, v));
+        gap(12);
+    }
     private void toggle(String key, boolean def, String label) {
         boolean on = prefs.getBoolean(key, def);
         row(new Opt(key, label != null ? label : on ? Lang.s("Ligado", "On") : Lang.s("Desligado", "Off"), 0, on, v -> {
@@ -441,13 +448,20 @@ final class SideMenu {
                 row(choice("sombra0", Lang.s("Desligado", "Off"), 200, "sombra", 0, k), choice("sombra1", Lang.s("Leve", "Light"), 0, "sombra", 1, k));
                 row(choice("sombra2", Lang.s("Forte", "Strong"), 200, "sombra", 2, k));
                 gap(12);
+                sub(Lang.s("Cor da imagem", "Image color"));
+                note(Lang.s("O jogo original tem um filtro amarelado em todas as pistas. Suave tira metade, Neutro tira tudo. O brilho não muda.", "The original game has a yellowish filter on every track. Soft removes half of it, Neutral removes all of it. Brightness stays the same."));
+                fx3("fx_cor", Lang.s("Neutro", "Neutral"));
+                sub(Lang.s("Bloom (brilho das luzes)", "Bloom (light glow)"));
+                note(Lang.s("O clarão em volta do céu e das partes claras.", "The glow around the sky and bright areas."));
+                fx3("fx_bloom", Lang.s("Desligado", "Off"));
+                sub(Lang.s("Desfoque de movimento", "Motion blur"));
+                note(Lang.s("O borrão da velocidade, mais forte no nitro.", "The speed blur, stronger with nitro."));
+                fx3("fx_desfoque", Lang.s("Desligado", "Off"));
                 sub(Lang.s("Imagem mais nítida (SGSR 1)", "Sharper image (SGSR 1)"));
                 note(Lang.s("Amplia a imagem até a tela com contornos mais nítidos. Usa um pouco mais da placa de vídeo.", "Upscales the image to the screen with sharper edges. Uses the graphics card a little more."));
                 toggle("sgsr", false, null);
                 note(resText(gameW, gameH, scrW, scrH, prefs.getBoolean("sgsr", false)));
                 gap(12);
-                sub(Lang.s("Filtro de cor", "Color filter"));
-                note(Lang.s("Em breve: muda as cores da imagem.", "Coming soon: changes the colors of the image."));
                 break; }
             case "drv": {
                 sub(Lang.s("Drivers importados", "Imported drivers"));

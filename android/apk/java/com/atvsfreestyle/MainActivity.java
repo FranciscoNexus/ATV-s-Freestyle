@@ -32,7 +32,7 @@ public class MainActivity extends SDLActivity {
     static native void nativeSetMenu(boolean open);
     static native void nativeRedraw();                    /* redesenha o quadro congelado com a opção nova */
     static native void nativeSetOption(int what, int v);
-    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4, OPT_TEXTS = 5, OPT_DUB = 6, OPT_LEG_VIDEO = 7;
+    static final int OPT_ASYNC = 0, OPT_PACING = 1, OPT_UNLOCK = 2, OPT_PROF = 3, OPT_PAD_STYLE = 4, OPT_TEXTS = 5, OPT_DUB = 6, OPT_LEG_VIDEO = 7, OPT_POST_FX = 8;
 
     /* o SDL liga o acelerômetro sozinho e a interface acordava a cada leitura
        (~50 por segundo) durante a corrida; o jogo não usa esse sensor */
@@ -122,6 +122,7 @@ public class MainActivity extends SDLActivity {
             } catch (Throwable e) { }
             android.system.Os.setenv("ATV_GPU_NAME", prefs.getString("gpu", "") + " | RAM " + prefs.getLong("ram_gb", 0) + " GB", true);
         } catch (Throwable e) { }
+        if (HudOverlay.logDir != null) Relatorio.start(this, prefs, logs, dir);
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
         /* usa também a área do furo da câmera: imagem na tela inteira */
@@ -254,6 +255,7 @@ public class MainActivity extends SDLActivity {
         ed.apply();
         applyGrade();
         applyShadow();
+        for (String k : POST_FX) applyPostFx(k);
         applyFps();
         side = new SideMenu(this, prefs, screenH(), new SideMenu.Host() {
             @Override public void close() { closeMenu(); }
@@ -367,6 +369,7 @@ public class MainActivity extends SDLActivity {
             case "sgsr": applyGrade(); redraw(); break;
             case "fps_lim": applyFps(); break;
             case "sombra": applyShadow(); redraw(); break;
+            case "fx_cor": case "fx_bloom": case "fx_desfoque": applyPostFx(key); redraw(); break;
             case Lang.KEY:   /* o menu se refaz sozinho; aqui, o painel e os botões de toque */
                 if (touch != null) touch.invalidate();
                 if (hud != null) hud.setMask(hudMask());
@@ -711,6 +714,12 @@ public class MainActivity extends SDLActivity {
         int k = prefs.getInt("sombra", 0);
         try { nativeSetShadowBoost(k == 0 ? 0f : k == 1 ? 0.2f : 0.4f); } catch (Throwable e) { }
     }
+    /* cor, bloom e desfoque de movimento: 0 original, 1 suave, 2 neutro ou desligado */
+    private static final String[] POST_FX = { "fx_cor", "fx_bloom", "fx_desfoque" };
+    private void applyPostFx(String key) {
+        for (int i = 0; i < POST_FX.length; i++)
+            if (POST_FX[i].equals(key)) try { nativeSetOption(OPT_POST_FX + i, prefs.getInt(key, 0)); } catch (Throwable e) { }
+    }
     static native void nativeSetPresentMode(int mode);
 
     /* ---------- limite de FPS ----------
@@ -873,13 +882,27 @@ public class MainActivity extends SDLActivity {
 
     /* sai e tira o app da lista de recentes: o pedido de remover a tarefa vai
        ao sistema antes de o processo morrer (antes o card branco ficava) */
+    private boolean updating;
     private void quit() {
         jlog("saindo: removendo da lista de recentes");
         /* 0.43: atualização baixada em segundo plano instala ao sair do jogo */
         boolean upd = false;
         try { upd = Updater.ready(this) != null && Updater.install(this, false); } catch (Throwable e) { }
+        updating = upd;
         try { finishAndRemoveTask(); } catch (Throwable e) { }
         ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), upd ? 2500 : 400);
+    }
+    /* App fechado pela lista de recentes: o SDL encerraria o processo com as
+       threads do jogo ainda rodando, e elas usavam travas já destruídas (sinal 6
+       ao fechar). Encerra de uma vez, como o quit(). Com atualização a instalar,
+       o quit() é quem encerra. */
+    @Override
+    protected void onDestroy() {
+        if (!updating && !isChangingConfigurations()) {
+            jlog("tela destruída: encerrando");
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+        super.onDestroy();
     }
     /* chamado pelo jogo (Quit do menu do jogo), de outra thread */
     public void quitFromNative() { runOnUiThread(this::quit); }

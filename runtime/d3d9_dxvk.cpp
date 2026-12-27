@@ -28,6 +28,7 @@
 
 extern "C" {
 #include "rt.h"
+#include "fps_gate.h"
 #include "diag.h"
 ImpFn d3d_lookup(const char *name);
 void input_DirectInput8Create(CPU *c);
@@ -652,6 +653,18 @@ static void s_Release(CPU *c, Obj *o) {
     RET_STD(1, r);
 }
 
+/* a parte gráfica não iniciou: avisa na tela e fecha (sem o aviso, o jogo segue sem
+   dispositivo, chama um endereço vazio e o aplicativo fecha sem explicação) */
+[[noreturn]] static void video_failed(void) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle",
+        "A parte gráfica (Vulkan) não iniciou neste aparelho.\n"
+        "Mande para o desenvolvedor os arquivos da pasta abaixo.\n\n"
+        "Graphics (Vulkan) could not start on this device.\n"
+        "Please send the developer the files in this folder.\n\n"
+        "ATVsFreestyle/logs", NULL);
+    fflush(stderr); _exit(1);
+}
+
 static void s_CreateDevice(CPU *c, Obj *o) {
     D3DPRESENT_PARAMETERS pp; pp_in(ARG(5), &pp);
     IDirect3DDevice9 *dev = nullptr;
@@ -659,6 +672,9 @@ static void s_CreateDevice(CPU *c, Obj *o) {
     HRESULT hr = ((IDirect3D9 *)o->host)->CreateDevice(ARG(1), (D3DDEVTYPE)ARG(2), host_window(), flags, &pp, &dev);
     fprintf(stderr, "[d3d] CreateDevice %ux%u fmt=%u (ret %08x pp %08x) -> 0x%08x\n", pp.BackBufferWidth, pp.BackBufferHeight,
             pp.BackBufferFormat, RD32(c->esp), ARG(5), (unsigned)hr);
+#ifdef __ANDROID__
+    if (FAILED(hr)) { diag("falha", "CreateDevice falhou: 0x%08x (o motivo está no atv.log)", (unsigned)hr); video_failed(); }
+#endif
     if (getenv("ATV_STACK_DEV")) for (uint32_t i = 0; i < 0x800; i += 4) { uint32_t v = RD32(c->esp + i);
         if (v > 0x401000 && v < 0x7e0000) fprintf(stderr, "[d3d]  pilha +%x: %08x\n", i, v); }
     if (SUCCEEDED(hr)) { pp_out(ARG(5), &pp); WR32(ARG(6), wrap(dev, K_DEV)); }
@@ -841,13 +857,15 @@ extern "C" float rt_screen_aspect(void) {
 extern "C" void atv_dxvk_set_async(int on);
 extern "C" void atv_dxvk_set_pacing(int on);
 extern "C" void rt_set_unlock(int on);
+extern "C" void rt_post_fx_set(int what, int v);
 extern "C" void rt_texts_set(int on);
 extern "C" void rt_voz_set(int on);
 extern "C" void rt_leg_video_set(int on);
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeRedraw(JNIEnv *, jclass) { g_redraw_req = 1; }
 /* opções trocadas com o jogo aberto: 0 = assíncrono, 1 = ritmo estável,
    2 = pistas liberadas, 3 = medição do processador, 4 = estilo dos botões,
-   5 = textos em português, 6 = narrador em português */
+   5 = textos em português, 6 = narrador em português, 8 a 10 = cor, bloom e
+   desfoque (0 original, 1 suave, 2 neutro/desligado) */
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetOption(JNIEnv *, jclass, jint what, jint v) {
     switch (what) {
     case 0: atv_dxvk_set_async(v); diag("efeitos", "assíncrono %s com o jogo aberto", v ? "ligado" : "desligado"); break;
@@ -858,6 +876,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_MainActivity_nativeSetO
     case 5: rt_texts_set(v); break;
     case 6: rt_voz_set(v); break;
     case 7: rt_leg_video_set(v); break;
+    case 8: case 9: case 10: rt_post_fx_set(what - 8, v); break;
     }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_atvsfreestyle_HudOverlay_nativeWarn(JNIEnv *env, jclass, jstring js) {
@@ -1081,6 +1100,12 @@ static void after_present(CPU *c, IDirect3DDevice9 *dev) {
             uint64_t ps[8]; atv_dxvk_pipe_stats(ps);
             diag("estado", "%.1f fps | seções críticas %u | som: %s | efeitos montados %llu (segundo plano %llu, do arquivo %llu, na hora %llu, desenhos pulados %llu)", (g_frame - lastf) * 1000.0 / (double)(now - last), rt_cs_count(), snd,
                  (unsigned long long)ps[3], (unsigned long long)ps[5], (unsigned long long)ps[6], (unsigned long long)ps[0], (unsigned long long)ps[2]);
+            {   /* memória: a do app e a que sobra no aparelho */
+                long rss = 0, sw = 0, av = 0, v; char ln[160];
+                if (FILE *f = fopen("/proc/self/status", "r")) { while (fgets(ln, sizeof ln, f)) { if (sscanf(ln, "VmRSS: %ld", &v) == 1) rss = v; else if (sscanf(ln, "VmSwap: %ld", &v) == 1) sw = v; } fclose(f); }
+                if (FILE *f = fopen("/proc/meminfo", "r")) { while (fgets(ln, sizeof ln, f)) if (sscanf(ln, "MemAvailable: %ld", &v) == 1) av = v; fclose(f); }
+                diag("memória", "app %ld MB (+%ld MB em swap), livre no aparelho %ld MB", rss >> 10, sw >> 10, av >> 10);
+            }
             {   /* onde a thread que desenha ficou parada nesses 5 s (ms por quadro) */
                 static uint64_t prevw[RT_WAIT_N];
                 double nf = g_frame > lastf ? (double)(g_frame - lastf) : 1.0, w[RT_WAIT_N], tot = 0;
@@ -1155,7 +1180,7 @@ static double refresh_hz(void) {
 /* ---------- limite de FPS (menu do app) ----------
    Espera até a hora marcada de cada quadro, com o relógio absoluto (sem
    acumular erro): o frametime fica fixo. Se a tela do celular já está na
-   mesma taxa do limite, a própria tela (vsync) segura o ritmo e não há
+   mesma taxa do limite (fps_gate.h), a própria tela (vsync) segura o ritmo e não há
    espera aqui (duas esperas do mesmo período brigariam). 0 = sem limite. */
 static std::atomic<int> g_fps_limit{0};
 static std::atomic<float> g_panel_hz{0.f};
@@ -1229,9 +1254,13 @@ static void fps_limiter(void) {
     atv_dxvk_set_period(rt_frame_period());
     timing_log();
     if (L <= 0) { next = 0; return; }
-    float ph = g_panel_hz.load(std::memory_order_relaxed);
-    if (ph > 1.f && ph > L - 1.5f && ph < L + 1.5f) { next = 0; return; }
+    static FpsGate gate; static int held = -1;
     uint64_t period = (uint64_t)rt_frame_period(), now = rt_mono_ns();
+    float ph = g_panel_hz.load(std::memory_order_relaxed);
+    int cyc = atv_dxvk_cycle_ns();
+    bool h = gate.panel_holds(L, ph, cyc, now);
+    if (h != held) { held = h; diag("fps", "limite de %d FPS seguro %s (Android informa %.0f Hz, volta medida %.2f ms)", L, h ? "pela tela" : "pelo aplicativo", (double)ph, cyc / 1e6); }
+    if (h) { next = 0; return; }
     if (!next || now > next + period) { next = now + period; return; }   /* começo ou atraso grande: recomeça */
     if (now < next) {
         struct timespec ts; ts.tv_sec = (time_t)(next / 1000000000ull); ts.tv_nsec = (long)(next % 1000000000ull);
@@ -1622,6 +1651,8 @@ static void init_bridge() {
     SF(SetRenderState); SF(SetSamplerState); SF(SetTextureStageState); SF(SetVertexShaderConstantF); SF(SetVertexShader);
     SF(SetVertexDeclaration); SF(SetIndices); SF(SetStreamSource); SF(DrawPrimitive); SF(DrawIndexedPrimitive); SF(SetTexture);
 #undef SF
+    static const char *const pfx[3] = { "ATV_COR", "ATV_BLOOM", "ATV_DESFOQUE" };   /* no Android, o menu manda pelo nativeSetOption */
+    for (int i = 0; i < 3; i++) if (const char *e = getenv(pfx[i])) rt_post_fx_set(i, atoi(e));
     if (const char *e = getenv("ATV_SHADOW_BOOST")) g_shadow_boost.store((float)atof(e));
     set_special(K_DEV, "SetNPatchMode", s_SetNPatchMode);
     set_special(K_DEV, "GetNPatchMode", s_GetNPatchMode);
@@ -1754,10 +1785,7 @@ static void x_Direct3DCreate9(CPU *c) {
     }
     if (!d) {
         fprintf(stderr, "[d3d] Direct3DCreate9 falhou: o driver Vulkan não atende ao DXVK (veja o log do d3d9)\n");
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ATV's Freestyle",
-            "A parte gráfica (Vulkan) não iniciou neste aparelho.\n\n"
-            "Mande para o desenvolvedor os arquivos da pasta\nArmazenamento interno/ATVsFreestyle/logs", NULL);
-        fflush(stderr); _exit(1);
+        video_failed();
     }
     fprintf(stderr, "[d3d] Direct3DCreate9(%u) -> DXVK %p\n", ARG(0), (void *)d);
     RET_STD(1, d ? wrap(d, K_D3D) : 0);
