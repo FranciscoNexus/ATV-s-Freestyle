@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "voz.h"
+#include "gemeos.h"
 #include "rt.h"
 #include "diag.h"
 #include "x86ops.h"
@@ -108,7 +109,7 @@ static void ci_join(char *out, size_t n, const char *comp) {
 int rt_pad_style(void);
 int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, size_t n);
 int rt_tex_patch(const char *src, const char *cache_dir, int style, char *out, size_t n);
-static void map_path(const char *win, char *out, size_t n) {
+static void map_path_ex(const char *win, char *out, size_t n, int reading) {
     char p[4096];
     snprintf(p, sizeof p, "%s", win);
     for (char *q = p; *q; q++) if (*q == '\\') *q = '/';
@@ -123,6 +124,11 @@ static void map_path(const char *win, char *out, size_t n) {
     for (char *tok = strtok(buf, "/"); tok; tok = strtok(NULL, "/")) {
         if (!strcmp(tok, ".")) continue;
         ci_join(out, n, tok);
+    }
+    /* só para ler: gravar ou apagar nunca pode cair em outro arquivo do jogo */
+    if (reading && root == game_dir && *rest && access(out, F_OK) != 0) {
+        char alt[4096];
+        if (rt_twin(game_dir, rest, alt, sizeof alt) || rt_empty_template(rest, user_dir, alt, sizeof alt)) snprintf(out, n, "%s", alt);
     }
     /* estilo de botões (ATV_PAD_STYLE): as telas Flash do PC "X_PC.gfx" têm
        irmãs "X_XBOX.gfx" / "X_PS.gfx" com a arte dos controles */
@@ -142,6 +148,8 @@ static void map_path(const char *win, char *out, size_t n) {
         if (rt_gfx_patch(out, user_dir, style, alt, sizeof alt)) snprintf(out, n, "%s", alt);
     }
 }
+static void map_path(const char *win, char *out, size_t n) { map_path_ex(win, out, n, 1); }
+static void map_path_w(const char *win, char *out, size_t n) { map_path_ex(win, out, n, 0); }
 
 /* 0 = PC (teclas), 1 = Xbox, 2 = PlayStation */
 int rt_pad_style(void) {
@@ -744,8 +752,8 @@ static void k_TerminateProcess(CPU *c) { fprintf(stderr, "[rt] TerminateProcess(
 
 /* arquivos */
 static void k_CreateFileA(CPU *c) {
-    char path[4096]; map_path(STR(ARG(0)), path, sizeof path);
     uint32_t access = ARG(1), disp = ARG(4);
+    char path[4096]; map_path_ex(STR(ARG(0)), path, sizeof path, !(access & 0x40000000u));
     const char *mode = "rb";
     if (access & 0x40000000u) mode = (disp == 2 || disp == 1) ? "w+b" : (disp == 4 ? "a+b" : "r+b");
     FILE *f = fopen(path, mode);
@@ -819,11 +827,11 @@ static void k_GetFileSize(CPU *c) {
     if (ARG(1)) WR32(ARG(1), (uint32_t)((uint64_t)st.st_size >> 32));
     RET_STD(2, (uint32_t)st.st_size);
 }
-static void k_DeleteFileA(CPU *c) { char p[4096]; map_path(STR(ARG(0)), p, sizeof p); RET_STD(1, unlink(p) == 0); }
-static void k_CreateDirectoryA(CPU *c) { char p[4096]; map_path(STR(ARG(0)), p, sizeof p); RET_STD(2, mkdir(p, 0755) == 0); }
-static void k_RemoveDirectoryA(CPU *c) { char p[4096]; map_path(STR(ARG(0)), p, sizeof p); RET_STD(1, rmdir(p) == 0); }
+static void k_DeleteFileA(CPU *c) { char p[4096]; map_path_w(STR(ARG(0)), p, sizeof p); RET_STD(1, unlink(p) == 0); }
+static void k_CreateDirectoryA(CPU *c) { char p[4096]; map_path_w(STR(ARG(0)), p, sizeof p); RET_STD(2, mkdir(p, 0755) == 0); }
+static void k_RemoveDirectoryA(CPU *c) { char p[4096]; map_path_w(STR(ARG(0)), p, sizeof p); RET_STD(1, rmdir(p) == 0); }
 static void s_SHCreateDirectoryExA(CPU *c) {
-    char p[4096]; map_path(STR(ARG(1)), p, sizeof p);
+    char p[4096]; map_path_w(STR(ARG(1)), p, sizeof p);
     for (char *q = p + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(p, 0755); *q = '/'; }
     mkdir(p, 0755);
     RET_STD(3, 0);
@@ -887,6 +895,12 @@ static int find_next(Handle *h, uint32_t out) {
     }
     return 0;
 }
+/* arquivo aberto no lugar de outro (gemeos.c, gfxpatch.c): o jogo recebe o nome que pediu */
+static void find_asked_name(const Handle *f, const char *win, uint32_t name) {
+    const char *b = win;
+    for (const char *q = win; *q; q++) if (*q == '\\' || *q == '/') b = q + 1;
+    if (!strpbrk(b, "*?") && strcasecmp(b, f->pattern)) snprintf(STR(name), 260, "%s", b);
+}
 static void k_FindFirstFileA(CPU *c) {
     char p[4096]; map_path(STR(ARG(0)), p, sizeof p);
     char *slash = strrchr(p, '/');
@@ -897,6 +911,7 @@ static void k_FindFirstFileA(CPU *c) {
         if (diag_once(STR(ARG(0)))) diag("arquivo", "FindFirstFile sem resultado: %s", STR(ARG(0)));
         f->type = H_FREE; last_error = 2; RET_STD(2, 0xFFFFFFFFu); return;
     }
+    find_asked_name(f, STR(ARG(0)), ARG(1) + 44);
     RET_STD(2, h);
 }
 static void k_FindNextFileA(CPU *c) { Handle *h = h_get(ARG(0)); RET_STD(2, h && h->dir && find_next(h, ARG(1))); }
@@ -1293,7 +1308,7 @@ static FILE *gfile(uint32_t g) {
     return idx < MAX_FILES ? gfiles[idx] : NULL;
 }
 static uint32_t open_gfile(const char *wpath, const char *mode) {
-    char p[4096]; map_path(wpath, p, sizeof p);
+    char p[4096]; map_path_ex(wpath, p, sizeof p, !strpbrk(mode, "wa+"));
     if (strchr(mode, 'w') || strchr(mode, 'a')) {
         char d[4096]; snprintf(d, sizeof d, "%s", p);
         char *s = strrchr(d, '/'); if (s) { *s = 0; mkdir(d, 0755); }
@@ -1598,7 +1613,7 @@ static void c_strcpy(CPU *c) { strcpy(STR(ARG(0)), STR(ARG(1))); RET_C(ARG(0)); 
 static void c_getenv(CPU *c) { RET_C(0); }
 static void c_calloc(CPU *c) { uint32_t n = ARG(0) * ARG(1), p = rt_malloc(n); memset(M + p, 0, n); RET_C(p); }
 static void c_srand(CPU *c) { srand(ARG(0)); RET_C(0); }
-static void c__mkdir(CPU *c) { char p[4096]; map_path(STR(ARG(0)), p, sizeof p); RET_C(mkdir(p, 0755) ? 0xFFFFFFFFu : 0); }
+static void c__mkdir(CPU *c) { char p[4096]; map_path_w(STR(ARG(0)), p, sizeof p); RET_C(mkdir(p, 0755) ? 0xFFFFFFFFu : 0); }
 static void c__fullpath(CPU *c) {
     uint32_t b = ARG(0) ? ARG(0) : rt_malloc(260);
     put_str(b, ARG(0) ? ARG(2) : 260, STR(ARG(1)));
@@ -1686,6 +1701,7 @@ static void c__findfirst64i32(CPU *c) {
     if (slash) { *slash = 0; snprintf(f->dirpath, sizeof f->dirpath, "%s", p); snprintf(f->pattern, sizeof f->pattern, "%s", slash + 1); }
     f->dir = opendir(f->dirpath);
     if (!f->dir || !find_next_crt(f, ARG(1))) { if (f->dir) closedir(f->dir); f->type = H_FREE; RET_C(0xFFFFFFFFu); return; }
+    find_asked_name(f, STR(ARG(0)), ARG(1) + 36);
     RET_C(h);
 }
 static void c__findnext64i32(CPU *c) { Handle *h = h_get(ARG(0)); RET_C(h && find_next_crt(h, ARG(1)) ? 0 : 0xFFFFFFFFu); }
