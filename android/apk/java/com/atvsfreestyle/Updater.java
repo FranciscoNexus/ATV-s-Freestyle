@@ -28,6 +28,8 @@ import java.net.URL;
 final class Updater {
     static final String API = "https://api.github.com/repos/FranciscoNexus/ATV-s-Freestyle/releases/latest";
     private static boolean checkedThisRun;
+    /* o app de testes (PKG no build_apk.sh) fica ao lado do oficial e não segue as versões dele */
+    static boolean official(Context c) { return c.getPackageName().equals("com.atvsfreestyle"); }
 
     interface Done { void result(int code, String version); }   /* 0 sem novidade, 1 baixada, -1 falhou */
 
@@ -51,6 +53,7 @@ final class Updater {
 
     /* versão baixada e pronta para instalar, ou null */
     static String ready(Context c) {
+        if (!official(c)) return null;
         SharedPreferences p = c.getSharedPreferences(LauncherActivity.PREFS, Context.MODE_PRIVATE);
         String v = p.getString("upd_ver", null);
         if (v == null || !apkFile(c).isFile()) return null;
@@ -64,7 +67,7 @@ final class Updater {
 
     /* uma tentativa por abertura do app, em segundo plano */
     static void checkOnce(Context c) {
-        if (checkedThisRun) return;
+        if (checkedThisRun || !official(c)) return;
         checkedThisRun = true;
         check(c.getApplicationContext(), null);
     }

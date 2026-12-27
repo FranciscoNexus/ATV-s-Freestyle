@@ -124,6 +124,7 @@ public class MainActivity extends SDLActivity {
         } catch (Throwable e) { }
         if (HudOverlay.logDir != null) Relatorio.start(this, prefs, logs, dir);
         super.onCreate(savedInstanceState);
+        watchWifi();
         dp = getResources().getDisplayMetrics().density;
         /* usa também a área do furo da câmera: imagem na tela inteira */
         try {
@@ -285,6 +286,7 @@ public class MainActivity extends SDLActivity {
     private void extraAction(String what) {
         jlog("menu: extras " + what);
         if (what.equals("update")) {
+            if (!Updater.official(this)) { toast(Lang.s("Este é o app de teste: ele não se atualiza sozinho", "This is the test app: it does not update itself")); return; }
             toast(Lang.s("Procurando atualização…", "Checking for updates…"));
             Updater.check(this, (code, v) -> {
                 if (code == 0) toast(Lang.s("Você já está na versão mais nova (", "You already have the latest version (") + Updater.installedVersion(this) + ")");
@@ -747,6 +749,43 @@ public class MainActivity extends SDLActivity {
             ui.postDelayed(this::reportPanelHz, 2500);
         }
     }
+    /* ---------- rede local (multiplayer) ----------
+       O jogo procura partidas por difusão. O Android descarta esses pacotes para
+       poupar bateria, a não ser que o app segure um MulticastLock. */
+    static native void nativeSetWifi(long net);
+    private android.net.wifi.WifiManager.MulticastLock lanMulti;
+    private android.net.wifi.WifiManager.WifiLock lanFast;
+    private void watchWifi() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            /* sem exigir internet: o Wi-Fi pode ser só o roteador de outro celular */
+            android.net.NetworkRequest rq = new android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+            cm.registerNetworkCallback(rq, new android.net.ConnectivityManager.NetworkCallback() {
+                private android.net.Network cur;
+                @Override public void onAvailable(android.net.Network n) { cur = n; set(n.getNetworkHandle()); }
+                @Override public void onLost(android.net.Network n) { if (n.equals(cur)) { cur = null; set(0); } }
+                private void set(long h) { try { nativeSetWifi(h); } catch (Throwable e) { jlog("rede: " + e); } }
+            });
+        } catch (Throwable e) { jlog("rede: aviso de Wi-Fi não ligou: " + e); }
+    }
+    /* chamado pelo nativo (net.c) quando o jogo abre o primeiro socket e fecha o último */
+    public synchronized void lanActive(boolean on) {
+        try {
+            if (lanMulti == null) {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                lanMulti = wm.createMulticastLock("atv-lan");
+                lanMulti.setReferenceCounted(false);
+                lanFast = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "atv-lan");
+                lanFast.setReferenceCounted(false);
+            }
+            if (on) { lanMulti.acquire(); lanFast.acquire(); }
+            else { lanMulti.release(); lanFast.release(); }
+            jlog("rede: Wi-Fi para o jogo em rede " + (on ? "ligado" : "desligado"));
+        } catch (Throwable e) { jlog("rede: " + e); }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();

@@ -19,6 +19,7 @@
 #include "gemeos.h"
 #include "rt.h"
 #include "diag.h"
+#include "net.h"
 #include "x86ops.h"
 
 typedef struct { const char *dll, *name; ImpFn fn; uint32_t data; } Import;
@@ -395,7 +396,7 @@ static void k_OutputDebugStringA(CPU *c) {
     if (trace_imports) fprintf(stderr, "[debug] %s", STR(ARG(0)));
     static int n; char m[300]; snprintf(m, sizeof m, "%s", STR(ARG(0)));
     size_t l = strlen(m); while (l && (m[l - 1] == '\n' || m[l - 1] == '\r')) m[--l] = 0;
-    if (n < 2000 && l) { n++; diag("debug", "%s", m); }
+    if (n < 6000 && l) { n++; diag("debug", "%s", m); }
     RET_STD(1, 0);
 }
 static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); uint64_t t0 = c->wait_main ? rt_mono_ns() : 0; if (ms) usleep(ms * 1000u); else sched_yield(); if (t0) RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0); RET_STD(1, 0); }
@@ -532,6 +533,9 @@ static void k_ResetEvent(CPU *c) {
     if (h) { pthread_mutex_lock(&h->mu); h->signaled = 0; pthread_mutex_unlock(&h->mu); }
     RET_STD(1, h != NULL);
 }
+/* rede (net.c): o evento está aceso? Consome o aviso se ele for do tipo automático */
+int rt_event_ready(uint32_t hv, int tid) { Handle *h = h_get(hv); return h && h_wait(h, 0, tid) == 0; }
+static void n_WSACreateEvent(CPU *c) { uint32_t h = h_new(H_EVENT); h_get(h)->manual = 1; RET_STD(0, h); }
 static void k_CreateMutexA(CPU *c) {
     uint32_t h = h_new(H_MUTEX); Handle *m = h_get(h);
     if (ARG(1)) { m->owner_tid = c->thread_id; m->recursion = 1; }
@@ -968,7 +972,8 @@ static void k_FormatMessageA(CPU *c) { RET_STD(7, 0); }
 /* ---------- USER32 / outros: só o necessário até a janela ---------- */
 static void u_MessageBoxA(CPU *c) { fprintf(stderr, "[MessageBox] %s: %s\n", ARG(2) ? STR(ARG(2)) : "", STR(ARG(1))); RET_STD(4, 1); }
 static void u_ShowCursor(CPU *c) { RET_STD(1, 0); }
-static void wi_InternetGetConnectedState(CPU *c) { if (ARG(0)) WR32(ARG(0), 0); RET_STD(2, 0); }
+/* rede local ligada (0x02) e suporte instalado (0x10): é o que o jogo confere antes de abrir o modo em rede */
+static void wi_InternetGetConnectedState(CPU *c) { if (ARG(0)) WR32(ARG(0), 0x12); RET_STD(2, 1); }
 static void o_CoInitialize(CPU *c) { RET_STD(1, 0); }
 static void o_CoCreateInstance(CPU *c) { if (ARG(4)) WR32(ARG(4), 0); RET_STD(5, 0x80040154u); }
 static void o_CoSetProxyBlanket(CPU *c) { RET_STD(8, 0); }
@@ -1107,20 +1112,6 @@ static void u_MapVirtualKeyA(CPU *c) {
     RET_STD(2, r);
 }
 static void u_MessageBoxW(CPU *c) { fprintf(stderr, "[MessageBoxW]\n"); RET_STD(4, 1); }
-
-/* ---------- rede: desativada (foco no modo campanha) ---------- */
-static void n_WSAStartup(CPU *c) { RET_STD(2, 10091); /* WSASYSNOTREADY */ }
-static void n_WSACleanup(CPU *c) { RET_STD(0, 0); }
-static void n_WSAGetLastError(CPU *c) { RET_STD(0, 10091); }
-static void n_socket(CPU *c) { RET_STD(3, 0xFFFFFFFFu); }
-static void n_WSASocketA(CPU *c) { RET_STD(6, 0xFFFFFFFFu); }
-static void n_gethostbyname(CPU *c) { RET_STD(1, 0); }
-static void n_closesocket(CPU *c) { RET_STD(1, 0); }
-static void n_htons(CPU *c) { RET_STD(1, __builtin_bswap16((uint16_t)ARG(0))); }
-static void n_ntohs(CPU *c) { RET_STD(1, __builtin_bswap16((uint16_t)ARG(0))); }
-static void n_htonl(CPU *c) { RET_STD(1, __builtin_bswap32(ARG(0))); }
-static void n_ntohl(CPU *c) { RET_STD(1, __builtin_bswap32(ARG(0))); }
-static void n_inet_addr(CPU *c) { RET_STD(1, 0xFFFFFFFFu); }
 
 /* ---------- MSVCR80 ---------- */
 
@@ -1473,10 +1464,12 @@ static const Impl impls[] = {
 #undef U
     { "GetStockObject", g_GetStockObject },
     { "InternetGetConnectedState", wi_InternetGetConnectedState },
-    { "WSAStartup", n_WSAStartup }, { "WSACleanup", n_WSACleanup }, { "WSAGetLastError", n_WSAGetLastError },
-    { "socket", n_socket }, { "WSASocketA", n_WSASocketA }, { "gethostbyname", n_gethostbyname },
-    { "closesocket", n_closesocket }, { "htons", n_htons }, { "ntohs", n_ntohs }, { "htonl", n_htonl },
-    { "ntohl", n_ntohl }, { "inet_addr", n_inet_addr }, { "CoInitialize", o_CoInitialize },
+#define N(n) { #n, n_##n },
+    NET_FUNCS(N)
+#undef N
+    { "ntohs", n_htons }, { "ntohl", n_htonl },   /* a troca de bytes é a mesma nos dois sentidos */
+    { "WSACreateEvent", n_WSACreateEvent }, { "WSAResetEvent", k_ResetEvent }, { "WSACloseEvent", k_CloseHandle },
+    { "CoInitialize", o_CoInitialize },
     { "CoCreateInstance", o_CoCreateInstance }, { "CoSetProxyBlanket", o_CoSetProxyBlanket },
     { "SysAllocString", o_SysAllocString }, { "SysFreeString", o_SysFreeString },
 #define C(n) { #n, c_##n }
@@ -1493,7 +1486,7 @@ static const Impl impls[] = {
     C(_CIsqrt), C(_CIexp), C(_CIlog), C(_CIatan), C(_CIasin), C(_CIacos), C(_CIatan2), C(_CIpow), C(_CIfmod),
     C(qsort), C(sprintf), C(_snprintf), C(_vsnprintf), C(_vsnprintf_s), C(printf), C(fopen), C(fopen_s),
     C(fclose), C(fread), C(fwrite), C(fseek), C(ftell), C(rewind), C(feof), C(fflush), C(fgets), C(fprintf),
-    C(_stat64), C(_ftime64), C(_splitpath_s), C(_makepath_s), C(_beginthreadex),
+    C(_stat64), C(_ftime64), C(_splitpath_s), C(_makepath_s), C(_beginthreadex), { "_endthreadex", k_ExitThread },
 #undef C
     { "_except_handler4_common", c_except_handler4_common },
     { "?terminate@@YAXXZ", c_terminate },
@@ -1790,7 +1783,7 @@ void imp_init(void) {
 static const char *ws2_ordinal(const char *dll, const char *name) {
     static const struct { int o; const char *n; } t[] = {
         {1,"accept"},{2,"bind"},{3,"closesocket"},{4,"connect"},{6,"getsockname"},{8,"htonl"},{9,"htons"},
-        {10,"inet_addr"},{11,"inet_ntoa"},{12,"ioctlsocket"},{14,"ntohl"},{15,"ntohs"},{16,"recv"},
+        {10,"ioctlsocket"},{11,"inet_addr"},{12,"inet_ntoa"},{14,"ntohl"},{15,"ntohs"},{16,"recv"},
         {17,"recvfrom"},{18,"select"},{19,"send"},{20,"sendto"},{21,"setsockopt"},{23,"socket"},
         {52,"gethostbyname"},{111,"WSAGetLastError"},{115,"WSAStartup"},{116,"WSACleanup"},{151,"__WSAFDIsSet"} };
     if (name[0] != '#' || strncasecmp(dll, "ws2_32", 6)) return name;

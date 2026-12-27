@@ -287,7 +287,7 @@ static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
 }
 
 
-/* ---------- MainMenu.gfx: "Jogo online" vira "Freeride" e "Jogo em rede (LAN)" sai ----------
+/* ---------- MainMenu.gfx: "Jogo online" vira "Freeride" ----------
    O item manda SetPlayModeMM com "FreerideMode" (mesmo tamanho de "OnlineRanked",
    porque os desvios da função contam bytes); quem entende é F_4ca730 (overrides.c). */
 typedef struct { size_t off, len; int op; } Act; /* len = tamanho total da ação */
@@ -303,39 +303,6 @@ static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
     }
     *out = a; return n;
 }
-/* uma "push" contém a string s (direta ou pela tabela de constantes)? */
-static int push_has(const uint8_t *b, const Act *a, char **pool, int np, const char *s) {
-    if (a->op != 0x96) return 0;
-    size_t q = a->off + 3, e = a->off + a->len;
-    while (q < e) {
-        int t = b[q++];
-        const char *v = NULL;
-        switch (t) {
-        case 0: v = (const char *)b + q; q += strlen(v) + 1; break;
-        case 1: case 7: q += 4; break;
-        case 2: case 3: break;
-        case 4: case 5: q += 1; break;
-        case 6: q += 8; break;
-        case 8: { int i = b[q++]; if (i < np) v = pool[i]; break; }
-        case 9: { int i = b[q] | b[q + 1] << 8; q += 2; if (i < np) v = pool[i]; break; }
-        default: return 0;
-        }
-        if (v && !strcmp(v, s)) return 1;
-    }
-    return 0;
-}
-/* push com um único inteiro (tipo 7) ou registrador+inteiro: devolve ponteiro para o int */
-static uint8_t *push_int_ptr(uint8_t *b, const Act *a, int want_reg) {
-    if (a->op != 0x96) return NULL;
-    size_t q = a->off + 3, e = a->off + a->len;
-    if (want_reg) { if (q + 7 != e || b[q] != 4) return NULL; q += 2; }
-    else if (q + 5 != e) return NULL;
-    if (b[q] != 7) return NULL;
-    return b + q + 1;
-}
-static int32_t rd_i32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (int32_t)((uint32_t)p[3] << 24); }
-static void wr_i32(uint8_t *p, int32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = (uint32_t)v >> 24; }
-
 static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
     Act *a; int n = list_actions(b, 0, len, &a);
     char *pool[512]; int np = 0;
@@ -344,44 +311,14 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
         for (int k = 0; k < c && np < 512; k++) { pool[np++] = (char *)b + q; q += strlen((char *)b + q) + 1; }
         break;
     }
-    /* 1) SelectCallback: a posição 3 (online) fica com o Freeride, a 4 (LAN) some; 5..9 viram 4..8.
-          É a primeira função; as comparações são "push r0, N; strictEq". */
-    int fixed = 0, arg = 0;
-    for (int i = 0; i + 1 < n && fixed < 6; i++) {
-        if (a[i].op == 0x1d) break; /* fim da primeira função */
-        uint8_t *v = push_int_ptr(b, &a[i], 1);
-        if (!v || a[i + 1].op != 0x66) continue;
-        int32_t x = rd_i32(v);
-        if (x == 4) wr_i32(v, 94);
-        else if (x >= 5 && x <= 9) wr_i32(v, x - 1);
-        else continue;
-        fixed++;
-    }
+    /* 1) a posição 3 (online) abre o Freeride; a 4 (LAN) fica como no original */
+    int arg = 0;
     for (int i = 0; i < n; i++) {
         if (a[i].op != 0x83) continue;
         uint8_t *q = memmem(b + a[i].off, a[i].len, "SetPlayModeMM\0OnlineRanked", 27);
         if (q) { memcpy(q + 14, "FreerideMode", 12); arg++; }
     }
-    /* 2) tira o item da LAN dos conjuntos de opções e ajusta "push 10; initarray" */
-    uint8_t *keep = calloc(n, 1); memset(keep, 1, n);
-    int removed = 0, sets = 0;
-    for (int i = 0; i < n; i++) {
-        if (!push_has(b, &a[i], pool, np, "TEXT_LAN_PLAY")) continue;
-        if (i + 1 >= n || a[i + 1].op != 0x42) continue;
-        int j = i - 1;
-        while (j >= 0 && a[j].op != 0x42) j--;
-        if (j < 0 || i - j > 12) continue;
-        for (int k = j + 1; k <= i + 1; k++) keep[k] = 0;
-        removed++;
-    }
-    for (int i = 0; i + 1 < n && removed; i++) {
-        uint8_t *v = push_int_ptr(b, &a[i], 0);
-        if (v && rd_i32(v) == 10 && a[i + 1].op == 0x42 && keep[i]) {
-            /* só conta se algum item antes dele (desde o último conjunto) saiu */
-            wr_i32(v, 9); sets++;
-        }
-    }
-    /* 3) os textos do item online, na tabela de constantes, viram os do Freeride */
+    /* 2) os textos do item online, na tabela de constantes, viram os do Freeride */
     Buf cp = {0}; int txt = 0, ci = -1;
     for (int i = 0; i < n && ci < 0; i++) if (a[i].op == 0x88) ci = i;
     if (ci >= 0) {
@@ -393,15 +330,15 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
             bput(&cp, s, strlen(s) + 1);
         }
     }
-    if (fixed != 6 || arg != 1 || txt != 2 || !removed || sets != removed) { free(cp.b); free(keep); free(a); return 0; }
+    if (arg != 1 || txt != 2) { free(cp.b); free(a); return 0; }
     for (int i = 0; i < n; i++) {
         if (i == ci) { b8(out, 0x88); b16(out, cp.n); bput(out, cp.b, cp.n); }
-        else if (keep[i]) bput(out, b + a[i].off, a[i].len);
+        else bput(out, b + a[i].off, a[i].len);
     }
     free(cp.b);
     /* sobra depois da última ação (não deve haver) */
     if (n && a[n - 1].off + a[n - 1].len < len) bput(out, b + a[n - 1].off + a[n - 1].len, len - a[n - 1].off - a[n - 1].len);
-    free(keep); free(a);
+    free(a);
     return 1;
 }
 static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
@@ -822,7 +759,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v9_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v10_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }
