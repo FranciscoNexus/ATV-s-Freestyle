@@ -1,5 +1,7 @@
 # ATV's Freestyle
 
+![Cover art: a rider on a red ATV throwing up dirt, with a large helmet and the PURE logo behind](docs/img/gallery/25-cover.jpg)
+
 **Native ARM64 Android port of the game PURE (PC, 2008), made through static
 recompilation.** The ATV racing game runs directly on your phone's processor, with
 no emulator, and adds touch controls, its own menu, a photo mode, Freeride in the
