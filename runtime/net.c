@@ -10,6 +10,7 @@
    celular ou os dados móveis ligados, o Android pode mandar isso pela placa
    errada; por isso o envio é repetido no endereço de difusão de cada rede local. */
 #define _GNU_SOURCE
+#include <math.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +31,7 @@
 #include "rt.h"
 #include "diag.h"
 #include "net.h"
+#include "lan.h"
 
 /* erros do Winsock */
 enum { W_EINTR = 10004, W_EACCES = 10013, W_EINVAL = 10022, W_EMFILE = 10024, W_EWOULDBLOCK = 10035,
@@ -92,7 +94,10 @@ static int sock_fd(uint32_t s) {
 
 /* ---------- contadores para o log ---------- */
 #define MAX_PEER 24
-typedef struct { uint32_t ip; uint16_t port; uint32_t rx, tx; } Peer;
+typedef struct {
+    uint32_t ip; uint16_t port; uint32_t rx, tx; int si; double rx_t, quiet;   /* quiet = maior silêncio na janela */
+    uint32_t pings, pongs; double rtt, rtt2, rtt_max;                           /* medição do atraso na janela */
+} Peer;
 static Peer peers[MAX_PEER];
 static uint32_t st_tx, st_rx, st_txb, st_rxb, st_err, st_drop;
 static double st_t;
@@ -110,6 +115,12 @@ static void count_pkt(int rx, const struct sockaddr_in *a, const uint8_t *d, int
         if (!peers[i].ip) { peers[i].ip = a->sin_addr.s_addr; peers[i].port = a->sin_port; }
         if (peers[i].ip == a->sin_addr.s_addr && peers[i].port == a->sin_port) p = &peers[i];
     }
+    if (p && rx) {
+        double now = diag_now();
+        if (p->rx_t && now - p->rx_t > p->quiet) p->quiet = now - p->rx_t;
+        p->rx_t = now;
+        for (int i = 0; i < MAX_SOCK; i++) if (socks[i].used && socks[i].port == lport) { p->si = i; break; }
+    }
     uint32_t k = p ? rx ? ++p->rx : ++p->tx : 99;
     if (k <= 8) {
         char ip[INET_ADDRSTRLEN], hx[40]; int m = n < 12 ? n : 12; hx[0] = 0;
@@ -123,6 +134,68 @@ static void count_pkt(int rx, const struct sockaddr_in *a, const uint8_t *d, int
                            t - st_t, st_tx, st_txb >> 10, st_rx, st_rxb >> 10, st_err, st_drop, nsock);
         st_t = t; st_tx = st_rx = st_txb = st_rxb = st_err = st_drop = 0;
     }
+}
+
+/* ---------- medição do atraso ----------
+   O jogo não informa atraso nem perda. Duas vezes por segundo, dentro de uma sala,
+   vai um pacote nosso para cada aparelho, pelo mesmo caminho dos pacotes do jogo;
+   o outro devolve na hora. O pacote leva também o resumo da corrida (lan.c). Quem
+   recebe o retira antes de o jogo ver. Formato: "ATVp", tipo, 3 zeros, hora em
+   microssegundos (8 bytes), resumo. */
+#define PING_HDR 16
+#define GAME_PORT 9103
+static double ping_at, rep_at;
+static int is_ping(const uint8_t *d, int n) { return n >= PING_HDR && !memcmp(d, "ATVp", 4) && (d[4] == 1 || d[4] == 2); }
+/* com net_mu */
+static void ping_rx(Sock *k, const struct sockaddr_in *a, const uint8_t *d, int n) {
+    if (n > PING_HDR + LAN_SHARE_MAX || !is_private(a->sin_addr.s_addr)) return;
+    if (d[4] == 1) {
+        uint8_t r[PING_HDR]; memcpy(r, d, PING_HDR); r[4] = 2;
+        if (sendto(k->fd, r, sizeof r, MSG_DONTWAIT | MSG_NOSIGNAL, (const struct sockaddr *)a, sizeof *a) < 0) st_err++;
+        lan_shared(a->sin_addr.s_addr, d + PING_HDR, n - PING_HDR);
+        return;
+    }
+    uint64_t us; memcpy(&us, d + 8, 8);
+    double v = diag_now() - (double)us * 1e-6;
+    if (!(v >= 0 && v < 10)) return;
+    for (int i = 0; i < MAX_PEER; i++) if (peers[i].ip == a->sin_addr.s_addr && peers[i].port == a->sin_port) {
+        Peer *p = &peers[i]; p->pongs++; p->rtt += v; p->rtt2 += v * v; if (v > p->rtt_max) p->rtt_max = v;
+    }
+}
+/* com net_mu: devolve quantos ms faltam para o próximo (-1 = fora de sala) */
+static int ping_step(void) {
+    uint8_t b[PING_HDR + LAN_SHARE_MAX]; double t = diag_now();
+    if (!nsock) return -1;
+    if (t < ping_at) return (int)((ping_at - t) * 1000) + 1;
+    ping_at = t + 0.5;
+    int n = lan_share(b + PING_HDR);
+    if (n) {
+        uint64_t us = (uint64_t)(t * 1e6);
+        memset(b, 0, PING_HDR); memcpy(b, "ATVp", 4); b[4] = 1; memcpy(b + 8, &us, 8);
+        for (int i = 0; i < MAX_PEER; i++) {
+            Peer *p = &peers[i];
+            if (!p->ip || ntohs(p->port) != GAME_PORT || !p->rx_t || t - p->rx_t > 10 || !socks[p->si].used) continue;
+            struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = p->port }; a.sin_addr.s_addr = p->ip;
+            if (sendto(socks[p->si].fd, b, (size_t)(PING_HDR + n), MSG_DONTWAIT | MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a) < 0) st_err++;
+            p->pings++;
+        }
+    }
+    if (t - rep_at >= 10) {
+        for (int i = 0; i < MAX_PEER; i++) {
+            Peer *p = &peers[i]; char ip[INET_ADDRSTRLEN], nm[20];
+            if (p->pings) {
+                lan_peer_name(p->ip, nm, sizeof nm);
+                double m = p->pongs ? p->rtt / p->pongs : 0, sd = p->pongs ? p->rtt2 / p->pongs - m * m : 0;
+                uint32_t lost = p->pings > p->pongs ? p->pings - p->pongs : 0;
+                diag("atraso", "%s (%s): ida e volta média %.0f ms, maior %.0f ms, variação %.0f ms; perdidos %u de %u; maior silêncio %.2f s",
+                     nm[0] ? nm : "aparelho", ip_str(p->ip, ip), m * 1000, p->rtt_max * 1000, sd > 0 ? sqrt(sd) * 1000 : 0, lost, p->pings, p->quiet);
+            }
+            p->pings = p->pongs = 0; p->rtt = p->rtt2 = p->rtt_max = p->quiet = 0;
+        }
+        if (n) lan_report(rep_at ? t - rep_at : 0);
+        rep_at = t;
+    }
+    return 500;
 }
 
 /* ---------- redes locais do aparelho ---------- */
@@ -227,9 +300,15 @@ static struct sockaddr_in get_addr(uint32_t src) {
 /* com net_mu. Bytes recebidos, ou -1 com o erro do Winsock em *err. Um pacote
    maior que o buffer chega cortado e com WSAEMSGSIZE, como no Windows. */
 static int recv_now(Sock *k, uint32_t buf, uint32_t len, uint32_t from, uint32_t fromlen, int flags, uint32_t *err) {
-    struct sockaddr_in a; socklen_t al = sizeof a; memset(&a, 0, sizeof a);
-    ssize_t n = recvfrom(k->fd, M + buf, len, flags | MSG_DONTWAIT | MSG_TRUNC, (struct sockaddr *)&a, &al);
-    if (n < 0) { *err = werr(errno); if (*err != W_EWOULDBLOCK) st_err++; return -1; }
+    struct sockaddr_in a; ssize_t n;
+    for (;;) {
+        socklen_t al = sizeof a; memset(&a, 0, sizeof a);
+        n = recvfrom(k->fd, M + buf, len, flags | MSG_DONTWAIT | MSG_TRUNC, (struct sockaddr *)&a, &al);
+        if (n < 0) { *err = werr(errno); if (*err != W_EWOULDBLOCK) st_err++; return -1; }
+        if ((size_t)n > len || !is_ping(M + buf, (int)n)) break;
+        if (flags & MSG_PEEK) { uint8_t z; if (recv(k->fd, &z, 1, MSG_DONTWAIT | MSG_TRUNC) < 0) break; continue; }
+        ping_rx(k, &a, M + buf, (int)n);
+    }
     int cut = (size_t)n > len, got = cut ? (int)len : (int)n;
     put_addr(from, fromlen, &a);
     if (!(flags & MSG_PEEK)) count_pkt(1, &a, M + buf, got, k->port);
@@ -270,7 +349,8 @@ static void *net_thread(void *arg) {
         pf[0] = (struct pollfd){ wake_fd[0], POLLIN, 0 };
         pthread_mutex_lock(&net_mu);
         for (int i = 0; i < MAX_SOCK; i++) if (socks[i].used && oldest(i)) pf[n++] = (struct pollfd){ socks[i].fd, POLLIN, 0 };
-        int wait = probe_step();
+        int wait = probe_step(), pw = ping_step();
+        if (pw >= 0 && (wait < 0 || pw < wait)) wait = pw;
         pthread_mutex_unlock(&net_mu);
         if (poll(pf, (nfds_t)n, wait) < 0) { usleep(1000); continue; }
         if (pf[0].revents) { char b[64]; while (read(wake_fd[0], b, sizeof b) > 0) { } }

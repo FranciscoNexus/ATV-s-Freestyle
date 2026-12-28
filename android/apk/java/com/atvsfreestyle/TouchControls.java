@@ -103,7 +103,7 @@ public class TouchControls extends ViewGroup {
         new Btn("menu_b", "B", FACE, B_B, R(1287), 235, 36, 36),
         new Btn("menu_x", "X", FACE, B_X, R(1143), 235, 36, 36),
         new Btn("menu_y", "Y", FACE, B_Y, R(1215), 163, 36, 36) };
-    private final Btn kb = new Btn("teclado", "teclado", KB, 0, R(1050), 160, 30, 30);
+    private final Btn kb = new Btn("teclado", "teclado", KB, 0, R(1050), 105, 30, 30);
 
     private final Btn photo = new Btn("foto", "modo foto", PHOTO, 0, 27.5f, 579, 21, 21);   /* canto de baixo, à esquerda do tempo de volta do jogo */
 

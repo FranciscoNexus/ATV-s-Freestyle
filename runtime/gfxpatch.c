@@ -318,6 +318,13 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
         uint8_t *q = memmem(b + a[i].off, a[i].len, "SetPlayModeMM\0OnlineRanked", 27);
         if (q) { memcpy(q + 14, "FreerideMode", 12); arg++; }
     }
+    /* a linha do menu de testes: a tela mostra 9 linhas, ou 10 com AllowQAMenu ligado
+       (push da constante e do número 0.0, com a palavra alta primeiro) */
+    for (int i = 0; i < n; i++) {
+        uint8_t *q = b + a[i].off;
+        if (a[i].op != 0x96 || a[i].len != 14 || q[3] != 8 || q[5] != 6 || q[4] >= np || strcmp(pool[q[4]], "AllowQAMenu")) continue;
+        q[8] = 0xF0; q[9] = 0x3F; break;   /* 1.0 */
+    }
     /* 2) os textos do item online, na tabela de constantes, viram os do Freeride */
     Buf cp = {0}; int txt = 0, ci = -1;
     for (int i = 0; i < n && ci < 0; i++) if (a[i].op == 0x88) ci = i;
@@ -759,7 +766,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v10_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v11_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }

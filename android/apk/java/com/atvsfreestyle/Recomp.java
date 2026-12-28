@@ -37,8 +37,13 @@ final class Recomp {
         try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode; } catch (Exception e) { return 0; }
     }
     /* marca do que já foi traduzido: versão do app + arquivos do jogo */
+    /* qualquer atualização mostra a tela "Recompilando o jogo", mesmo com o mesmo número de versão */
+    private static long updated(Context c) {
+        try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime; }
+        catch (Exception e) { return 0; }
+    }
     static String stamp(Context c, String gameDir) {
-        StringBuilder s = new StringBuilder().append(versionCode(c)).append('|').append(gameDir);
+        StringBuilder s = new StringBuilder().append(versionCode(c)).append('|').append(updated(c)).append('|').append(gameDir);
         for (String f : new String[] { "Pure.exe", "fmodex.dll", "fmod_event.dll", "binkw32.dll" }) {
             File x = find(new File(gameDir), f);
             s.append('|').append(x != null ? x.length() + ":" + x.lastModified() : "-");
