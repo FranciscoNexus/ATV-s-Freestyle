@@ -41,6 +41,7 @@ public class MainActivity extends SDLActivity {
     }
 
     private HudOverlay hud;
+    private LanView lan;       /* corrida em rede: nomes no rodapé e avisos */
     private HeatView heat;                 /* emoji de temperatura */
     private TouchControls touch;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -149,6 +150,9 @@ public class MainActivity extends SDLActivity {
         try {
             heat = new HeatView(this, screenH() / 1220f);
             addContentView(heat, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            lan = new LanView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
+            addContentView(lan, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ui.postDelayed(lanPoll, 1000);
             hud = new HudOverlay(this);
             hud.heat = heat::setTemp;
             hud.setMask(hudMask());
@@ -647,6 +651,13 @@ public class MainActivity extends SDLActivity {
                     skipShown = want;
                 }
             } catch (Throwable e) { }
+            ui.postDelayed(this, 200);
+        }
+    };
+
+    private final Runnable lanPoll = new Runnable() {
+        @Override public void run() {
+            try { lan.update(!menuOpen && !photoOn, racing()); } catch (Throwable e) { }
             ui.postDelayed(this, 200);
         }
     };

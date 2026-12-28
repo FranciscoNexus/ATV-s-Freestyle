@@ -8,6 +8,7 @@
 #include <time.h>
 #include <SDL2/SDL.h>
 #include "rt.h"
+#include "lan.h"
 #include "diag.h"
 
 extern unsigned g_frame;
@@ -161,6 +162,11 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIE
     (void)e; (void)c; 
     /* apresentação da pista e do piloto (0 a 2): botões de menu, porque o A pula o vídeo */
     return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused() && !rt_tutorial_wait();
+}
+/* rede local: nomes no rodapé e aviso de quem saiu (lan.c; desenho em LanView.java) */
+JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_LanView_nativeOverlay(JNIEnv *e, jclass c, jboolean names, jboolean msg) {
+    (void)c; char b[1024];
+    return lan_overlay(b, sizeof b, names, msg) ? (*e)->NewStringUTF(e, b) : NULL;
 }
 /* modo foto (overrides.c): dx e dy em alturas de tela */
 void rt_photo_set(int on);

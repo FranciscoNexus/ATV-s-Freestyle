@@ -3,7 +3,7 @@
    O jogo já tinha o texto "saiu do jogo", mas ele só aparece quando o outro sai da
    SALA. Quem sai da corrida volta para a sala e continua nela (num campeonato pode
    correr a próxima etapa), então nada aparecia. Aqui a situação de cada jogador é
-   acompanhada e o aviso usa o mesmo lugar da tela. A moto de quem saiu passa para a
+   acompanhada e o aviso é desenhado pelo app (LanView.java), por 3 segundos. A moto de quem saiu passa para a
    IA e os resultados dele ficam como estavam naquele momento.
 
    Situação de cada um (cATVNetDOPeerGameState+0x58): 9 = correndo, 10 = chegou,
@@ -12,6 +12,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "rt.h"
 #include "diag.h"
@@ -24,7 +25,7 @@ int rt_texts_on(void);
 static float gf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
 static uint32_t call0(CPU *c, uint32_t fn, uint32_t ecx) { c->ecx = ecx; return rt_guest_call(c, fn, 0, NULL); }
 static uint32_t call1(CPU *c, uint32_t fn, uint32_t ecx, uint32_t a) { c->ecx = ecx; return rt_guest_call(c, fn, 1, &a); }
-static uint32_t scratch(void) {   /* 0: iterador; 0x40: nome; 0x60: valor para a tela; 0x70: referência; 0x80: texto */
+static uint32_t scratch(void) {   /* 0: iterador; 0x70: referência; 0x80 em diante: conversa com as telas (movie_call) */
     static uint32_t p;
     if (!p) { p = rt_malloc(0x180); memset(M + p, 0, 0x180); }
     return p;
@@ -32,10 +33,11 @@ static uint32_t scratch(void) {   /* 0: iterador; 0x40: nome; 0x60: valor para a
 
 /* ---------- jogadores da sala ---------- */
 #define MAXP 16
-typedef struct { uint32_t st; char name[20]; int state, me, host, miss, gone; } Pl;
+typedef struct { uint32_t st; char name[20]; int state, me, host, miss, gone, col; } Pl;
 static Pl pl[MAXP];
 static int npl, me_state, room_state, in_room;
 static uint32_t host_st;
+static int my_names = 1, room_names = 1;   /* "Mostrar nomes na corrida": a escolha daqui e a da sala (a do host) */
 static pthread_mutex_t lmu = PTHREAD_MUTEX_INITIALIZER;   /* o que a thread de rede também lê */
 
 static const char *state_name(int s) {
@@ -50,7 +52,7 @@ static const char *mode_name(void) {
     return k == 1 ? "Freestyle" : k == 2 ? "Freeride" : rt_texts_on() ? "Corrida" : "Race";
 }
 
-/* avisos esperando a vez na tela da corrida */
+/* avisos esperando a vez na tela da corrida (LanView.java pega um por vez) */
 #define MAXQ 8
 static struct { char t[96]; double at; } msgq[MAXQ];
 static int nmsg;
@@ -94,6 +96,29 @@ static void slots_read(CPU *c, uint32_t net) {
         slot[i].st = call0(c, 0x73f430, o); slot[i].me = (call0(c, 0x73f3e0, o) & 0xff) != 0; slot[i].human = 1;
     }
 }
+static void names_file(int save) {
+    const char *d = getenv("ATV_USER_DIR"); char f[512]; int v;
+    if (!d) return;
+    snprintf(f, sizeof f, "%s/nomes-na-corrida.txt", d);
+    FILE *h = fopen(f, save ? "w" : "r"); if (!h) return;
+    if (save) fprintf(h, "%d\n", my_names); else if (fscanf(h, "%d", &v) == 1) my_names = v != 0;
+    fclose(h);
+}
+static void colors_set(int running);
+/* o nome vem em Latin-1 ou UTF-8; sai em UTF-8 válido (o Java exige), sem cortar letra no meio */
+static void name_utf8(char out[20], const uint8_t *s) {
+    int n = 0;
+    while (*s) {
+        uint32_t cp = *s++; int len = 1; char b[3] = { (char)cp };
+        if (cp < 32) b[0] = '?';
+        else if (cp >= 0xc2 && cp < 0xe0 && (s[0] & 0xc0) == 0x80) { b[1] = (char)*s++; len = 2; }
+        else if (cp >= 0xe1 && cp < 0xf0 && (s[0] & 0xc0) == 0x80 && (s[1] & 0xc0) == 0x80) { b[1] = (char)*s++; b[2] = (char)*s++; len = 3; }
+        else if (cp >= 0x80) { b[0] = (char)(0xc0 | cp >> 6); b[1] = (char)(0x80 | (cp & 0x3f)); len = 2; }
+        if (n + len > 17) break;
+        memcpy(out + n, b, (size_t)len); n += len;
+    }
+    out[n] = 0;
+}
 /* 5 vezes por segundo, na thread do jogo */
 void lan_tick(CPU *c, uint32_t net) {
     static double next; static int host_new;
@@ -114,7 +139,7 @@ void lan_tick(CPU *c, uint32_t net) {
     call0(c, 0x73eb10, it);
     for (int i = 0; i < n; i++) {
         uint32_t s = call1(c, 0x452e70, net, now[i].st);
-        snprintf(now[i].name, sizeof now[i].name, "%.17s", s >= 0x10000 ? (const char *)M + s : "");
+        name_utf8(now[i].name, s >= 0x10000 ? M + s : (const uint8_t *)"");
     }
     int champ = call0(c, 0x450380, net) == 1, rs = RD32(net + 0x74) ? (int)call0(c, 0x4586d0, RD32(net + 0x74)) : 0;
     slots_read(c, net);
@@ -122,7 +147,7 @@ void lan_tick(CPU *c, uint32_t net) {
     pthread_mutex_lock(&lmu);
     if (!in_room) {
         uint32_t r = call0(c, 0x5b72f0, net + 4);
-        in_room = 1;
+        names_file(0); in_room = 1; room_names = my_names;
         diag("sala", "entrou na sala: até %u jogadores, %s", r ? RD32(r + 0x50) : 0, champ ? "campeonato" : "evento único");
     }
     if (rs != room_state) { diag("sala", "situação da sala: %d para %d", room_state, rs); room_state = rs; }
@@ -135,7 +160,7 @@ void lan_tick(CPU *c, uint32_t net) {
         for (int k = 0; k < npl; k++) if (pl[k].st == now[i].st) p = &pl[k];
         if (!p) {
             if (npl == MAXP || !now[i].name[0]) continue;   /* o nome chega um pouco depois */
-            p = &pl[npl++]; memset(p, 0, sizeof *p); p->st = now[i].st; p->state = -1;
+            p = &pl[npl++]; memset(p, 0, sizeof *p); p->st = now[i].st; p->state = p->col = -1;
         }
         p->miss = 0; p->me = now[i].me; if (now[i].name[0]) memcpy(p->name, now[i].name, sizeof p->name);
         if (p->state < 0) diag("sala", "%s%s está na sala (%s)", p->name, p->me ? " (este aparelho)" : "", state_name(now[i].state));
@@ -156,6 +181,7 @@ void lan_tick(CPU *c, uint32_t net) {
         if (!pl[i].me) say_left(&pl[i], racing(pl[i].state) && running ? 2 : 1);
         memmove(&pl[i], &pl[i + 1], sizeof pl[0] * (size_t)(--npl - i)); i--;
     }
+    colors_set(running);
     if (hs && hs != host_st) {
         Pl *p = NULL;
         for (int k = 0; k < npl; k++) if (pl[k].st == hs) p = &pl[k];
@@ -179,41 +205,142 @@ void F_454f60(CPU *c) {
     F_454f60_gen(c);
 }
 
-/* ---------- avisos na tela da corrida ----------
-   0x4f5500 (thiscall(hud, nome, entrou)) escreve em _root.network_mc e toca a
-   animação; hud+0x89c = 1 enquanto ela aparece. A frase é trocada pela nossa. */
+/* ---------- avisos e nomes na tela da corrida ----------
+   0x4f5500 (thiscall(hud, nome, entrou)) escreve "entrou/saiu do jogo" em
+   _root.network_mc; o "saiu" não aparece, porque o nosso aviso diz mais. */
 void F_4f5500_gen(CPU *c);
 void F_4f5500(CPU *c) {
-    if (in_room && !RD32(c->esp + 8)) { c->esp += 4 + 8; return; }   /* "saiu do jogo": o nosso aviso diz mais */
+    if (in_room && !RD32(c->esp + 8)) { c->esp += 4 + 8; return; }
     F_4f5500_gen(c);
 }
-static void hud_say(CPU *c, uint32_t hud, const char *t) {
-    uint32_t s = scratch(), a[3] = { s + 0x40, 0 };
-    strcpy((char *)M + s + 0x40, "-");
-    c->ecx = hud; PUSH(c, a[1]); PUSH(c, a[0]); PUSH(c, CALLBACK_BASE);
-    F_4f5500_gen(c);
-    snprintf((char *)M + s + 0x80, 0x100, "$%s", t);
-    memset(M + s + 0x60, 0, 16); WR32(s + 0x60, 4); WR32(s + 0x68, s + 0x80);
-    uint32_t mv = RD32(RD32(hud + 4) + 4);
-    a[0] = 0x81d320; a[1] = s + 0x60; a[2] = 1;   /* "_root.network_mc.text_mc.text_txt.text" */
-    c->ecx = mv; rt_guest_call(c, RD32(RD32(mv) + 0x2c), 3, a);
+/* Cor de cada um: a ordem dos números de estação, igual em todos os aparelhos
+   da sala. Com a prova em curso ninguém troca de cor; quem chega pega uma livre. */
+static void colors_set(int running) {
+    unsigned used = 0;
+    if (!running) for (int i = 0; i < npl; i++) {
+        pl[i].col = 0;
+        for (int k = 0; k < npl; k++) pl[i].col += pl[k].st < pl[i].st;
+        used |= 1u << pl[i].col;
+    }
+    else for (int i = 0; i < npl; i++) if (pl[i].col >= 0) used |= 1u << pl[i].col;
+    for (int i = 0; i < npl; i++) if (pl[i].col < 0) {
+        int k = 0; while (k < MAXP - 1 && used >> k & 1) k++;
+        pl[i].col = k; used |= 1u << k;
+    }
 }
-void lan_hud(CPU *c, uint32_t h) {
-    uint32_t hud = RD32(h + 8);
-    double t = diag_now();
+/* funções das telas Flash: vt+0x48 do filme (nome, resultado, valores, quantos);
+   cada valor tem 16 bytes: tipo (3 = número, 4 = texto) e o conteúdo em +8 */
+static void val_num(uint32_t v, double d) { memset(M + v, 0, 16); WR32(v, 3); memcpy(M + v + 8, &d, 8); }
+static void val_str(uint32_t v, uint32_t s) { memset(M + v, 0, 16); WR32(v, 4); WR32(v + 8, s); }
+static double movie_call(CPU *c, uint32_t mv, const char *fn, uint32_t vals, uint32_t n) {
+    uint32_t s = scratch(), a[4] = { s + 0x100, s + 0x80, vals, n };
+    snprintf((char *)M + s + 0x100, 0x60, "_root.theController_mc.%s", fn);
+    memset(M + s + 0x80, 0, 16); WR32(s + 0x80, 0x14);
+    c->ecx = mv; rt_guest_call(c, RD32(RD32(mv) + 0x48), 4, a);
+    double d; memcpy(&d, M + s + 0x88, 8); return d;
+}
+
+/* 0x4d8220 (thiscall(lobby)): monta as barras dos jogadores. Barra i em +0x88 + 100*i:
+   estação, nome (+4) e pontos (+0x4c); a escolhida (+0x6d8) conta a partir de 1.
+   Aqui cada barra ocupada vai para o quadro da cor do jogador, que patch_lobby
+   (gfxpatch.c) acrescentou à tela. */
+extern int g_lobby_bars;
+void F_4d8220_gen(CPU *c);
+void F_4d8220(CPU *c) {
+    uint32_t o = c->ecx;
+    F_4d8220_gen(c);
+    if (!in_room || !g_lobby_bars) return;
+    CPU keep = *c;
+    uint32_t h = RD32(o + 0x10), mv = h ? RD32(h + 4) : 0, s = scratch(), sel = RD32(o + 0x6d8);
+    if (mv) for (uint32_t i = 0; i < 16; i++) {
+        uint32_t e = o + 0x88 + 100 * i, st = RD32(e), nm = RD32(e + 4), sc = RD32(e + 0x4c);
+        if (!st) continue;
+        for (int k = 0; k < npl; k++) if (pl[k].st == st && pl[k].col >= 0) {
+            WR8(s + 0x160, 0); snprintf((char *)M + s + 0x168, 8, "%c%d", i + 1 == sel ? 's' : 'c', pl[k].col & 15);
+            val_num(s + 0x90, i); val_str(s + 0xa0, s + 0x168); val_str(s + 0xb0, nm ? nm : s + 0x160); val_str(s + 0xc0, sc ? sc : s + 0x160);
+            movie_call(c, mv, "SetUpBar", s + 0x90, 4);
+            break;
+        }
+    }
+    *c = keep;
+}
+
+/* "Mostrar nomes na corrida": a linha 4 de "Mudar ajustes" (patch_options).
+   0x4d9530 (thiscall(tela + 8)) abre a tela e escreve os valores atuais; 0x4d96a0
+   (thiscall(tela, ?, comando, ?, linha)) recebe a mudança. */
+#define NAMES_ROW 4
+extern int g_names_row;
+static void names_choose(int on) {
+    if (on == my_names && on == room_names) return;
+    pthread_mutex_lock(&lmu); my_names = room_names = on; pthread_mutex_unlock(&lmu);
+    names_file(1);
+    diag("sala", "mostrar nomes na corrida: %s", on ? "ligado" : "desligado");
+}
+void F_4d9530_gen(CPU *c);
+void F_4d9530(CPU *c) {
+    uint32_t o = c->ecx;
+    F_4d9530_gen(c);
+    int set = (int)RD32(0x91eadc);   /* qual lista: 0 = ajustes do host, 10 = os mesmos no campeonato */
+    if (!g_names_row || (set && set != 10)) return;
+    CPU keep = *c; uint32_t h = RD32(o + 8), mv = h ? RD32(h + 4) : 0, s = scratch();
+    if (mv) { val_num(s + 0x90, NAMES_ROW); val_num(s + 0xa0, room_names); movie_call(c, mv, "SetItemValue", s + 0x90, 2); }
+    *c = keep;
+}
+void F_4d96a0_gen(CPU *c);
+void F_4d96a0(CPU *c) {
+    uint32_t o = c->ecx, row = RD32(c->esp + 16);
+    if (!RD32(c->esp + 8) && row >= 0x10000 && atoi((const char *)M + row) == NAMES_ROW) {
+        uint32_t h = RD32(o + 0x10), mv = h ? RD32(h + 4) : 0, s = scratch();
+        if (mv) { val_num(s + 0x90, NAMES_ROW); names_choose(movie_call(c, mv, "GetItemValue", s + 0x90, 1) != 0); }
+        c->esp += 4 + 0x10; return;
+    }
+    F_4d96a0_gen(c);
+}
+
+/* A mesma opção na tela de criar sala, na linha 3 (patch_options). 0x4d4de0
+   (thiscall(tela + 8)) abre a tela; 0x4d5040 (thiscall(tela + 8, x)) fecha e é onde o
+   jogo lê as escolhas. */
+#define CREATE_ROW 3
+extern int g_create_row;
+void F_4d4de0_gen(CPU *c);
+void F_4d4de0(CPU *c) {
+    uint32_t o = c->ecx;
+    F_4d4de0_gen(c);
+    if (!g_create_row) return;
+    names_file(0);
+    CPU keep = *c; uint32_t h = RD32(o + 8), mv = h ? RD32(h + 4) : 0, s = scratch();
+    if (mv) { val_num(s + 0x90, CREATE_ROW); val_num(s + 0xa0, my_names); movie_call(c, mv, "SetItemValue", s + 0x90, 2); }
+    *c = keep;
+}
+void F_4d5040_gen(CPU *c);
+void F_4d5040(CPU *c) {
+    CPU keep = *c; uint32_t h = RD32(c->ecx + 8), mv = h ? RD32(h + 4) : 0, s = scratch();
+    if (mv && g_create_row) { val_num(s + 0x90, CREATE_ROW); names_choose(movie_call(c, mv, "GetItemValue", s + 0x90, 1) != 0); }
+    *c = keep;
+    F_4d5040_gen(c);
+}
+
+/* O que o app desenha por cima da corrida. Uma linha por jogador que largou e
+   ainda está na sala, em ordem de cor: "N<cor> <1 = está no lobby> <nome>".
+   Com msg, também o próximo aviso ("M<texto>"), que sai da fila. */
+int lan_overlay(char *out, int n, int names, int msg) {
+    int w = 0; double t = diag_now();
+    out[0] = 0;
+    pthread_mutex_lock(&lmu);
+    if (names && in_room && room_names) for (int col = 0; col < MAXP; col++) for (int i = 0; i < npl; i++) {
+        const Pl *p = &pl[i]; int in = 0;
+        if (p->col != col) continue;
+        for (int k = 0; k < 16; k++) in |= slot[k].human && slot[k].st == p->st;
+        if (in && w < n - 40) w += snprintf(out + w, (size_t)(n - w), "N%d %d %s\n", col, p->gone || p->state == 2, p->name);
+    }
     while (nmsg && t - msgq[0].at > 20) memmove(msgq, msgq + 1, sizeof msgq[0] * (size_t)--nmsg);
-    if (nmsg && !RD32(h + 0xf4) && hud >= 0x10000 && RD32(hud + 0x89c) != 1) {
-        hud_say(c, hud, msgq[0].t);
+    if (msg && nmsg && me_state >= 9 && me_state <= 11 && w < n - 100) {
+        w += snprintf(out + w, (size_t)(n - w), "M%s\n", msgq[0].t);
         diag("sala", "aviso na tela: %s", msgq[0].t);
         memmove(msgq, msgq + 1, sizeof msgq[0] * (size_t)--nmsg);
     }
-}
-void F_40ecc0_gen(CPU *c);
-void F_40ecc0(CPU *c) {   /* thiscall(this, 6 args): cada quadro da tela da corrida */
-    uint32_t h = c->ecx;
-    lan_hud(c, h);
-    c->ecx = h;
-    F_40ecc0_gen(c);
+    pthread_mutex_unlock(&lmu);
+    return w;
 }
 
 /* ---------- número de pilotos ----------
@@ -427,7 +554,7 @@ void F_4e95c0(CPU *c) {
 /* ---------- resumo trocado entre os aparelhos ----------
    Cada celular conta aos outros onde está de verdade e como está rodando. Assim um
    só log mostra os dois lados: quanto o piloto do outro aparece fora do lugar. */
-typedef struct { char name[18]; uint8_t state, racing; float p[3], v, dist, fps, speed; int32_t jumps; } Share;
+typedef struct { char name[18]; uint8_t state, racing; float p[3], v, dist, fps, speed; int32_t jumps; uint8_t host, names; } Share;
 _Static_assert(sizeof(Share) <= LAN_SHARE_MAX, "resumo grande demais");
 static struct { uint32_t ip; char name[20]; Share s; double at, err, err_max; int nerr; } rem[MAXP];
 static int race_on(void) { return rc.last && diag_now() - rc.last < 1.5; }
@@ -435,7 +562,8 @@ int lan_share(uint8_t *out) {
     Share s; memset(&s, 0, sizeof s);
     pthread_mutex_lock(&lmu);
     int ok = 0;
-    for (int k = 0; k < npl; k++) if (pl[k].me) { snprintf(s.name, sizeof s.name, "%.17s", pl[k].name); s.state = (uint8_t)pl[k].state; ok = in_room; }
+    for (int k = 0; k < npl; k++) if (pl[k].me) { snprintf(s.name, sizeof s.name, "%.17s", pl[k].name); s.state = (uint8_t)pl[k].state; s.host = (uint8_t)pl[k].host; ok = in_room; }
+    s.names = (uint8_t)room_names;
     s.racing = (uint8_t)race_on(); s.fps = r_fps; s.speed = r_speed;
     for (int i = 0; i < 16; i++) if (slot[i].human && slot[i].me) {
         memcpy(s.p, bk[i].p, sizeof s.p); s.v = bk[i].v; s.dist = (float)bk[i].dist; s.jumps = bk[i].jumps; break;
@@ -451,6 +579,7 @@ void lan_shared(uint32_t ip, const uint8_t *d, int n) {
     pthread_mutex_lock(&lmu);
     int k = 0; while (k < MAXP && rem[k].ip && rem[k].ip != ip) k++;
     if (k < MAXP) {
+        if (s.host && in_room && s.names != room_names) { room_names = s.names; diag("sala", "nomes na corrida: %s (escolha do host)", room_names ? "ligado" : "desligado"); }
         rem[k].ip = ip; rem[k].s = s; rem[k].at = diag_now(); snprintf(rem[k].name, sizeof rem[k].name, "%s", s.name);
         if (s.racing && race_on()) for (int i = 0; i < 16; i++) if (slot[i].human && !slot[i].me && bk[i].seen && !strcmp(slot_name(i), s.name)) {
             double x = bk[i].p[0] - s.p[0], y = bk[i].p[1] - s.p[1], z = bk[i].p[2] - s.p[2], e = sqrt(x * x + y * y + z * z);
