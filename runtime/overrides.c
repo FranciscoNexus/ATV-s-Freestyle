@@ -930,6 +930,57 @@ void F_41ff60(CPU *c) {
         diag("treino", "animação mostrada: %u (%s), flag %u, filme 0x%08x", i, train_anim_name(i), fl, mv);
 }
 
+/* Vagas da garagem com a opção ligada. O jogo guarda a tranca no próprio estado
+   da vaga (garagem = [0x8f3140]+0x140; vaga i em +0x10+0x250*i: 0 vazia,
+   1 em montagem, 2 montada, 3 trancada), e a chave Unlock_Everything não olha
+   para ela. Aqui as trancadas viram vazias e g_vagas lembra quais foram. Ao
+   desligar, as que continuam vazias voltam a trancar; um quadriciclo montado
+   numa delas fica. No save, as vazias emprestadas são gravadas como trancadas. */
+#define VAGAS 11u
+static uint32_t g_vagas;       /* bit i = vaga aberta só pela opção */
+static volatile int g_vagas_io;  /* save sendo lido ou gravado: o quadro não mexe */
+static uint32_t vaga_garagem(void) {
+    uint32_t p = RD32(0x8f3140);
+    return p && RD32(p + 0x140) == 0x7f5efc ? p + 0x140 : 0;
+}
+static uint32_t vaga_estado(uint32_t gar, uint32_t i) { return gar + 0x10 + 0x250 * i; }
+static void vagas_fecha(uint32_t gar) {
+    for (uint32_t i = 0; i < VAGAS; i++)
+        if ((g_vagas >> i & 1) && RD32(vaga_estado(gar, i)) == 0) WR32(vaga_estado(gar, i), 3);
+    g_vagas = 0;
+}
+static void vagas_tick(int on) {
+    uint32_t gar;
+    if (g_vagas_io || (!on && !g_vagas) || !(gar = vaga_garagem())) return;
+    if (!on) { vagas_fecha(gar); return; }
+    for (uint32_t i = 0; i < VAGAS; i++)
+        if (RD32(vaga_estado(gar, i)) == 3) { WR32(vaga_estado(gar, i), 0); g_vagas |= 1u << i; }
+}
+/* 0x427e10 (thiscall garagem; arquivo; ret 4): lê e grava a garagem no save */
+void F_427e10_gen(CPU *c);
+void F_427e10(CPU *c) {
+    uint32_t gar = vaga_garagem();
+    int nossa = gar && c->ecx == gar;
+    if (nossa) { g_vagas_io = 1; vagas_fecha(gar); }
+    F_427e10_gen(c);
+    if (nossa) g_vagas_io = 0;   /* o próximo quadro abre de novo */
+}
+/* 0x42c060 (thiscall liberáveis = [0x8f3140]+0x22d0; tours completos, valer; ret 8):
+   entrega a próxima vaga da carreira. +0x33c = vagas já entregues (tours + 2). O
+   jogo desiste quando a vaga da vez não está trancada, e as seguintes nunca mais
+   sairiam: a vaga aberta pela opção tem de contar como entregue. */
+void F_42c060_gen(CPU *c);
+void F_42c060(CPU *c) {
+    uint32_t u = c->ecx, tours = RD32(c->esp + 4), gar = vaga_garagem(), k = RD32(u + 0x33c);
+    if (gar && u == gar - 0x140 + 0x22d0 && k < VAGAS && k < RD32(0x8b0a24) && tours + 2 > k && RD32(vaga_estado(gar, k)) != 3) {
+        if (RD8(c->esp + 8)) { WR32(u + 0x33c, k + 1); g_vagas &= ~(1u << k); }
+        c->eax = 1;
+        c->esp += 12;
+        return;
+    }
+    F_42c060_gen(c);
+}
+
 /* "Liberar todas as pistas" (menu lateral, ATV_UNLOCK_ALL=1): liga as chaves
    de teste do próprio jogo "Profile/Unlockables/Unlock_Everything" (byte em
    0x8f7bd8) e "Unlock All Signature Tricks" (0x8f7bd0). O jogo só as consulta
@@ -941,14 +992,15 @@ static volatile int g_unlock = -1;
 void rt_set_unlock(int on) {
     int old = g_unlock;
     g_unlock = on;
-    if (on && old != 1) diag("estado", "todas as pistas e manobras liberadas (opção do menu; o save não é alterado)");
+    if (on && old != 1) diag("estado", "pistas, manobras e vagas da garagem liberadas (opção do menu; o save não é alterado)");
     if (!on && old == 1) {
         WR8(0x8f7bd8, 0); WR8(0x8f7bd0, 0);
-        diag("estado", "pistas e manobras de volta ao que está no save");
+        diag("estado", "pistas, manobras e vagas da garagem de volta ao que está no save");
     }
 }
 void rt_unlock_tick(void) {
     if (g_unlock < 0) { const char *e = getenv("ATV_UNLOCK_ALL"); rt_set_unlock(e && *e == '1'); }
+    vagas_tick(g_unlock);
     if (!g_unlock) return;
     if (!RD8(0x8f7bd8)) WR8(0x8f7bd8, 1);
     if (!RD8(0x8f7bd0)) WR8(0x8f7bd0, 1);
