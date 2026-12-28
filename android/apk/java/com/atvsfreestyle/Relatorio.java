@@ -57,6 +57,50 @@ final class Relatorio {
         t.start();
     }
 
+    /* ---------- enviar logs: .zip em Download e a página de relato do GitHub ---------- */
+    private static void toast(android.app.Activity a, String t) { android.widget.Toast.makeText(a, t, android.widget.Toast.LENGTH_LONG).show(); }
+    static void openUrl(android.app.Activity a, String u) {
+        try { a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (Exception e) { toast(a, Lang.s("Não achei um navegador para abrir a página", "Could not find a browser to open the page")); }
+    }
+    static void report(android.app.Activity a) {
+        String zip = zipLogs(a);
+        String body = Lang.s("**O que aconteceu:**\n\n\n**Como repetir:**\n\n\n---\n", "**What happened:**\n\n\n**How to reproduce it:**\n\n\n---\n")
+            + Lang.s("Versão: ", "Version: ") + Updater.installedVersion(a) + Lang.s("\nAparelho: ", "\nDevice: ") + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+            + "\nAndroid: " + android.os.Build.VERSION.RELEASE + "\n\n"
+            + (zip != null ? Lang.s("Logs: anexe o arquivo **", "Logs: attach the file **") + zip + Lang.s("** (pasta Download do celular) arrastando ou tocando em \"Paste, drop, or click to add files\".", "** (in your phone's Download folder) by dragging it or tapping \"Paste, drop, or click to add files\".") : Lang.s("Logs: anexe os arquivos da pasta Logs do app.", "Logs: attach the files from the app Logs folder."));
+        try {
+            openUrl(a, MainActivity.REPO + "/issues/new?title=" + java.net.URLEncoder.encode(Lang.s("Problema: ", "Problem: "), "UTF-8")
+                + "&body=" + java.net.URLEncoder.encode(body, "UTF-8"));
+        } catch (Exception e) { openUrl(a, MainActivity.REPO + "/issues/new"); }
+        if (zip != null) toast(a, Lang.s("Logs juntados em Download/", "Logs packed into Download/") + zip + Lang.s(" para anexar", ", ready to attach"));
+    }
+    /* junta a pasta Logs (atual e anteriores) num .zip em Download */
+    private static String zipLogs(Context c) {
+        try {
+            File logs = LauncherActivity.logsDir(c);
+            String name = "ATVsFreestyle-logs-" + new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.ROOT).format(new java.util.Date()) + ".zip";
+            File out = new File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), name);
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
+                addZip(z, logs, "");
+            }
+            return name;
+        } catch (Throwable e) { MainActivity.jlog("logs: zip falhou " + e); return null; }
+    }
+    private static void addZip(java.util.zip.ZipOutputStream z, File dir, String pre) throws java.io.IOException {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.isDirectory()) { addZip(z, f, pre + f.getName() + "/"); continue; }
+            z.putNextEntry(new java.util.zip.ZipEntry(pre + f.getName()));
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) > 0) z.write(b, 0, n);
+            }
+            z.closeEntry();
+        }
+    }
+
     /* ---------- sistema.log ---------- */
     private static void startLogcat(File logs) {
         try {
