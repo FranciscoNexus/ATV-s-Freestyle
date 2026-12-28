@@ -269,6 +269,15 @@ void F_4e7a80(CPU *c) {
     c->esp += 4 + 0x18;
 }
 
+/* 0x7485b0 (cdecl(lista, tipo, ms)): pergunta à rede local quem tem partida aberta e
+   espera ms parado. O jogo espera 1 s; num celular a resposta pode chegar depois
+   disso, porque o Wi-Fi dorme entre um pacote e outro. net.c repete a pergunta. */
+void F_7485b0_gen(CPU *c);
+void F_7485b0(CPU *c) {
+    if (RD32(c->esp + 12) < 2000) WR32(c->esp + 12, 2000);
+    F_7485b0_gen(c);
+}
+
 /* 0x4e51e0 (thiscall(entrada, saída), uma vez por quadro e piloto): decide quedas e
    voltas à pista. No Freeride do menu dá para explorar o mapa: os avisos de "saiu do
    caminho" chegam apagados, como faz a opção QA_DisableRespots dos criadores do jogo.

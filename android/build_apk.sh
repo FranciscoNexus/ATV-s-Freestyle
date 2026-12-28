@@ -11,12 +11,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 mkdir -p "$W/res" "$W/classes" "$W/dex" "$W/apk/lib/arm64-v8a"
 for d in "$HERE"/icon/mipmap-* "$HERE"/apk/res/*; do cp -r "$d" "$W/res/"; done
-# PKG=<pacote> e NOME=<nome na tela>: app separado, instalado ao lado do oficial (PKG=com.atvsfreestyle.teste NOME=teste).
+# PKG=<pacote> e NOME=<nome na tela>: app separado, instalado ao lado do oficial (PKG=com.atvsfreestyle.teste NOME=teste N=2: a versão aparece como "1.2-teste2").
 # As classes continuam em com.atvsfreestyle, por isso os nomes delas ficam completos.
 MANIFEST=$W/AndroidManifest.xml; cp "$HERE/apk/AndroidManifest.xml" "$MANIFEST"
 if [ -n "${PKG:-}" ]; then
   sed -i -e 's/android:name="\./android:name="com.atvsfreestyle./' -e "s/package=\"com.atvsfreestyle\"/package=\"$PKG\"/" \
-    -e "s/android:label=\"[^\"]*\"/android:label=\"${NOME:-teste}\"/" -e "s/android:versionName=\"\([^\"]*\)\"/android:versionName=\"\1-${NOME:-teste}\"/" "$MANIFEST"
+    -e "s/android:label=\"[^\"]*\"/android:label=\"${NOME:-teste}\"/" -e "s/android:versionName=\"\([^\"]*\)\"/android:versionName=\"\1-${NOME:-teste}${N:-}\"/" "$MANIFEST"
   sed -i "s/targetPackage=\"com.atvsfreestyle\"/targetPackage=\"$PKG\"/" "$W/res/xml/shortcuts.xml"
 fi
 "$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"

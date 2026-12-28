@@ -1026,12 +1026,52 @@ void rt_post_message(uint32_t msg, uint32_t wp, uint32_t lp) {
 }
 int rt_message_pending(void) { return atomic_load(&g_mq_h) != atomic_load(&g_mq_t); }
 int rt_text_active(void);
+static uint32_t text_recv(void) { uint32_t o = RD32(0x8f70b4u); return o ? RD32(o + 0x158cu) : 0; }
+/* ---------- nome no jogo em rede ----------
+   A tela do nome (cLANLogin) não tem caixa de texto como a do quadriciclo: só guarda
+   a última letra em 0x91ead0 e a lê uma vez por quadro. O nome fica nos dados da rede
+   (0x96fe30, texto em +0x10) e volta a "Login" a cada abertura do app; por isso ele é
+   guardado em nome-rede.txt, na pasta do save. Letras e números, até 14. */
+#define LAN_KEY 0x91ead0u
+static int text_is_lan(uint32_t r) { return r >= 0x10000 && RD32(r) == 0x8163a8u; }
+static const char *lan_name(void) {
+    uint32_t p = RD32(0x96fe30u), s = p ? RD32(p + 0x10) : 0;
+    return s >= 0x10000 ? (const char *)M + s : "";
+}
+static int lan_open;   /* tela do nome aberta, com o nome guardado já pedido */
+static int lan_named(void) { const char *s = lan_name(); return *s && strcmp(s, "Login") != 0; }
+static void lan_name_io(int save) {
+    char path[4200], b[16] = "";
+    snprintf(path, sizeof path, "%s/nome-rede.txt", user_dir);
+    if (save) {
+        if (!lan_named()) return;
+        FILE *f = fopen(path, "w"); if (!f) return;
+        fprintf(f, "%.14s\n", lan_name()); fclose(f);
+        diag("texto", "nome do jogo em rede guardado (%d letras)", (int)strlen(lan_name()));
+        return;
+    }
+    FILE *f = fopen(path, "r"); if (!f) return;
+    int ok = fscanf(f, "%14[A-Za-z0-9]", b) == 1; fclose(f);
+    if (!ok) return;
+    for (size_t i = strlen(lan_name()); i; i--) rt_post_message(0x102, 8, 1);
+    for (const char *q = b; *q; q++) rt_post_message(0x102, (uint8_t)*q, 1);
+}
 static void u_PeekMessageA(CPU *c) {
     static int last_txt = -1;
     int txt = rt_text_active();
     if (txt != last_txt) { if (last_txt >= 0) diag("texto", "caixa de texto do jogo %s", txt ? "aberta" : "fechada"); last_txt = txt; }
+    static int lan_was, held;
+    int lan = text_is_lan(text_recv());
+    if (lan != lan_was) {
+        lan_was = lan; lan_open = 0;
+        if (lan) { net_prepare(); if (!lan_named()) lan_name_io(0); lan_open = 1; }
+        else lan_name_io(1);
+    }
     int h = atomic_load(&g_mq_h);
     if (h == atomic_load(&g_mq_t) || !g_wndproc) { RET_STD(5, 0); return; }
+    /* uma letra por quadro: a próxima espera o jogo ler a anterior */
+    if (lan && RD32(LAN_KEY) && held++ < 60) { RET_STD(5, 0); return; }
+    held = 0;
     uint32_t m = ARG(0);
     WR32(m, HWND_MAIN); WR32(m + 4, g_mq[h][0]); WR32(m + 8, g_mq[h][1]); WR32(m + 12, g_mq[h][2]);
     WR32(m + 16, 0); WR32(m + 20, 0); WR32(m + 24, 0);
@@ -1048,20 +1088,22 @@ static void u_DispatchMessageA(CPU *c) {
     }
     RET_STD(1, r);
 }
-/* 1 = o jogo está com uma caixa de texto aberta esperando digitação: o
+/* diferente de 0 = o jogo está com uma caixa de texto aberta esperando digitação
+   (2 = nome do jogo em rede, já escolhido; 3 = o mesmo, ainda por escolher): o
    objeto da janela (0x8f70b4) guarda em +0x158c quem recebe os WM_CHAR
    (zero = ninguém). Na caixa de texto (0x641610): 13 confirma,
    27 cancela, 8 apaga. */
 int rt_text_active(void) {
-    uint32_t o = RD32(0x8f70b4u);
-    return o && RD32(o + 0x158cu) ? 1 : 0;
+    uint32_t r = text_recv();
+    return !r ? 0 : !text_is_lan(r) ? 1 : !lan_open || lan_named() || rt_message_pending() ? 2 : 3;
 }
 /* texto que já está na caixa: +0xc = quantas letras, +0x1b4 = as letras
    (0x641610 escreve ali). Devolve o tamanho; 0 se algo não bater. */
 int rt_text_get(char *out, int n) {
     out[0] = 0;
-    uint32_t o = RD32(0x8f70b4u), r = o ? RD32(o + 0x158cu) : 0;
+    uint32_t r = text_recv();
     if (r < 0x10000) return 0;
+    if (text_is_lan(r)) return snprintf(out, (size_t)n, "%.*s", n - 1, lan_name()) < n ? (int)strlen(out) : n - 1;
     int len = (int)RD32(r + 0xc);
     if (len <= 0 || len > 0x40 || len >= n) return 0;
     for (int i = 0; i < len; i++) { uint8_t ch = RD8(r + 0x1b4 + (uint32_t)i); if (ch < 0x20) { out[0] = 0; return 0; } out[i] = (char)ch; }

@@ -456,7 +456,7 @@ public class MainActivity extends SDLActivity {
         try { String now = TouchControls.nativeTextGet(); if (now != null && now.length() > 0) { et.setText(now); et.setSelectAllOnFocus(true); } } catch (Throwable e) { }
         et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(24) });
+        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(TouchControls.nativeTextActive() >= 2 ? 14 : 24) });
         GradientDrawable eb = new GradientDrawable(); eb.setColor(Color.WHITE); eb.setCornerRadius(8 * dp);
         et.setBackground(eb);
         int pp = (int) (10 * dp); et.setPadding(pp, pp, pp, pp);
@@ -652,20 +652,21 @@ public class MainActivity extends SDLActivity {
     };
 
     /* caixa de texto do jogo; a troca corrida/menus é do TouchControls */
-    private boolean lastTextActive;
+    private int lastText;
     private final Runnable textPoll = new Runnable() {
         @Override public void run() {
             try {
-                boolean ta = TouchControls.nativeTextActive() != 0;
+                int tk = TouchControls.nativeTextActive(); boolean ta = tk != 0;
                 if (touch != null) touch.setTextActive(ta);
                 /* caixa de texto do jogo abriu (nome do quadriciclo etc.): abre o
-                   teclado sozinho, também com controle conectado */
-                if (ta && !lastTextActive && !menuOpen && (touch == null || !touch.isEditing())) {
+                   teclado sozinho, também com controle conectado. O nome do jogo
+                   em rede já escolhido não pede de novo; o botão do teclado o muda */
+                if (ta && tk != lastText && tk != 2 && !menuOpen && (touch == null || !touch.isEditing())) {
                     jlog("caixa de texto do jogo aberta: abrindo o teclado");
                     showTextEntry();
                 }
-                if (!ta && lastTextActive && textBox != null) { jlog("caixa de texto do jogo fechada: fechando o teclado"); closeTextEntry(textBox); }
-                lastTextActive = ta;
+                if (!ta && lastText != 0 && textBox != null) { jlog("caixa de texto do jogo fechada: fechando o teclado"); closeTextEntry(textBox); }
+                lastText = tk;
             } catch (Throwable e) { }
             ui.postDelayed(this, 250);
         }
@@ -770,6 +771,8 @@ public class MainActivity extends SDLActivity {
             });
         } catch (Throwable e) { jlog("rede: aviso de Wi-Fi não ligou: " + e); }
     }
+    private boolean lanWas;
+    private final Runnable lanOff = () -> { try { lanMulti.release(); lanFast.release(); jlog("rede: Wi-Fi liberado"); } catch (Throwable e) { } };
     /* chamado pelo nativo (net.c) quando o jogo abre o primeiro socket e fecha o último */
     public synchronized void lanActive(boolean on) {
         try {
@@ -781,8 +784,10 @@ public class MainActivity extends SDLActivity {
                 lanFast.setReferenceCounted(false);
             }
             if (on) { lanMulti.acquire(); lanFast.acquire(); }
-            else { lanMulti.release(); lanFast.release(); }
-            jlog("rede: Wi-Fi para o jogo em rede " + (on ? "ligado" : "desligado"));
+            ui.removeCallbacks(lanOff);
+            if (!on) ui.postDelayed(lanOff, 120000);   /* cada procura abre e fecha os sockets: o Wi-Fi não dorme entre elas */
+            if (on != lanWas) jlog("rede: " + (on ? "em uso, Wi-Fi acordado" : "sem uso, o Wi-Fi descansa em 2 minutos"));
+            lanWas = on;
         } catch (Throwable e) { jlog("rede: " + e); }
     }
 

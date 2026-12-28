@@ -10,3 +10,4 @@ NET_FUNCS(NET_DECL)
 /* imports.c: eventos do jogo usados pela rede */
 void rt_set_event(uint32_t h);
 int rt_event_ready(uint32_t h, int tid);
+void net_prepare(void);

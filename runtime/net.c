@@ -198,6 +198,9 @@ static void lan_active(int on) {
 static void use_wifi(int fd) { (void)fd; }
 static void lan_active(int on) { (void)on; }
 #endif
+/* o jogador entrou no modo de rede: o Wi-Fi já fica acordado antes da primeira
+   procura (a MainActivity só o solta um tempo depois do "desligar") */
+void net_prepare(void) { lan_active(1); if (!nsock) lan_active(0); }
 
 /* ---------- E/S sobreposta ----------
    OVERLAPPED do jogo: +0 situação, +4 bytes, +16 evento */
@@ -239,6 +242,26 @@ static Pend *oldest(int i) {
     for (int j = 0; j < MAX_PEND; j++) if (pends[j].used && pends[j].si == i && (!p || pends[j].seq < p->seq)) p = &pends[j];
     return p;
 }
+/* Procura de partidas: o jogo pergunta uma vez só, por difusão, e no Wi-Fi do celular
+   a pergunta ou a resposta pode se perder. Enquanto o socket estiver aberto, a
+   mesma pergunta é repetida; as respostas repetidas não duplicam a partida. */
+static const int PROBE_MS[] = { 250, 600, 1000, 1400 };
+#define PROBE_N (int)(sizeof PROBE_MS / sizeof PROBE_MS[0])
+static struct { int si, next, len; double t0; uint8_t d[64]; } probe = { .si = -1 };
+static int is_probe(const uint8_t *d, uint32_t n) { return n > 11 && n <= sizeof probe.d && d[0] == 0x61 && d[1] == 0x61 && d[10] == 0xEA; }
+static int broadcast(Sock *k, const uint8_t *d, uint32_t n, struct sockaddr_in a);
+/* com net_mu: envia o que já venceu; devolve quantos ms faltam para o próximo (-1 = nenhum) */
+static int probe_step(void) {
+    while (probe.si >= 0 && probe.next < PROBE_N) {
+        int left = PROBE_MS[probe.next] - (int)((diag_now() - probe.t0) * 1000);
+        if (left > 0) return left;
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(9100) };
+        broadcast(&socks[probe.si], probe.d, (uint32_t)probe.len, a);
+        probe.next++;
+    }
+    probe.si = -1;
+    return -1;
+}
 static void *net_thread(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "atv-rede");
@@ -247,8 +270,9 @@ static void *net_thread(void *arg) {
         pf[0] = (struct pollfd){ wake_fd[0], POLLIN, 0 };
         pthread_mutex_lock(&net_mu);
         for (int i = 0; i < MAX_SOCK; i++) if (socks[i].used && oldest(i)) pf[n++] = (struct pollfd){ socks[i].fd, POLLIN, 0 };
+        int wait = probe_step();
         pthread_mutex_unlock(&net_mu);
-        if (poll(pf, (nfds_t)n, -1) < 0) { usleep(1000); continue; }
+        if (poll(pf, (nfds_t)n, wait) < 0) { usleep(1000); continue; }
         if (pf[0].revents) { char b[64]; while (read(wake_fd[0], b, sizeof b) > 0) { } }
         pthread_mutex_lock(&net_mu);
         for (int i = 0; i < MAX_SOCK; i++) {
@@ -317,6 +341,9 @@ void n_closesocket(CPU *c) {
     Sock *k = sock_get(ARG(0));
     if (!k) { pthread_mutex_unlock(&net_mu); RET_STD(1, SOCKET_ERROR); return; }
     int si = (int)(k - socks);
+    int left = 0; ioctl(k->fd, FIONREAD, &left);
+    if (left > 0) diag("rede", "socket %d fechado com pacote sem ler (%d bytes)", si, left);
+    if (probe.si == si) probe.si = -1;
     k->used = 0; close(k->fd);
     int last = --nsock == 0;
     /* pedidos que não chegaram a completar terminam cancelados; depois disto
@@ -387,6 +414,16 @@ void n_ioctlsocket(CPU *c) {
     RET_STD(3, r);
 }
 
+/* com net_mu: uma difusão por rede local */
+static int broadcast(Sock *k, const uint8_t *d, uint32_t n, struct sockaddr_in a) {
+    ifs_refresh(0);
+    for (int i = 0; i < nifs; i++) {
+        a.sin_addr.s_addr = ifs[i].brd;
+        if (sendto(k->fd, d, n, MSG_DONTWAIT | MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a) >= 0) count_pkt(0, &a, d, (int)n, k->port);
+        else if (st_err++ == 0) diag("rede", "difusão por %s falhou: %s", ifs[i].name, strerror(errno));
+    }
+    return (int)n;   /* sem rede nenhuma também: para o jogo, é um pacote que se perdeu */
+}
 /* envia um pacote; a difusão geral vira uma por rede local. Devolve bytes ou -1 */
 static int send_to(uint32_t s, const uint8_t *d, uint32_t n, struct sockaddr_in a) {
     char ip[INET_ADDRSTRLEN]; int r = -1;
@@ -394,13 +431,11 @@ static int send_to(uint32_t s, const uint8_t *d, uint32_t n, struct sockaddr_in 
     Sock *k = sock_get(s);
     if (!k) { pthread_mutex_unlock(&net_mu); return -1; }
     if (a.sin_addr.s_addr == htonl(INADDR_BROADCAST)) {
-        ifs_refresh(0);
-        for (int i = 0; i < nifs; i++) {
-            a.sin_addr.s_addr = ifs[i].brd;
-            if (sendto(k->fd, d, n, MSG_DONTWAIT | MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a) >= 0) count_pkt(0, &a, d, (int)n, k->port);
-            else if (st_err++ == 0) diag("rede", "difusão por %s falhou: %s", ifs[i].name, strerror(errno));
+        r = broadcast(k, d, n, a);
+        if (is_probe(d, n) && ntohs(a.sin_port) == 9100) {
+            probe.si = (int)(k - socks); probe.next = 0; probe.len = (int)n; probe.t0 = diag_now(); memcpy(probe.d, d, n);
+            net_wake();
         }
-        r = (int)n;   /* sem rede nenhuma também: para o jogo, é um pacote que se perdeu */
     } else if (!is_private(a.sin_addr.s_addr)) {
         if (st_drop++ == 0) diag("rede", "envio para %s barrado: fora da rede local", ip_str(a.sin_addr.s_addr, ip));
         net_err = W_ENETUNREACH;
