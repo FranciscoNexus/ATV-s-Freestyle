@@ -3,7 +3,8 @@
    O jogo já tinha o texto "saiu do jogo", mas ele só aparece quando o outro sai da
    SALA. Quem sai da corrida volta para a sala e continua nela (num campeonato pode
    correr a próxima etapa), então nada aparecia. Aqui a situação de cada jogador é
-   acompanhada e o aviso usa o mesmo lugar da tela.
+   acompanhada e o aviso usa o mesmo lugar da tela. A moto de quem saiu passa para a
+   IA e os resultados dele ficam como estavam naquele momento.
 
    Situação de cada um (cATVNetDOPeerGameState+0x58): 9 = correndo, 10 = chegou,
    11 = depois da corrida, 2 = na sala. Quem desiste vai de 9 direto a 11; quem
@@ -23,7 +24,7 @@ int rt_texts_on(void);
 static float gf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
 static uint32_t call0(CPU *c, uint32_t fn, uint32_t ecx) { c->ecx = ecx; return rt_guest_call(c, fn, 0, NULL); }
 static uint32_t call1(CPU *c, uint32_t fn, uint32_t ecx, uint32_t a) { c->ecx = ecx; return rt_guest_call(c, fn, 1, &a); }
-static uint32_t scratch(void) {   /* 0: iterador; 0x40: nome; 0x60: valor para a tela; 0x80: texto */
+static uint32_t scratch(void) {   /* 0: iterador; 0x40: nome; 0x60: valor para a tela; 0x70: referência; 0x80: texto */
     static uint32_t p;
     if (!p) { p = rt_malloc(0x180); memset(M + p, 0, 0x180); }
     return p;
@@ -58,12 +59,14 @@ static void say(const char *t) {
     if (nmsg == MAXQ) { memmove(msgq, msgq + 1, sizeof msgq - sizeof msgq[0]); nmsg--; }
     snprintf(msgq[nmsg].t, sizeof msgq[0].t, "%s", t); msgq[nmsg++].at = diag_now();
 }
-static void say_left(const Pl *p, int room, int champ) {
+/* onde: 0 saiu da prova e está no lobby, 1 saiu do lobby, 2 saiu dos dois de uma vez */
+static void say_left(const Pl *p, int where) {
     char b[96]; const char *h = p->host ? " (host)" : "", *m = mode_name();
     if (rt_texts_on()) {
-        if (room) snprintf(b, sizeof b, "%s%s saiu %s", p->name, h, champ ? "do campeonato" : "da sala");
-        else snprintf(b, sizeof b, "%s%s saiu d%c %s", p->name, h, !strcmp(m, "Corrida") ? 'a' : 'o', m);
-    } else snprintf(b, sizeof b, "%s%s left the %s", p->name, h, room ? champ ? "championship" : "room" : m);
+        if (where == 1) snprintf(b, sizeof b, "%s%s saiu do lobby", p->name, h);
+        else snprintf(b, sizeof b, "%s%s saiu d%c %s e %s lobby", p->name, h, !strcmp(m, "Corrida") ? 'a' : 'o', m, where ? "do" : "está no");
+    } else if (where == 1) snprintf(b, sizeof b, "%s%s left the lobby", p->name, h);
+    else snprintf(b, sizeof b, "%s%s left the %s and %s the lobby", p->name, h, m, where ? "left" : "is in");
     say(b);
 }
 static void say_host(const Pl *p) {
@@ -75,7 +78,7 @@ static void say_host(const Pl *p) {
 static int racing(int s) { return s == 9; }
 
 /* pilotos da largada: posição na lista de motos -> jogador */
-static struct { int human, me; uint32_t st; } slot[16];
+static struct { int human, me; uint32_t st; char name[20]; } slot[16];
 
 static void room_clear(void) {
     if (in_room) diag("sala", "saiu da sala");
@@ -139,15 +142,18 @@ void lan_tick(CPU *c, uint32_t net) {
         else if (p->state != now[i].state) diag("sala", "%s: %s, agora %s", p->name, state_name(p->state), state_name(now[i].state));
         int was = p->state; p->state = now[i].state;
         if (racing(p->state)) p->gone = 0;
-        if (racing(was) && !racing(p->state) && p->state != 10 && running) {
+        int quit = racing(was) && !racing(p->state) && p->state != 10;           /* desistiu */
+        int done = (was == 10 || was == 11) && p->state == 2 && me_state == 9;   /* terminou e voltou enquanto a prova segue */
+        if ((quit || done) && running && !p->gone) {
             p->gone = 1;
-            if (!p->me) say_left(p, 0, champ);
+            if (!p->me) say_left(p, 0);
         }
+        for (int k = 0; k < 16; k++) if (slot[k].human && slot[k].st == p->st) memcpy(slot[k].name, p->name, sizeof slot[k].name);
         if (p->me) me_state = p->state;
     }
     for (int i = 0; i < npl; i++) if (pl[i].miss >= 4) {   /* sumiu por 0,8 s: saiu da sala ou perdeu a conexão */
         diag("sala", "%s saiu da sala (estava: %s)", pl[i].name, state_name(pl[i].state));
-        if (!pl[i].me) say_left(&pl[i], !(racing(pl[i].state) && running), champ);
+        if (!pl[i].me) say_left(&pl[i], racing(pl[i].state) && running ? 2 : 1);
         memmove(&pl[i], &pl[i + 1], sizeof pl[0] * (size_t)(--npl - i)); i--;
     }
     if (hs && hs != host_st) {
@@ -248,7 +254,7 @@ void F_44e0c0(CPU *c) {
    0x41ce10 (thiscall(tempos, marcas, motos, n, dt)): só nas corridas em rede. O
    original tira a colisão de toda moto abaixo de 5 m/s por mais de 0,5 s; com um
    dos jogadores parado, os dois se atravessavam. Com a colisão ligada na sala ela
-   agora vale sempre, menos para a moto de quem já saiu da corrida.
+   agora vale sempre, menos para a moto parada de quem já saiu da corrida.
    Moto: +0xa6c posição, +0xacc velocidade (m/s). */
 typedef struct { float p[3], v, vmax; double dist, move, still, frz, frz_max; int seen, jumps, frz_n; float jump_max; } Bk;
 static Bk bk[16];
@@ -261,7 +267,7 @@ static int slot_gone(int i) {
 }
 static const char *slot_name(int i) {
     for (int k = 0; k < npl; k++) if (pl[k].st == slot[i].st) return pl[k].name;
-    return "jogador que saiu";
+    return slot[i].name[0] ? slot[i].name : "jogador que saiu";
 }
 static void race_step(uint32_t bikes, int n, double dt) {
     double t = diag_now(), real = t - rc.last;
@@ -303,11 +309,119 @@ void F_41ce10(CPU *c) {
         pthread_mutex_lock(&lmu);
         race_step(bikes, n, dt);
         int on = in_room && !RD8(SETUP + 0x2b28);
-        if (on) for (int i = 0; i < n; i++) { WR32(tm + 4 * (uint32_t)i, 0); WR8(fl + 0x10 + (uint32_t)i, !(slot[i].human && slot_gone(i))); }
+        if (on) for (int i = 0; i < n; i++) { WR32(tm + 4 * (uint32_t)i, 0); WR8(fl + 0x10 + (uint32_t)i, !(slot[i].human && slot_gone(i) && bk[i].v < 1)); }
         pthread_mutex_unlock(&lmu);
         if (on) { c->esp += 4 + 0x10; return; }
     }
     F_41ce10_gen(c);
+}
+
+/* ---------- a moto de quem saiu vira bot ----------
+   0x52df70 (thiscall(piloto, f, pode_ia, só_ia, saída, f)) escolhe a cada quadro quem
+   pilota: piloto+4 = 0 ninguém, 1 pessoa, 2 IA, 3 outro aparelho; +0x18 = posição na
+   lista de motos. Quando um jogador sai, o jogo passa a moto para outro aparelho e o
+   3 vira 2; mas para as motos de pessoas a IA era proibida (0x52eafd) e o 3 virava 0:
+   a moto ficava parada na pista. Aqui a IA é permitida. Se a moto não for passada a
+   ninguém (o aparelho sumiu da rede), cada um que ficou põe a IA nela por conta própria. */
+static double gone_at[16];
+static int upd_lost(CPU *c, int i) {   /* os dados da moto ainda são do aparelho que saiu, ou de ninguém? */
+    uint32_t net = RD32(NET_PTR), s = scratch() + 0x70, a[2] = { s, (uint32_t)i };
+    c->ecx = RD32(net + 0x80); rt_guest_call(c, 0x44cc30, 2, a);
+    int lost = 1; uint32_t st = 0;
+    if (call0(c, 0x44b3e0, s) & 0xff) {
+        st = call0(c, 0x73f430, RD32(s));
+        for (int k = 0; k < npl; k++) if (pl[k].st == st && st != slot[i].st) lost = 0;
+    }
+    call0(c, 0x73e820, s);
+    return lost;
+}
+void F_52df70_gen(CPU *c);
+void F_52df70(CPU *c) {
+    uint32_t b = c->ecx, i = RD32(b + 0x18), was = RD32(b + 4);
+    int other = in_room && i < 16 && slot[i].human && !slot[i].me;
+    if (other) {
+        WR32(c->esp + 8, 1);
+        if (!slot_gone((int)i)) gone_at[i] = 0;
+        else {
+            double t = diag_now();
+            if (!gone_at[i]) gone_at[i] = t;
+            if (!was && RD32(b + 0x10)) WR32(b + 4, 3);
+            if (t - gone_at[i] > 1) {
+                uint32_t sp = c->esp;
+                int lost = upd_lost(c, (int)i);
+                c->esp = sp; c->ecx = b;
+                if (lost) WR32(c->esp + 12, 1);
+            }
+        }
+    }
+    F_52df70_gen(c);
+    if (other && RD32(b + 4) != was) {
+        static const char *const Q[] = { "ninguém", "uma pessoa", "a IA deste aparelho", "outro aparelho" };
+        uint32_t q = RD32(b + 4);
+        diag("corrida", "a moto de %s agora é pilotada por: %s", slot_name((int)i), q < 4 ? Q[q] : "?");
+    }
+}
+
+/* ---------- resultados de quem saiu ----------
+   0x4e9d20 (thiscall(regras, antes, dt, prova, x, agora)) calcula a cada quadro os
+   resultados de todos a partir dos do quadro anterior e chama 0x4e95c0 para pôr em
+   ordem. agora+4 = ordem de chegada, +0xc = um objeto por piloto: +0x24 posição, +0x1c
+   tempo, +0xb0 melhor volta, +0xc8 tempo final, +0x5c maior combo, +0xdc pontos do
+   Freestyle. A tela final lê daí. Quando alguém sai, os valores dele são guardados e
+   postos de volta a cada quadro. As regras do jogo continuam vendo os valores do bot:
+   eles voltam ao lugar antes da conta seguinte. */
+#define FZ 8
+static const uint8_t FZ_RACE[FZ] = { 0x1c, 0x2c, 0x5c, 0xb0, 0xbc, 0xc8, 0xcc };
+static const uint8_t FZ_STYLE[FZ] = { 0x1c, 0x2c, 0x5c, 0xb0, 0xdc };
+static const uint8_t FZ_RIDE[FZ] = { 0x1c, 0x2c, 0x5c, 0xb0, 0xc8, 0xcc, 0xd0, 0xd4 };
+static struct { int on; uint32_t obj, pos, keep[FZ], bot[FZ]; } fz[16];
+static uint32_t fz_rules, fz_data, fz_prev, fz_kind; static int fz_in;
+static const uint8_t *fz_list(void) { return fz_kind == 1 ? FZ_STYLE : fz_kind == 2 ? FZ_RIDE : FZ_RACE; }
+void F_4e9d20_gen(CPU *c);
+void F_4e9d20(CPU *c) {
+    uint32_t rules = c->ecx, prev = ARG(0), set = ARG(2), r = RD32(set + 0x7c), k = RD32(set + 20 * r);
+    if (rules != fz_rules || k != fz_kind || !in_room || (me_state >= 1 && me_state <= 8)) { memset(fz, 0, sizeof fz); fz_data = 0; }
+    fz_rules = rules; fz_kind = k; fz_prev = prev;
+    if (prev == fz_data) for (int i = 0; i < 16; i++) if (fz[i].on && fz[i].obj == RD32(RD32(prev + 0xc) + 4u * (uint32_t)i))
+        for (int j = 0; j < FZ && fz_list()[j]; j++) WR32(fz[i].obj + fz_list()[j], fz[i].bot[j]);
+    fz_data = 0;
+    c->ecx = rules; fz_in = 1;
+    F_4e9d20_gen(c);
+    fz_in = 0;
+}
+void F_4e95c0_gen(CPU *c);
+void F_4e95c0(CPU *c) {
+    uint32_t n = RD32(c->ecx), d = ARG(1), ord = RD32(d + 4), objs = RD32(d + 0xc); int any = 0;
+    if (!fz_in || !in_room || n > 16) { F_4e95c0_gen(c); return; }
+    const uint8_t *L = fz_list();
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t o = RD32(objs + 4 * i);
+        if (!fz[i].on) {
+            if (!slot[i].human || slot[i].me || !slot_gone((int)i)) continue;
+            fz[i].on = 1; fz[i].pos = RD32(RD32(RD32(fz_prev + 0xc) + 4 * i) + 0x24);
+            if (fz[i].pos >= n) fz[i].pos = n - 1;
+            for (int j = 0; j < FZ && L[j]; j++) fz[i].keep[j] = RD32(o + L[j]);
+            char x[48] = "";
+            if (fz_kind == 1) snprintf(x, sizeof x, ", %d pontos, maior combo %d", (int)RD32(o + 0xdc), (int)RD32(o + 0x5c));
+            diag("corrida", "%s saiu: resultado guardado em %uº, tempo %.2f s, melhor volta %.2f s%s", slot_name((int)i), fz[i].pos + 1, gf(o + 0x1c), gf(o + 0xb0), x);
+        }
+        fz[i].obj = o; any = 1;
+        for (int j = 0; j < FZ && L[j]; j++) { fz[i].bot[j] = RD32(o + L[j]); WR32(o + L[j], fz[i].keep[j]); }
+    }
+    F_4e95c0_gen(c);
+    if (!any) return;
+    fz_data = d;
+    if (fz_kind == 1) return;   /* no Freestyle a posição sai dos pontos guardados */
+    uint32_t was[16], now[16], k = 0;
+    memset(now, 0xff, sizeof now);
+    for (uint32_t p = 0; p < n; p++) was[p] = RD32(ord + 4 * p);
+    for (uint32_t i = 0; i < n; i++) if (fz[i].on) { uint32_t p = fz[i].pos; while (now[p] != ~0u) p = (p + 1) % n; now[p] = i; }
+    for (uint32_t p = 0; p < n; p++) {
+        if (now[p] != ~0u) continue;
+        while (k < n && was[k] < 16 && fz[was[k]].on) k++;
+        if (k < n) now[p] = was[k++];
+    }
+    for (uint32_t p = 0; p < n; p++) if (now[p] < n) { WR32(ord + 4 * p, now[p]); WR32(RD32(objs + 4 * now[p]) + 0x24, p); }
 }
 
 /* ---------- resumo trocado entre os aparelhos ----------
