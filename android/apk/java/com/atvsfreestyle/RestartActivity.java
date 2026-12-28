@@ -10,6 +10,7 @@ import android.os.Looper;
    jogo e abre o app de novo. O driver de vídeo só troca num processo novo. */
 public class RestartActivity extends Activity {
     static void go(Activity a) {
+        Drivers.left(a);
         a.startActivity(new Intent(a, RestartActivity.class).putExtra("pid", android.os.Process.myPid()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
     @Override protected void onCreate(Bundle b) {

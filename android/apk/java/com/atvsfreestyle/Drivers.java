@@ -105,7 +105,7 @@ final class Drivers {
     }
 
     /* ---------- proteção contra driver ruim ----------
-       Antes de abrir o jogo com um driver importado, grava driver_teste (id) e
+       Antes de abrir o jogo, grava driver_teste (id do importado ou "sistema") e
        apaga driver_ok; o jogo grava driver_ok depois de 300 quadros. Se na
        próxima abertura houver driver_teste sem driver_ok, o jogo fechou cedo. */
     static File okFile(Context c) { return new File(c.getFilesDir(), "driver_ok"); }
@@ -115,10 +115,28 @@ final class Drivers {
         if (!t.isFile() || okFile(c).isFile()) return null;
         try { return readAll(t).trim(); } catch (Exception e) { return null; }
     }
-    static void clearTry(Context c) { tryFile(c).delete(); }
+    static void clearTry(Context c) {
+        /* abriu com o driver do sistema: a versão do Vulkan que ele declara não importa mais */
+        try { if (okFile(c).isFile() && readAll(tryFile(c)).trim().equals(SYSTEM)) prefs(c).edit().putBoolean("vulkan_ok", true).apply(); } catch (Exception e) { }
+        tryFile(c).delete();
+    }
+    /* a pessoa saiu do jogo sem ele ter fechado sozinho. Com um driver importado continua
+       valendo como tentativa: um driver ruim pode deixar a tela preta sem fechar o app. */
+    static void left(Context c) { if (active(c) == null) clearTry(c); }
+
+    /* Vulkan que o driver do sistema declara, 0 se não declarar (o jogo precisa do 1.3) */
+    static final int VK_1_3 = 1 << 22 | 3 << 12;
+    static int systemVulkan(Context c) {
+        android.content.pm.FeatureInfo[] l = c.getPackageManager().getSystemAvailableFeatures();
+        if (l != null) for (android.content.pm.FeatureInfo f : l)
+            if (android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name)) return f.version;
+        return 0;
+    }
+    static String vulkanText(int v) { return (v >>> 22) + "." + (v >>> 12 & 0x3FF); }
+    static final String SYSTEM = "sistema";   /* no driver_teste, quando nenhum importado está ligado */
     static void markTry(Context c, Info d) {
         okFile(c).delete();
-        try (OutputStream o = new FileOutputStream(tryFile(c))) { o.write(d.id.getBytes("UTF-8")); } catch (Exception e) { }
+        try (OutputStream o = new FileOutputStream(tryFile(c))) { o.write((d != null ? d.id : SYSTEM).getBytes("UTF-8")); } catch (Exception e) { }
     }
 
     /* ---------- pasta de efeitos (arquivo de efeitos guardados da DXVK) ---------- */
