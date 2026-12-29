@@ -67,7 +67,7 @@ own copy, and all the work on it is done on your device.
 | **Video drivers** | System driver or an imported one, such as Turnip |
 | **Stored effects** | Visual effects that were already built are reused, with fewer stutters |
 | **Saves** | In a folder of yours, outside the app, with nothing erased |
-| **Extras** | Unlock all tracks and events, check for updates, and report problems |
+| **Extras** | Unlock all tracks, events and garage slots, check for updates, and report problems |
 
 ## Where it was tested
 
@@ -416,8 +416,9 @@ Under **Advanced** (everything is off by default):
 - **Steady frame pacing:** tries to keep the same time between frames.
 - **Asynchronous DXVK (gplasync):** reduces stutters when a new effect appears, but
   the effect may show up slightly late.
-- **Unlock all tracks and events:** opens everything to play, **without changing your
-  save**. When you turn it off, your own progress applies again.
+- **Unlock all tracks, events and garage slots:** opens everything to play, **without
+  changing your progress**. When you turn it off, your own progress applies again, and
+  the ATVs you built in the extra slots are kept.
 
 Under **Extras**: check for updates, send logs and report a bug, and credits.
 

@@ -505,8 +505,8 @@ final class SideMenu {
                 sub(Lang.s("DXVK assíncrono (gplasync)", "Asynchronous DXVK (gplasync)"));
                 note(Lang.s("Menos engasgos com efeitos novos, mas eles podem aparecer com atraso.", "Fewer stutters with new effects, but they may show up late."));
                 toggle("dxvk_async", false, null);
-                sub(Lang.s("Liberar todas as pistas e eventos", "Unlock all tracks and events"));
-                note(Lang.s("Abre tudo para jogar. Seu save não muda.", "Opens everything to play. Your save does not change."));
+                sub(Lang.s("Liberar pistas, eventos e vagas da garagem", "Unlock all tracks, events and garage slots"));
+                note(Lang.s("Abre tudo para jogar. Seu progresso não muda, e os quadriciclos que você montar ficam.", "Opens everything to play. Your progress does not change, and the ATVs you build are kept."));
                 toggle("liberar_tudo", false, null);
                 break;
             case "extras":
