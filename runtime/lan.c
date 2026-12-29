@@ -17,6 +17,7 @@
 #include "rt.h"
 #include "diag.h"
 #include "lan.h"
+#include "telas.h"
 
 #define NET_PTR 0x8f315cu     /* cATVNetManager */
 #define SETUP   0x91bbb8u     /* preparação da prova (veja FR_G em overrides.c) */
@@ -25,12 +26,6 @@ int rt_texts_on(void);
 static float gf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
 static uint32_t call0(CPU *c, uint32_t fn, uint32_t ecx) { c->ecx = ecx; return rt_guest_call(c, fn, 0, NULL); }
 static uint32_t call1(CPU *c, uint32_t fn, uint32_t ecx, uint32_t a) { c->ecx = ecx; return rt_guest_call(c, fn, 1, &a); }
-static uint32_t scratch(void) {   /* 0: iterador; 0x70: referência; 0x80 em diante: conversa com as telas (movie_call) */
-    static uint32_t p;
-    if (!p) { p = rt_malloc(0x180); memset(M + p, 0, 0x180); }
-    return p;
-}
-
 /* ---------- jogadores da sala ---------- */
 #define MAXP 16
 typedef struct { uint32_t st; char name[20]; int state, me, host, miss, gone, col; } Pl;
@@ -228,18 +223,6 @@ static void colors_set(int running) {
         pl[i].col = k; used |= 1u << k;
     }
 }
-/* funções das telas Flash: vt+0x48 do filme (nome, resultado, valores, quantos);
-   cada valor tem 16 bytes: tipo (3 = número, 4 = texto) e o conteúdo em +8 */
-static void val_num(uint32_t v, double d) { memset(M + v, 0, 16); WR32(v, 3); memcpy(M + v + 8, &d, 8); }
-static void val_str(uint32_t v, uint32_t s) { memset(M + v, 0, 16); WR32(v, 4); WR32(v + 8, s); }
-static double movie_call(CPU *c, uint32_t mv, const char *fn, uint32_t vals, uint32_t n) {
-    uint32_t s = scratch(), a[4] = { s + 0x100, s + 0x80, vals, n };
-    snprintf((char *)M + s + 0x100, 0x60, "_root.theController_mc.%s", fn);
-    memset(M + s + 0x80, 0, 16); WR32(s + 0x80, 0x14);
-    c->ecx = mv; rt_guest_call(c, RD32(RD32(mv) + 0x48), 4, a);
-    double d; memcpy(&d, M + s + 0x88, 8); return d;
-}
-
 /* 0x4d8220 (thiscall(lobby)): monta as barras dos jogadores. Barra i em +0x88 + 100*i:
    estação, nome (+4) e pontos (+0x4c); a escolhida (+0x6d8) conta a partir de 1.
    Aqui cada barra ocupada vai para o quadro da cor do jogador, que patch_lobby
@@ -305,6 +288,7 @@ extern int g_create_row;
 void F_4d4de0_gen(CPU *c);
 void F_4d4de0(CPU *c) {
     uint32_t o = c->ecx;
+    if (sl_open(c)) return;       /* a mesma tela serve ao modo Sem Limites (semlimites.c) */
     F_4d4de0_gen(c);
     if (!g_create_row) return;
     names_file(0);
@@ -314,6 +298,7 @@ void F_4d4de0(CPU *c) {
 }
 void F_4d5040_gen(CPU *c);
 void F_4d5040(CPU *c) {
+    if (sl_close(c)) return;
     CPU keep = *c; uint32_t h = RD32(c->ecx + 8), mv = h ? RD32(h + 4) : 0, s = scratch();
     if (mv && g_create_row) { val_num(s + 0x90, CREATE_ROW); names_choose(movie_call(c, mv, "GetItemValue", s + 0x90, 1) != 0); }
     *c = keep;

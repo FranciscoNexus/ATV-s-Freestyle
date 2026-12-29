@@ -233,44 +233,6 @@ void F_4ca5a0(CPU *c) {
     F_4ca5a0_gen(c);
 }
 
-/* ---------- Freeride no menu principal, sem online ----------
-   O jogo só oferece o Freeride dentro de uma sala online, mas a lógica da prova
-   (cPlayerFreerideLogic) é local. O item do menu (gfxpatch.c) manda SetPlayModeMM
-   com "FreerideMode": o jogo recebe "SinglePlayer" (evento único), a prova vira
-   Freeride com um piloto só, como no Contra o relógio, e a tela de tipo de evento
-   (0x15) é pulada: do menu (0x10) vai à lista de pistas (0x24), e dela volta ao menu.
-   G = 0x91bbb8 (preparação da prova): +0 tipo (2 = Freeride), +4 variação,
-   +0x80 modo (3, 4 e 5 = online), +0x84 classe, +0x88 número de pilotos. */
-#define FR_G 0x91bbb8u
-static int fr_on, fr_menu;   /* escolhido no menu; dentro do comando do menu */
-void F_4ca730_gen(CPU *c);
-void F_4ca730(CPU *c) {   /* thiscall(?, comando, ?, argumento) do menu principal; comando 0 = SetPlayModeMM */
-    const uint32_t E = c->esp, arg = RD32(E + 16);
-    if (RD32(E + 8) || !arg) { F_4ca730_gen(c); return; }
-    fr_on = !strcmp((const char *)M + arg, "FreerideMode");
-    if (!fr_on) { F_4ca730_gen(c); return; }
-    WR32(E + 16, 0x82ce08);   /* "SinglePlayer" */
-    fr_menu = 1;
-    F_4ca730_gen(c);
-    fr_menu = 0;
-    WR32(FR_G, 2); WR32(FR_G + 4, 0); WR32(FR_G + 0x84, 2); WR32(FR_G + 0x88, 1);
-    diag("estado", "Freeride pelo menu principal (sem online)");
-}
-void F_4f9f30_gen(CPU *c);
-void F_4f9f30(CPU *c) {   /* thiscall(tela): abre uma tela do menu */
-    if (fr_on && RD32(c->esp + 4) == 0x15) WR32(c->esp + 4, fr_menu ? 0x24 : 0x10);
-    F_4f9f30_gen(c);
-}
-/* 0x4e7a80: a cada quadro do Freeride, troca o dano/pontos do piloto com a sessão de
-   rede. Sem sala não há sessão (o ponteiro é nulo): responde "nada recebido". */
-void F_4e7a80_gen(CPU *c);
-void F_4e7a80(CPU *c) {
-    const uint32_t m = RD32(FR_G + 0x80);
-    if (m >= 3 && m <= 5) { F_4e7a80_gen(c); return; }
-    WR8(RD32(c->esp + 20), 0);
-    c->esp += 4 + 0x18;
-}
-
 /* 0x7485b0 (cdecl(lista, tipo, ms)): pergunta à rede local quem tem partida aberta e
    espera ms parado. O jogo espera 1 s; num celular a resposta pode chegar depois
    disso, porque o Wi-Fi dorme entre um pacote e outro. net.c repete a pergunta. */
@@ -278,30 +240,6 @@ void F_7485b0_gen(CPU *c);
 void F_7485b0(CPU *c) {
     if (RD32(c->esp + 12) < 2000) WR32(c->esp + 12, 2000);
     F_7485b0_gen(c);
-}
-
-/* 0x4e51e0 (thiscall(entrada, saída), uma vez por quadro e piloto): decide quedas e
-   voltas à pista. No Freeride do menu dá para explorar o mapa: os avisos de "saiu do
-   caminho" chegam apagados, como faz a opção QA_DisableRespots dos criadores do jogo.
-   Entrada: +0 posição (y para cima), +0x4c tempo do quadro, +0x9c progresso negativo,
-   +0x9d nó da pista, +0x9e material do chão, +0x9f e +0xa0 caixa de volta, +0xa3 fora da
-   pista (encurta o tempo de "preso"), +0xc0 e +0xc4 tempo na contramão. Continuam:
-   tombos, batidas, "Voltar à pista" (+0xa1) e a volta de quem fica preso. Quem passar
-   direto pelo chão e cair sem parar volta à pista (+0x9c, que nunca derruba). */
-void F_4e51e0_gen(CPU *c);
-void F_4e51e0(CPU *c) {
-    static float ly, t;
-    if (fr_on && RD32(FR_G) == 2 && !RD32(FR_G + 0x80)) {
-        const uint32_t in = RD32(c->esp + 4);
-        const float h = ldf(in + 4), dt = ldf(in + 0x4c);
-        t = dt > 0 && (ly - h) > 25 * dt && (ly - h) < 200 * dt ? t + dt : 0;
-        ly = h;
-        WR8(in + 0x9c, t > 5);
-        WR32(in + 0x9d, 0);   /* 0x9d a 0xa0 */
-        WR8(in + 0xa3, 0);
-        stf(in + 0xc0, 0); stf(in + 0xc4, 0);
-    }
-    F_4e51e0_gen(c);
 }
 
 /* 0x646750: o jogo usa WMI para listar os controles XInput (VID/PID) e marcar
@@ -418,6 +356,7 @@ void rt_race_hold(int on) {
     if (on) { if (g_race_hold < 0) g_race_hold = race_live(); }
     else { if (g_race_hold == 1) g_race_t = mono(); g_race_hold = -1; }
 }
+int rt_race_last(void) { return g_race_st; }   /* o último estado, mesmo com o jogo pausado */
 int rt_race_state_raw(void) { return race_live() ? g_race_st : -1; }
 /* vídeo que pode ser pulado na tela agora: 1 = apresentação da pista (corrida
    no estado 1 com um vídeo aberto), 2 = vídeo com narração e legenda (os do
@@ -501,7 +440,7 @@ int rt_photo_state(void) {
 int rt_photo_on(void) { return g_ph_want || (g_ph_on && mono() - g_ph_t < 1.5); }
 
 /* altura do terreno em (x, z): o mesmo caminho do reposicionamento na pista (0x411d20) */
-static int ph_ground(CPU *c, uint32_t game, float x, float z, float *y) {
+int rt_ground(CPU *c, uint32_t game, float x, float z, float *y) {
     static uint32_t cell;
     uint32_t w = RD32(game + 0x68), ter = w >= 0x10000 ? RD32(w + 0x1c) : 0;
     if (ter < 0x10000) return 0;
@@ -548,7 +487,7 @@ static void ph_pose(float az, float el, float pos[3], float row[3][3]) {
 static int ph_clear(CPU *c, uint32_t game, float el) {
     float p[3], y;
     ph_pose(ph.az, el, p, NULL);
-    return !ph_ground(c, game, p[0], p[2], &y) || p[1] >= y + PH_CLEAR;
+    return !rt_ground(c, game, p[0], p[2], &y) || p[1] >= y + PH_CLEAR;
 }
 static void ph_turn(CPU *c, uint32_t game) {
     int dx = __atomic_exchange_n(&g_ph_dx, 0, __ATOMIC_RELAXED), dy = __atomic_exchange_n(&g_ph_dy, 0, __ATOMIC_RELAXED);
@@ -605,8 +544,9 @@ static void ph_end(CPU *c) {
     diag("foto", "modo foto desligado; giro %.0f graus, elevação %.0f graus, câmera a %.1f do piloto", ph.az * 57.29578f, ph.el * 57.29578f, ph.dist * ph.z);
 }
 void F_411970_gen(CPU *c);
+uint32_t rt_race_obj;   /* a corrida em andamento, a cada quadro; +4 = o objeto com a pista e os pilotos */
 void F_411970(CPU *c) {
-    uint32_t race = c->ecx;
+    uint32_t race = rt_race_obj = c->ecx;
     if (g_ph_want || g_ph_on) {
         if (g_ph_on && race != ph.race) { WR8(HUD_HIDE, 0); g_ph_on = g_ph_want = 0; }   /* outra corrida */
         else if (g_ph_on && !g_ph_want) ph_end(c);

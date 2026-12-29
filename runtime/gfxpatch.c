@@ -297,6 +297,7 @@ static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
     while (p < end) {
         int op = b[p]; size_t l = 1;
         if (op >= 0x80) { if (p + 3 > end) break; l = 3 + (b[p + 1] | b[p + 2] << 8); }
+        if (p + l > end) break;   /* arquivo estragado */
         if (n == cap) { cap = cap * 2 + 256; a = realloc(a, cap * sizeof *a); }
         a[n++] = (Act){ p, l, op };
         p += l;
@@ -326,15 +327,15 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, int pt, Buf *out) {
         if (a[i].op != 0x96 || a[i].len != 14 || q[3] != 8 || q[5] != 6 || q[4] >= np || strcmp(pool[q[4]], "AllowQAMenu")) continue;
         q[8] = 0xF0; q[9] = 0x3F; break;   /* 1.0 */
     }
-    /* 2) os textos do item online, na tabela de constantes, viram os do Freeride */
+    /* 2) os textos do item online, na tabela de constantes, viram os do modo Sem Limites */
     Buf cp = {0}; int txt = 0, ci = -1;
     for (int i = 0; i < n && ci < 0; i++) if (a[i].op == 0x88) ci = i;
     if (ci >= 0) {
         b16(&cp, np);
         for (int k = 0; k < np; k++) {
             const char *s = pool[k];
-            if (!strcmp(s, "TEXT_ONLINE_PLAY")) { s = "TEXT_FREERIDE"; txt++; }
-            else if (!strcmp(s, "TEXT_HELP_ONLINE_PLAY")) { s = "TEXT_HELP_FREERIDE"; txt++; }
+            if (!strcmp(s, "TEXT_ONLINE_PLAY")) { s = pt ? "$Sem Limites" : "$No Limits"; txt++; }
+            else if (!strcmp(s, "TEXT_HELP_ONLINE_PLAY")) { s = pt ? "$Ande por onde quiser, dentro e fora da pista, sem limites." : "$Ride anywhere you want, on and off the track, with no limits."; txt++; }
             else if (!pt && !strcmp(s, "TEXT_LAN_PLAY")) s = "$Local Multiplayer";   /* em português o nome vem de textos/pt.tsv */
             bput(&cp, s, strlen(s) + 1);
         }
@@ -537,6 +538,59 @@ static void names_item(Buf *o, int pt, int create) {
     push_str(&a, "EnumBar"); push_int(&a, 10); act_push(o, &a); b8(o, 0x42);
     free(a.b);
 }
+/* Sem Limites: a tela de criar sala com outra lista. Três funções novas na linha do
+   tempo principal, chamadas por F_4f9600 (semlimites.c) antes de a tela aparecer:
+   NoLimits monta a lista do modo, LanOptions devolve a da sala, e StartNL é o botão A
+   das linhas (vai às pistas; os outros botões seguem o caminho normal). */
+static void func(Buf *o, const char *name, const char *arg, const Buf *code) {   /* nome = function (arg) { code } */
+    Buf a = {0}; push_str(&a, name); act_push(o, &a);
+    b8(&a, 0); b16(&a, arg ? 1 : 0); if (arg) bput(&a, arg, strlen(arg) + 1);
+    b16(&a, code->n); b8(o, 0x9b); b16(o, a.n); bput(o, a.b, a.n); free(a.b);
+    bput(o, code->b, code->n); b8(o, 0x1d);
+}
+static void call_ctl(Buf *o, Buf *a, const char *fn) {   /* theController_mc.fn(o que está na pilha) */
+    push_str(a, "_root"); act_push(o, a); b8(o, 0x1c); push_str(a, "theController_mc"); act_push(o, a); b8(o, 0x4e);
+    push_str(a, fn); act_push(o, a); b8(o, 0x52); b8(o, 0x17);
+}
+static void nl_row(Buf *o, const char *title, const char *help, const char *const *val, int n) {
+    Buf a = {0};
+    for (int i = n - 1; i >= 0; i--) push_str(&a, val[i]);
+    push_int(&a, n); push_str(&a, "SetCustomOptions"); act_push(o, &a); b8(o, 0x1c);
+    b8(&a, 2); push_str(&a, "StartNL"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "AB"); act_push(o, &a); b8(o, 0x4e);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "LR"); act_push(o, &a); b8(o, 0x4e); b8(o, 0x47);
+    push_str(&a, help); push_str(&a, title); push_str(&a, "EnumBar"); push_int(&a, 8 + n); act_push(o, &a); b8(o, 0x42);
+    free(a.b);
+}
+static void no_limits(Buf *o, int pt) {
+    static const char *const BAR[2][2] = { { "$Normal", "$Full" }, { "$Normal", "$Cheio" } };
+    const char *dur[10]; char mt[9][12]; static const int M[9] = { 3, 4, 5, 6, 7, 8, 9, 10, 15 };
+    for (int i = 0; i < 9; i++) { snprintf(mt[i], sizeof mt[i], "$%d min", M[i]); dur[i] = mt[i]; }
+    dur[9] = pt ? "$Sem Limites" : "$No Limits";
+    Buf f = {0}, a = {0};
+    push_str(&a, "zSelect"); act_push(&f, &a); b8(&f, 0x1c); b8(&f, 0x12);       /* if (!zSelect) return false; */
+    static const char GO[] = "FSCommand:LayerGosub\0trackselect";
+    b8(&f, 0x9d); b16(&f, 2); b16(&f, 3 + sizeof GO + 6);
+    b8(&f, 0x83); b16(&f, sizeof GO); bput(&f, GO, sizeof GO);
+    static const char *const RST[2][2] = { { "$Yes", "$No" }, { "$Sim", "$Não" } };
+    for (int r = 1; r >= 0; r--) { b8(&a, 5); b8(&a, r); act_push(&f, &a); b8(&f, 0x3e); }
+    func(o, "StartNL", "zSelect", &f); f.n = 0;
+    nl_row(&f, pt ? "$Restauração automática" : "$Automatic Reset",
+        pt ? "$Não: depois de uma queda, o piloto volta andando para o ATV, sem restaurar." : "$No: after a crash, the rider walks back to the ATV instead of being reset.", RST[pt != 0], 2);
+    nl_row(&f, pt ? "$Barra de Adrenalina" : "$Thrill Bar",
+        pt ? "$Cheio: nitro infinito, com a manobra especial sempre pronta." : "$Full: unlimited boost, with the special trick always ready.", BAR[pt != 0], 2);
+    nl_row(&f, pt ? "$Duração" : "$Duration",
+        pt ? "$Escolha a duração do evento. Ao sair antes do fim, o placar final também aparece." : "$Choose how long the event lasts. If you leave early, the final results still appear.", dur, 10);
+    push_int(&a, 3); act_push(&f, &a); b8(&f, 0x42);                              /* [linha, linha, linha] */
+    push_str(&a, "nlList"); act_push(&f, &a); b8(&f, 0x4d); b8(&f, 0x1d);         /* nlList = lista */
+    push_int(&a, 3); push_str(&a, "nlList"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
+    push_str(&a, pt ? "$Sem Limites" : "$No Limits"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
+    func(o, "NoLimits", NULL, &f); f.n = 0;
+    push_int(&a, 4); push_str(&a, "OptionSet1"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
+    push_str(&a, "TEXT_SESSION_SETUP"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
+    func(o, "LanOptions", NULL, &f);
+    free(f.b); free(a.b);
+}
 /* tamanho de um valor de uma ação "push"; em s, o texto dele, se for texto */
 static size_t push_val(const uint8_t *b, size_t p, size_t end, char **pool, int np, const char **s) {
     *s = NULL;
@@ -589,12 +643,81 @@ static int patch_options(const uint8_t *in, size_t n, int pt, int create, Buf *o
                     else if (open && q + 5 == e && i + 1 < na && a[i + 1].op == 0x42) { b[q + 1]++; sizes++; open = 0; }
                 }
             }
+            if (!a[i].op && create) no_limits(&body, pt);
             bput(&body, b + p, e - p);
         }
         if (end < t.len) bput(&body, b + end, t.len - end);
         btag(out, 12, &body); free(body.b); free(a); free(b);
     }
     if (lists != want || sizes != want || uses != want) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+static size_t swf_hdr(const uint8_t *in, size_t n);
+/* ---------- EventSelect.gfx: a explicação do 4o cartão (Freeride) ----------
+   O texto do rodapé era fixo, o das salas. Passa a vir da variável frHlp, que
+   F_4f9600 (semlimites.c) preenche: a sala continua com o dela e o Treino ganha o seu. */
+int g_event_help;
+static int patch_event(const uint8_t *in, size_t n, Buf *out) {
+    static const char OLD[] = "\x83\x29\0FSCommand:PB_HelpText\0TEXT_HELP_FREERIDE";
+    Buf a = {0}, o = {0};
+    push_str(&a, "FSCommand:PB_HelpText"); push_str(&a, "_root.frHlp"); act_push(&o, &a); b8(&o, 0x1c); b8(&o, 0x9a); b16(&o, 1); b8(&o, 0);
+    bput(out, in, n);
+    uint8_t *q = n > 30 && !memcmp(in, "GFX", 3) && o.n == sizeof OLD ? memmem(out->b, n, OLD, sizeof OLD) : NULL;
+    int ok = q && !memmem(q + 1, out->b + n - q - 1, OLD, sizeof OLD);
+    if (ok) memcpy(q, o.b, o.n);   /* mesmo tamanho: nenhum salto muda */
+    free(a.b); free(o.b);
+    return ok;
+}
+
+/* ---------- FreerideResults.gfx: placar de um piloto só ----------
+   Cada quadro do placar (nitro, pontos, dano, tempo) tem duas linhas; sozinho na pista
+   a segunda ficava com o traço. Uma máscara na profundidade 1 corta o quadro abaixo da
+   primeira linha, menos na ponta esquerda, onde fica a faixa com o nome do quadro. */
+#define MASK_ID 0x7002
+static int patch_results(const uint8_t *in, size_t n, Buf *out) {
+    if (n < 30 || memcmp(in, "GFX", 3)) return 0;
+    size_t hdr = swf_hdr(in, n); if (!hdr || hdr >= n) return 0;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int done = 0;
+    while (next_tag(&t)) {
+        const uint8_t *b = in + t.body;
+        if (t.code == 39 && !done && t.len > 40 && memmem(b, t.len, "row2_col1_text", 15) && memmem(b, t.len, "large_floral_mc", 16)) {
+            Tag q = { in, t.body + 4, t.body + t.len }; Buf s = {0}, x = {0}; int d1 = 0, d2 = 0, frame = 1;
+            bput(&s, b, 4);
+            while (next_tag(&q)) {
+                const uint8_t *c = in + q.body; int d = q.code == 26 && q.len > 5 ? c[1] | c[2] << 8 : 0;
+                if (q.code == 1) frame++;
+                if (d == 1 || d == 2) {
+                    if (frame != 1 || (c[0] & 1)) { d1 = -9; break; }
+                    if (d == 1) { b8(&x, 0x42); b16(&x, 1); b16(&x, MASK_ID); b16(&x, 60); btag(&s, 26, &x); x.n = 0; d1++; } else d2++;
+                    bput(&x, c, q.len); x.b[1] = d + 1; btag(&s, 26, &x); x.n = 0; continue;
+                }
+                if (d == 3) { d1 = -9; break; }
+                bput(&s, in + q.hdr, q.pos - q.hdr);
+                if (!q.code) break;
+            }
+            if (d1 == 1 && d2 == 1) {
+                static const int P[6][2] = { { -490, -212 }, { 492, -212 }, { 492, -160 }, { -248, -160 }, { -248, -110 }, { -490, -110 } };
+                BW w = { &x, 0, 0 };
+                b16(&x, MASK_ID);
+                bw(&w, 15, 5); bw(&w, -490 * 20, 15); bw(&w, 492 * 20, 15); bw(&w, -212 * 20, 15); bw(&w, -110 * 20, 15); bwflush(&w);
+                b8(&x, 1); b8(&x, 0); b32(&x, 0xffffffff); b8(&x, 0);
+                bw(&w, 4, 4); bw(&w, 0, 4);
+                bedge(&w, P[0][0] * 20, P[0][1] * 20, 0, 1);
+                for (int i = 0; i < 6; i++) bseg(&w, (P[(i + 1) % 6][0] - P[i][0]) * 20, (P[(i + 1) % 6][1] - P[i][1]) * 20);
+                bw(&w, 0, 6); bwflush(&w);
+                btag(out, 32, &x); btag(out, 39, &s); done = 1;
+            }
+            free(s.b); free(x.b);
+            if (done) continue;
+            return 0;
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (!done) return 0;
     uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
     return 1;
 }
@@ -1070,6 +1193,9 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (!strcasecmp(base, "LobbyOptions.gfx")) which = 8;
     if (!strcasecmp(base, "CreateMatch.gfx")) which = 9;
     if (!strcasecmp(base, "RecordsTable.gfx")) which = 10;
+    int rt_solo_results(void);   /* semlimites.c */
+    if (!strcasecmp(base, "FreerideResults.gfx") && rt_solo_results()) which = 11;   /* na sala fica o original */
+    if (!strcasecmp(base, "EventSelect.gfx")) which = 12;
     size_t bl = strlen(base);
     if (!strcasecmp(base, "ENGLISH_WIN32.dct")) g_skip_gap = 1;
     int rt_texts_on(void);
@@ -1092,13 +1218,14 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v14_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v15_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
         if (which == 7) g_lobby_bars = 1;
         if (which == 8) g_names_row = 1;
         if (which == 9) g_create_row = 1;
+        if (which == 12) g_event_help = 1;
         snprintf(out, n, "%s", dst); return 1;
     }
     FILE *f = fopen(src, "rb"); if (!f) return 0;
@@ -1121,6 +1248,8 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (got == (size_t)ss.st_size && which == 7) ok = patch_lobby(in, got, &o);
     if (got == (size_t)ss.st_size && (which == 8 || which == 9)) ok = patch_options(in, got, pt, which == 9, &o);
     if (got == (size_t)ss.st_size && which == 10) ok = patch_records(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 11) ok = patch_results(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 12) ok = patch_event(in, got, &o);
     if (which >= 7) diag("telas", "%s: %s", base, ok ? "ajustada" : "arquivo diferente do esperado, fica o original");
     free(in);
     if (ok) {
@@ -1133,6 +1262,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (which == 7) g_lobby_bars = ok;
     if (which == 8) g_names_row = ok;
     if (which == 9) g_create_row = ok;
+    if (which == 12) g_event_help = ok;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
     return ok;
 }

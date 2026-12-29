@@ -66,6 +66,7 @@ HOT void bit_set(uint32_t p, uint32_t i) { uint32_t a = p + 0x1c + 4 * (i >> 5);
 
 /* 0x72cd90 (thiscall, 7 argumentos): a pose de uma animação num instante. Para
    cada osso: duas amostras vizinhas da rotação e da posição, misturadas. */
+extern int rt_walk_on; void rt_walk_pose(uint32_t pose);
 void F_72cd90(CPU *c) {
     const uint32_t E = c->esp, T = c->ecx, trk = RD32(E + 4), n = RD32(E + 12), ids = RD32(E + 16), fr = RD32(E + 20), pose = RD32(E + 28);
     const double t = LF(E + 24);
@@ -93,6 +94,7 @@ void F_72cd90(CPU *c) {
         CP(RD32(r + 4) + b * 16, q, 4);
         bit_set(pose, b);
     }
+    if (rt_walk_on) rt_walk_pose(pose);   /* piloto a pé (andar.h) */
     c->esp = E + 4 + 0x1c;
 }
 
