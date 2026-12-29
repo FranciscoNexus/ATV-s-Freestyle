@@ -2,10 +2,11 @@
    caminha até o quadriciclo e sobe nele. (parte de semlimites.c)
 
    O jogo já faz o piloto se levantar: 0x540270 simula o boneco e, quando ele para,
-   toca uma das animações GETUP e o deixa em pé. Isso quase nunca aparecia, porque a volta à pista
-   vem antes. Aqui a volta espera (walk_bail). Enquanto ele cai, a câmera filma só o
-   piloto (walk_cam) e o quadriciclo é levado para trás dela; quando ele começa a se
-   levantar, o quadriciclo é posto a poucos metros, ainda atrás da câmera (walk_near).
+   toca uma das animações GETUP (levanta e se limpa) e o deixa em pé. Isso quase nunca aparecia, porque
+   a volta à pista vem antes. Aqui a volta espera (walk_bail). Enquanto isso o quadriciclo segue
+   capotando, e a câmera mostra os dois (rt_walk_cam). Quando a animação termina, no mesmo quadro em
+   que ele começa a andar, o quadriciclo é posto em pé atrás da câmera (walk_place).
+   Só o acelerador, apertado de novo depois da queda, corta tudo isso: tela da volta, e na pista.
    Não existe animação de andar: os passos são feitos em cima da pose em pé
    (rt_walk_pose), girando coxa, canela, pé e braços em volta do eixo do quadril, e o
    boneco é levado até o lado do quadriciclo (F_540270). Para subir vale a animação do próprio
@@ -16,12 +17,13 @@ enum { B_ROOT = 2, B_BACK = 3, B_CHEST = 4, B_HEAD = 6, B_ARM_L = 12, B_FARM_L =
 enum { W_NONE, W_DOWN, W_WALK, W_TURN, W_MOUNT, W_END, W_DONE };   /* W_END = montado; W_DONE = o jogo recoloca */
 static struct {
     int on, st, lost, bike_ok, up, moved;   /* up = a pose deste quadro está em pé; moved = já saiu andando */
-    float t, tup, dt;                    /* desde a queda; seguido em pé */
+    float t, tup, tot, dt;               /* desde a queda; parado em pé, já limpo; desde que começou a se levantar */
     float bike[3], bdir[3];              /* o quadriciclo agora */
     float p[3], yaw0[2], yaw[2];         /* quadril no mundo; direção (x, z) para onde ele olha */
     float face[2], root[3];              /* na pose: para onde olha, e onde fica o quadril */
     float ph, k, v;                      /* passo, força do passo (0 a 1), velocidade */
-    int far, gu, near;                   /* quadriciclo já tirado de cena; começou a se levantar; já posto perto */
+    int gu, busy, ready, near, hold;           /* começou a se levantar; a animação disso ainda não acabou; acabou; quadriciclo já em pé */
+    int gas, cut;                        /* acelerador já solto depois da queda; apertado: volta à pista */
     float rg[3], cdt; int seen;          /* o corpo na queda; tempo para a câmera */
     uint32_t clip;                       /* uma animação do piloto, para achar a de subir do mesmo personagem */
     int put; float pp[3], pd[3];         /* pedido: pôr o quadriciclo em pp, virado para pd */
@@ -184,14 +186,19 @@ static void pose_to_bike(uint32_t pose) {
     stf(f.q + 16 * B_ROOT, n.x); stf(f.q + 16 * B_ROOT + 4, n.y); stf(f.q + 16 * B_ROOT + 8, n.z); stf(f.q + 16 * B_ROOT + 12, n.w);
 }
 /* 0x7228d0 (cdecl; animação, segundo, ?, quantos ossos, lista de ossos, pose): a pose de
-   uma animação, por 0x72cd90. Subindo, a pose em pé dá lugar à da animação de subir. */
+   uma animação, por 0x72cd90 ou, sem a lista de ossos, por 0x72cee0. Subindo, a pose em pé dá lugar à da animação de subir. */
 void F_7228d0_gen(CPU *c);
 void F_7228d0(CPU *c) {
     const uint32_t E = c->esp, clip = RD32(E + 4), n = RD32(E + 16), pose = RD32(E + 24);
-    if (!(rt_walk_on || mnt.on) || !n) { F_7228d0_gen(c); return; }
-    if (rt_walk_on && RD32(clip + 0x18) == 70 && !pose_mute) walk.clip = clip;
+    if (!(rt_walk_on || mnt.on)) { F_7228d0_gen(c); return; }
+    if (rt_walk_on && RD32(clip + 0x18) == 70 && !pose_mute) {
+        walk.clip = clip;
+        const float at = ldf(E + 8), len = ldf(clip + 4);      /* as de levantar são as únicas compridas nessa hora: 4,5 a 5,2 s */
+        if (len > 4 && len < 6 && at > 0 && at < len - .12f) walk.busy = 1;
+    }
     pose_up = 0;
     F_7228d0_gen(c);
+    if (!n && rt_walk_on) rt_walk_pose(pose);   /* sem lista de ossos (todos, como em pé), o jogo usa 0x72cee0 e não passa por 0x72cd90 */
     if (!mnt.on || pose_mute || mnt.w <= 0 || !full_pose(pose) || (mnt.conv && !pose_up) || llabs((int64_t)clip - mnt.clip) > 16 << 20) return;
     if (mnt.conv) pose_to_bike(pose);
     float P[B_MAX][3]; Qt Q[B_MAX];
@@ -243,17 +250,23 @@ void F_411ff0(CPU *c) {
 }
 static float ride_pos[3];   /* onde está o quadriciclo do piloto do aparelho */
 static float cam_az;   /* de que lado do piloto a câmera está: (sen, cos) = (x, z) */
-/* procura um lugar plano a `d` metros do piloto, atrás da câmera, e leva o quadriciclo para lá */
-static int walk_place(CPU *c, float d, float spread) {
+/* quanto o chão sobe ou desce a 1 m de (x, z); < 0 = sem chão */
+static float walk_slope(CPU *c, float x, float z, float *y) {
+    float s = 0, h;
+    if (!walk_ground(c, x, z, y)) return -1;
+    for (int j = 0; j < 4; j++) { if (!walk_ground(c, x + (j == 0) - (j == 1), z + (j == 2) - (j == 3), &h)) return -1; s = fmaxf(s, fabsf(h - *y)); }
+    return s;
+}
+/* procura um lugar plano a partir de `d` metros do piloto, atrás da câmera, e leva o quadriciclo para lá.
+   Numa ladeira procura mais longe e, por fim, em toda a volta. 0 = nenhum lugar onde ele pare em pé. */
+static int walk_place(CPU *c, float d) {
     float best = 1e9f, y0 = walk.rg[1];
     walk_ground(c, walk.rg[0], walk.rg[2], &y0);
-    for (int k = 0; k < 10; k++) {
-        const float a = cam_az + spread * ((k % 5 + 1) / 2) * (k & 1 ? 1 : -1), D = k < 5 ? d : d * 1.3f, x = walk.rg[0] + sinf(a) * D, z = walk.rg[2] + cosf(a) * D;
-        float y, s = 0; if (!walk_ground(c, x, z, &y)) continue;
-        int ok = 1;
-        for (int j = 0; j < 4 && ok; j++) { float h; ok = walk_ground(c, x + (j == 0) - (j == 1), z + (j == 2) - (j == 3), &h); s = fmaxf(s, fabsf(h - y)); }
-        if (!ok) continue;
-        const float v = fabsf(y - y0) + 2 * s + .15f * (k % 5) + (k < 5 ? 0 : .5f);
+    for (int k = 0; k < 4 * 17 && !(best < 1.2f && k % 17 == 0); k++) {
+        const int j = k % 17; const float a = cam_az + .37f * ((j + 1) / 2) * (j & 1 ? 1 : -1), D = d + 2.5f * (k / 17), x = walk.rg[0] + sinf(a) * D, z = walk.rg[2] + cosf(a) * D;
+        float y; const float s = walk_slope(c, x, z, &y);
+        if (s < 0 || s > .7f || fabsf(y - y0) > .8f * D) continue;
+        const float v = .3f * fabsf(y - y0) + 2 * s + .12f * j + (j > 6 ? 1 : 0) + .4f * (k / 17);
         if (v < best) { best = v; walk.pp[0] = x; walk.pp[1] = y; walk.pp[2] = z; }
     }
     if (best > 1e8f) return 0;
@@ -266,11 +279,7 @@ static int walk_place(CPU *c, float d, float spread) {
     walk.put = 1;
     return 1;
 }
-/* o quadriciclo aparece na imagem? (a câmera olha do lado cam_az para o piloto) */
-static int bike_seen(void) {
-    const float s = sinf(cam_az), k = cosf(cam_az), x = walk.rg[0] + s * 3.4f - walk.bike[0], z = walk.rg[2] + k * 3.4f - walk.bike[2];
-    return x * s + z * k > .6f * sqrtf(x * x + z * z) - 1;
-}
+static float cam_far;   /* a que distância do piloto a câmera está, na horizontal */
 /* a cada quadro do piloto, antes de o jogo decidir (F_4e51e0). 1 = ele já está montado: acabou a queda */
 static int walk_bail(CPU *c, uint32_t in, uint32_t out, uint32_t o, float dt) {
     const uint32_t why = RD32(out);
@@ -284,20 +293,25 @@ static int walk_bail(CPU *c, uint32_t in, uint32_t out, uint32_t o, float dt) {
     const float x = ldf(in + 0x30), z = ldf(in + 0x38), n = sqrtf(x * x + z * z);
     if (n > .3f) { walk.bdir[0] = x / n; walk.bdir[2] = z / n; } else if (!walk.bike_ok) memcpy(walk.bdir, ride_dir, 12);
     walk.bdir[1] = 0; walk.bike_ok = 1;
-    if (RD8(in + 0x9c)) walk.lost = 1;                                   /* o quadriciclo caiu do mapa */
-    /* No primeiro meio segundo o jogo ainda prende o boneco ao quadriciclo: antes disso ele não pode ser levado */
-    if (walk.st == W_DOWN && walk.seen && !walk.lost) {
-        if (!walk.near && walk.gu) {
-            walk.near = walk.far = 1;
-            if (walk_place(c, 4.6f, .35f)) diag("corrida", "quadriciclo posto a %.1f m do piloto", hypotf(walk.pp[0] - walk.rg[0], walk.pp[2] - walk.rg[2]));
-        } else if (!walk.far && walk.t > .6f && (!bike_seen() || walk.t > .9f)) { walk.far = 1; walk_place(c, 9, .5f); }
+    if (RD8(in + 0x9c) && walk.st > W_DOWN) walk.lost = 1;               /* o quadriciclo caiu do mapa */
+    if (walk.st == W_DOWN && walk.ready && walk.seen) {                  /* levantou e se limpou: o quadriciclo aparece em pé e ele sai andando, juntos */
+        if (walk_place(c, fmaxf(4.6f, cam_far + 2.2f))) {
+            walk.st = W_WALK; walk.near = 1; walk.hold = 2;
+            diag("corrida", "piloto em pé depois de %.1f s; quadriciclo em pé a %.1f m dele; animação de subir: %d", walk.t, hypotf(walk.pp[0] - walk.rg[0], walk.pp[2] - walk.rg[2]), mnt.e + 1);
+        } else { walk.st = W_DONE; walk.cut = 1; diag("corrida", "sem lugar plano para o quadriciclo: volta à pista"); }
     }
-    const int skip = RD8(in + 0xa1) != 0;                                /* "Voltar à pista": não espera */
-    if (walk.st < W_MOUNT && (skip || walk.lost || walk.t > (walk.st == W_DOWN ? 12 : 40))) {
-        diag("corrida", "piloto a pé: %s depois de %.1f s", walk.lost ? "quadriciclo perdido" : skip ? "pulado" : "não chegou", walk.t); walk.st = W_DONE;
+    const float gas = ldf(in + 0x94);                                    /* na queda ele costuma estar apertado: vale o aperto seguinte */
+    if (gas < .1f) walk.gas = 1; else if (walk.gas && gas > .3f && walk.st < W_MOUNT && !walk.cut) {
+        walk.cut = 1; walk.st = W_DONE; diag("corrida", "acelerador depois de %.1f s de queda: volta à pista", walk.t);
+    }
+    const int skip = RD8(in + 0xa1) != 0;                                /* "Voltar à pista", no menu de pausa */
+    if (walk.st < W_MOUNT && (skip || walk.lost || walk.t > (walk.st == W_DOWN ? 25 : 70))) {
+        diag("corrida", "piloto a pé: %s depois de %.1f s", walk.lost ? "quadriciclo perdido" : skip ? "pulado" : walk.gu ? "não chegou" : "não parou de cair", walk.t);
+        if (walk.st == W_DOWN) walk.cut = 1;
+        walk.st = W_DONE;
     }
     if (walk.st == W_END) return 1;
-    WR8(in + 0xcb, 0);
+    WR8(in + 0xcb, 0);                                                   /* o botão com que o jogo pula a queda não vale */
     stf(o, 0);                                                           /* o tempo da queda não passa... */
     if (walk.st == W_DONE) { stf(o, 1000); WR8(in + 0x50, 0); }          /* ...até ele chegar */
     return 0;
@@ -327,16 +341,20 @@ void F_540270(CPU *c) {
     if (!RD8(o) || !RD16(o + 0x4dc8)) return;
     walk.gu = 1;
     const float dt = walk.dt; walk.dt = 0;      /* pode ser chamada mais de uma vez por quadro */
-    if (dt > 0) { walk.tup = walk.up ? walk.tup + dt : 0; walk.up = 0; }
+    if (dt > 0) { walk.tup = walk.up && !walk.busy ? walk.tup + dt : 0; walk.tot += dt; walk.up = walk.busy = 0; }
     if (walk.st == W_DOWN) {
-        if (walk.tup < .6f) return;
+        if (walk.ready || (walk.tup < .15f && walk.tot < 9)) return;
         float fx, fz;
         for (int i = 0; i < 3; i++) walk.p[i] = ldf(m + 0x30 + 4 * i) + walk.root[0] * ldf(m + 4 * i) + walk.root[2] * ldf(m + 0x20 + 4 * i);
         fx = walk.face[0] * ldf(m) + walk.face[1] * ldf(m + 0x20); fz = walk.face[0] * ldf(m + 8) + walk.face[1] * ldf(m + 0x28);
-        const float n = sqrtf(fx * fx + fz * fz); if (!(n > .1f)) { walk.st = W_DONE; return; }
-        walk.yaw[0] = fx / n; walk.yaw[1] = fz / n; walk.st = W_WALK; walk.moved = 1;
+        const float n = sqrtf(fx * fx + fz * fz); if (!(n > .1f)) { walk.st = W_DONE; diag("corrida", "piloto sem pose em pé"); return; }
+        walk.yaw[0] = fx / n; walk.yaw[1] = fz / n;
         mnt.e = mnt_find(walk.clip); mnt.clip = mnt.e >= 0 ? mnt_at[mnt.e] : 0;
-        diag("corrida", "piloto em pé depois de %.1f s, a %.1f m do quadriciclo; animação de subir: %d", walk.t, hypotf(walk.bike[0] - walk.p[0], walk.bike[2] - walk.p[2]), mnt.e + 1);
+        walk.ready = 1; return;          /* walk_bail põe o quadriciclo no lugar no próximo quadro */
+    }
+    if (walk.st == W_WALK) {
+        if (walk.hold > 0) { if (dt > 0 && !walk.put) walk.hold--; return; }   /* a matriz do quadriciclo ainda é a do lugar antigo */
+        walk.moved = 1;
     }
     const int e = mnt.e, ride = e >= 0 && bikeM[1][1] > .75f;   /* dá para subir: tem a animação, e o quadriciclo está em pé */
     float to[3]; memcpy(to, walk.bike, 12);
@@ -387,9 +405,25 @@ void F_540270(CPU *c) {
 
 /* ---------- a câmera ----------
    Chamado antes de 0x422460 (overrides.c), que monta a vista a partir de `m`: posição e, em
-   +0x10, as linhas direita, cima e frente. Na queda ela acompanha só o corpo do piloto, do
-   lado em que a câmera do jogo estava; com ele em pé, vai para o lado e mostra os dois. */
-static struct { int on; float w, tgt[3], dist, up, sf, h, last[3], G[4][3], az; } wc;
+   +0x10, as linhas direita, cima e frente. Na queda ela mostra o piloto e o quadriciclo
+   capotando, do lado em que a câmera do jogo estava; se os dois se afastam muito, dá a volta
+   até ficar na frente do piloto, com o quadriciclo ao fundo. Andando, vai para o lado. */
+static struct { int on, turn; float w, tgt[3], dist, up, sf, h, last[3], G[4][3], az; } wc;
+/* distância para caber na imagem, vendo do lado `az`, quem está em a e em b, com a câmera apontada para t */
+static float cam_fit(const float *t, const float *a, const float *b, float az, float room) {
+    float D = 0;
+    for (int i = 0; i < 2; i++) {
+        const float *p = i ? b : a, x = p[0] - t[0], z = p[2] - t[2];
+        D = fmaxf(D, x * sinf(az) + z * cosf(az) + fabsf(x * cosf(az) - z * sinf(az)) / .6f + room);
+    }
+    return D;
+}
+/* altura para o chão entre a câmera e o alvo não tapar a vista */
+static float cam_clear(CPU *c, const float *t, float az, float D, float up) {
+    float P = t[1] + up, y;
+    for (int i = 1; i < 5; i++) { const float s = i / 4.f; if (walk_ground(c, t[0] + sinf(az) * D * s, t[2] + cosf(az) * D * s, &y)) P = fmaxf(P, i == 4 ? y + .6f : t[1] + (y + .3f - t[1]) / s); }
+    return P;
+}
 void rt_walk_cam(CPU *c, uint32_t m) {
     const int act = walk.on && walk.seen;
     if (!act && !wc.on) return;
@@ -399,7 +433,7 @@ void rt_walk_cam(CPU *c, uint32_t m) {
     if (wc.on && !memcmp(g[0], wc.last, 12)) memcpy(g, wc.G, sizeof g); else memcpy(wc.G, g, sizeof g);   /* o jogo não refez a dele neste quadro */
     if (!wc.on) {
         for (int i = 0; i < 3; i++) { wc.tgt[i] = walk.rg[i]; L[i] = walk.rg[i] - g[0][i]; }
-        wc.az = cam_az = atan2f(-L[0], -L[2]); wc.dist = fmaxf(3.4f, fminf(8, hypotf(L[0], L[2]))); wc.up = 1.4f; wc.w = 0; wc.on = 1;
+        wc.az = cam_az = atan2f(-L[0], -L[2]); wc.dist = fmaxf(3.4f, fminf(8, hypotf(L[0], L[2]))); wc.up = 1.4f; wc.w = 0; wc.on = 1; wc.turn = 0;
         wc.sf = g[3][0] * L[0] + g[3][1] * L[1] + g[3][2] * L[2] < 0 ? -1 : 1;
         const float *a = g[2], *b = g[3];
         wc.h = (a[1] * b[2] - a[2] * b[1]) * g[1][0] + (a[2] * b[0] - a[0] * b[2]) * g[1][1] + (a[0] * b[1] - a[1] * b[0]) * g[1][2] < 0 ? -1 : 1;
@@ -407,25 +441,38 @@ void rt_walk_cam(CPU *c, uint32_t m) {
     wc.w += act ? dt / .35f : -dt / .8f;
     if (wc.w <= 0 && !act) { wc.on = 0; return; }
     wc.w = fmaxf(0, fminf(1, wc.w));
-    const int st = act ? walk.st : W_END, two = st == W_WALK || st == W_TURN;
-    float D = 3.4f, U = 1.4f, az = cam_az, rate = 12;
-    if (st > W_DOWN && walk.near) {                      /* de lado, do lado da frente do quadriciclo */
+    const int st = act ? walk.st : W_END, two = st == W_WALK || st == W_TURN, dn = st <= W_DOWN || (st == W_DONE && !walk.near);
+    float D = 3.4f, U = 1.4f, az = cam_az, rate = 12, turn = 2, T[3], A[3], B[3];
+    for (int i = 0; i < 3; i++) { A[i] = (dn ? walk.rg : walk.p)[i] + (i == 1 ? dn ? .6f * walk.gu : .9f : 0); B[i] = (walk.put ? walk.pp : walk.bike)[i] + (i == 1 ? .5f : 0); }
+    if (!dn && walk.near) {                      /* de lado, do lado da frente do quadriciclo */
         const float a = cam_az + 1.25f, b = cam_az - 1.25f;
         az = sinf(a) * walk.pd[0] + cosf(a) * walk.pd[2] > sinf(b) * walk.pd[0] + cosf(b) * walk.pd[2] ? a : b;
     }
     if (!act) az = wc.az;
-    if (st == W_DOWN && walk.gu) { D = 3.8f; rate = 1.5f; }   /* levantando: cabe inteiro */
-    if (st > W_DOWN) { D = two ? 4.8f : 4; U = 1.2f; rate = 3; }
-    for (int i = 0; i < 3; i++) {
-        const float y = i == 1, t = st == W_DOWN ? walk.rg[i] + .6f * y * walk.gu : two ? .5f * (walk.p[i] + .9f * y) + .5f * (walk.bike[i] + .5f * y) : (act ? walk.bike : ride_pos)[i] + .5f * y;
-        wc.tgt[i] += (t - wc.tgt[i]) * fminf(1, rate * dt);
+    if (dn && act) {
+        const float sx = A[0] - B[0], sz = A[2] - B[2], sep = hypotf(sx, sz), q = fminf(1, fmaxf(0, (sep - 5) / 3)), k = .5f + q * (1 / fmaxf(sep, 5) - .5f);   /* longe um do outro: aponta para perto do piloto */
+        for (int i = 0; i < 3; i++) T[i] = A[i] + (B[i] - A[i]) * k;
+        const float pa = (A[0] - T[0]) * sinf(wc.az) + (A[2] - T[2]) * cosf(wc.az);
+        D = fmaxf(fmaxf(3.8f, pa + 4.4f), cam_fit(T, A, B, wc.az, 3)); U = 1.2f + .12f * fminf(D, 12); rate = 5; az = wc.az; turn = 1.1f;
+        const float near = D - pa;   /* do piloto à câmera */
+        if (near > 8 && sep > 3) az = atan2f(sx, sz);
+        else if (cam_clear(c, T, wc.az, D, U) > T[1] + U + 1.5f) {   /* um barranco no meio: vai para o lado mais livre */
+            if (!wc.turn) wc.turn = cam_clear(c, T, wc.az + .7f, D, U) < cam_clear(c, T, wc.az - .7f, D, U) ? 1 : -1;
+            az = wc.az + wc.turn;
+        } else wc.turn = 0;
+        D = fminf(D, 14);
+    } else {
+        for (int i = 0; i < 3; i++) T[i] = two ? .5f * (A[i] + B[i]) : (act ? walk.bike : ride_pos)[i] + (i == 1 ? .5f : 0);
+        D = two ? fmaxf(4.8f, cam_fit(T, A, B, wc.az, 2.2f)) : 4; U = 1.2f; rate = 3;
     }
+    for (int i = 0; i < 3; i++) wc.tgt[i] += (T[i] - wc.tgt[i]) * fminf(1, rate * dt);
     const float da = remainderf(az - wc.az, 2 * (float)M_PI);
-    wc.az += da * fminf(1, 2 * dt); wc.dist += (D - wc.dist) * fminf(1, 3 * dt); wc.up += (U - wc.up) * fminf(1, 3 * dt);
-    P[0] = wc.tgt[0] + sinf(wc.az) * wc.dist; P[1] = wc.tgt[1] + wc.up; P[2] = wc.tgt[2] + cosf(wc.az) * wc.dist;
-    float y;
-    if (walk_ground(c, P[0], P[2], &y)) P[1] = fmaxf(P[1], y + .6f);                /* não entra no chão... */
-    if (walk_ground(c, (P[0] + wc.tgt[0]) / 2, (P[2] + wc.tgt[2]) / 2, &y)) P[1] = fmaxf(P[1], 2 * (y + .4f) - wc.tgt[1]);   /* ...nem fica atrás de um morro */
+    wc.az += dn && act ? fmaxf(-turn * dt, fminf(turn * dt, da)) : da * fminf(1, 2 * dt);
+    wc.dist += (D - wc.dist) * fminf(1, (D > wc.dist ? 6 : 2.5f) * dt); wc.up += (U - wc.up) * fminf(1, 3 * dt);
+    P[0] = wc.tgt[0] + sinf(wc.az) * wc.dist; P[2] = wc.tgt[2] + cosf(wc.az) * wc.dist;
+    P[1] = fminf(cam_clear(c, wc.tgt, wc.az, wc.dist, wc.up), wc.tgt[1] + 1.4f * wc.dist);
+    { float y; if (walk_ground(c, P[0], P[2], &y)) P[1] = fmaxf(P[1], y + .6f); }   /* não entra no chão */
+    if (dn && act) { cam_az = atan2f(P[0] - walk.rg[0], P[2] - walk.rg[2]); cam_far = hypotf(P[0] - walk.rg[0], P[2] - walk.rg[2]); }
     for (int i = 0; i < 3; i++) L[i] = wc.tgt[i] - P[i];
     float n = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]); const float w = wc.w * wc.w * (3 - 2 * wc.w);
     if (!(n > .2f)) return;

@@ -334,6 +334,8 @@ static volatile int g_race_st = -1;
 static volatile double g_race_t;
 static volatile uint32_t g_pause_obj;
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static volatile int g_race_over;   /* a tela de fim já apareceu; dela até a próxima largada não há mais comandos nem velocímetro */
+int rt_race_over(void) { return g_race_over; }
 void rt_prompt_refresh(void);
 void F_4e17b0_gen(CPU *c);
 void F_4e17b0(CPU *c) {
@@ -343,7 +345,7 @@ void F_4e17b0(CPU *c) {
     int st = (int)RD32(self + 8);
     int mudou = st != g_race_st;
     if (mudou) { diag("corrida", "estado da corrida: %d", st); som_resumo(); }
-    if (st < 5) g_pause_obj = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
+    if (st < 5) g_pause_obj = 0, g_race_over = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
     g_race_st = st;
     g_race_t = mono();
     if (mudou) rt_prompt_refresh();
@@ -383,6 +385,7 @@ void F_423060(CPU *c) {
     if (self >= 0x10000 && RD32(self + 0xc) - 1 < 4) {
         if (g_pause_obj != self) diag("corrida", "pausa: estado %u", RD32(self + 0xc));
         g_pause_obj = self;
+        if (RD32(self + 0xc) >= 3 && RD32(0x91bbb8) == 2) g_race_over = 1;   /* só no Freeride: nos outros o estado muda sozinho */
     }
 }
 int rt_race_paused(void) {
@@ -395,7 +398,7 @@ int rt_race_paused(void) {
 }
 int rt_race_state(void) {
     if (!race_live()) return 0;
-    return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
+    return g_race_st == 7 || g_race_st == 8 || g_race_over ? 0 : 1;
 }
 
 /* ---------- modo foto ----------
@@ -560,7 +563,9 @@ void F_411970(CPU *c) {
         }
         c->ecx = race;
     }
+    const uint32_t fx = RD32(c->esp + 8);
     F_411970_gen(c);
+    { int rt_fall_color(void); if (fx >= 0x10000 && rt_fall_color()) WR32(fx + 0x20, 0); }   /* Sem Limites: a queda continua colorida */
 }
 void F_422460_gen(CPU *c);
 void F_422460(CPU *c) {
@@ -1718,7 +1723,7 @@ static int pt_alive(int x) {
         uint32_t o = pt_dict[x].orig[i], v = RD32(t + 12 * i + 4);
         if (v == o) continue;
         uint32_t h = RD32(t + 12 * i);
-        if (!o || !v || (v != pt_find(h) && !(pr_buf && (v == pr_buf || v == pr_buf + PR_LEN)))) return 0;
+        if (!o || !v || (v != pt_find(h) && !(pr_buf && v >= pr_buf && v < pr_buf + 3 * PR_LEN))) return 0;
     }
     return 1;
 }
@@ -1732,8 +1737,8 @@ void F_63ed90(CPU *c) {
     pt_load();
     if ((pt_n || g_skip_gap) && t && n && n <= 100000) {
         if (!pr_buf) {
-            uint32_t a = rt_malloc(2 * PR_LEN);
-            if (a) { rt_page_open(a, 2 * PR_LEN); memset(M + a, 0, 2 * PR_LEN); pr_buf = a; }
+            uint32_t a = rt_malloc(3 * PR_LEN);
+            if (a) { rt_page_open(a, 3 * PR_LEN); memset(M + a, 0, 3 * PR_LEN); pr_buf = a; }
         }
         rt_prompt_refresh();
         static int at;
@@ -1747,6 +1752,21 @@ void F_63ed90(CPU *c) {
             pt_dict[x].d = d; pt_dict[x].t = t; pt_dict[x].n = n;
             uint32_t k = pt_apply(x);
             if (pt_n) diag("textos", "%s: %u de %u textos trocados", rt_texts_on() ? "português" : "idioma original", k, n);
+        }
+    }
+    pthread_mutex_unlock(&pt_mu);
+}
+/* fim da prova: "Tempo esgotado!" vira outro texto quando foi o jogador que saiu */
+void rt_end_text(int quit) {
+    pthread_mutex_lock(&pt_mu);
+    if (pr_buf) snprintf((char *)M + pr_buf + 2 * PR_LEN, PR_LEN, "%s", pt_n && rt_texts_on() ? "Fim do passeio!" : "Ride over!");
+    for (int x = 0; pr_buf && x < NDICT; x++) {
+        if (!pt_dict[x].d || !pt_alive(x)) continue;
+        for (uint32_t i = 0, t = pt_dict[x].t; i < pt_dict[x].n; i++) {
+            uint32_t h = RD32(t + 12 * i), o = pt_dict[x].orig[i];
+            if (!o || (h != 0x7b636dd0 && h != 0xe76717c5)) continue;
+            uint32_t s = quit ? pr_buf + 2 * PR_LEN : pt_pick(h);
+            WR32(t + 12 * i + 4, s ? s : o);
         }
     }
     pthread_mutex_unlock(&pt_mu);

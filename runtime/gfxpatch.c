@@ -572,11 +572,11 @@ static void no_limits(Buf *o, int pt) {
     static const char GO[] = "FSCommand:LayerGosub\0trackselect";
     b8(&f, 0x9d); b16(&f, 2); b16(&f, 3 + sizeof GO + 6);
     b8(&f, 0x83); b16(&f, sizeof GO); bput(&f, GO, sizeof GO);
-    static const char *const RST[2][2] = { { "$Yes", "$No" }, { "$Sim", "$Não" } };
+    static const char *const RST[2][2] = { { "$No", "$Yes" }, { "$Não", "$Sim" } };
     for (int r = 1; r >= 0; r--) { b8(&a, 5); b8(&a, r); act_push(&f, &a); b8(&f, 0x3e); }
     func(o, "StartNL", "zSelect", &f); f.n = 0;
     nl_row(&f, pt ? "$Restauração automática" : "$Automatic Reset",
-        pt ? "$Não: depois de uma queda, o piloto volta andando para o ATV, sem restaurar." : "$No: after a crash, the rider walks back to the ATV instead of being reset.", RST[pt != 0], 2);
+        pt ? "$Não: depois de uma queda, o piloto volta andando para o ATV. Acelere para voltar à pista." : "$No: after a crash, the rider walks back to the ATV. Accelerate to return to the track.", RST[pt != 0], 2);
     nl_row(&f, pt ? "$Barra de Adrenalina" : "$Thrill Bar",
         pt ? "$Cheio: nitro infinito, com a manobra especial sempre pronta." : "$Full: unlimited boost, with the special trick always ready.", BAR[pt != 0], 2);
     nl_row(&f, pt ? "$Duração" : "$Duration",
@@ -742,6 +742,12 @@ static int patch_results(const uint8_t *in, size_t n, Buf *out) {
     Tag t = { in, hdr, n }; int done = 0;
     while (next_tag(&t)) {
         const uint8_t *b = in + t.body;
+        if (t.code == 37) {   /* textos de rascunho dos campos ("dummy", "Biggest Air"), que piscavam antes dos de verdade */
+            static const char *const W[] = { "dummy", "Biggest Air", "1st", "2nd" };
+            size_t at = out->n; bput(out, in + t.hdr, t.pos - t.hdr);
+            for (int i = 0; i < 4; i++) { size_t w = strlen(W[i]); if (t.len > w + 1 && !memcmp(b + t.len - w - 1, W[i], w)) memset(out->b + at + (t.body - t.hdr) + t.len - w - 1, ' ', w); }
+            continue;
+        }
         if (t.code == 39 && !done && t.len > 40 && memmem(b, t.len, "row2_col1_text", 15) && memmem(b, t.len, "large_floral_mc", 16)) {
             Tag q = { in, t.body + 4, t.body + t.len }; Buf s = {0}, x = {0}; int d1 = 0, d2 = 0, frame = 1;
             bput(&s, b, 4);
@@ -1287,7 +1293,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v16_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v17_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {

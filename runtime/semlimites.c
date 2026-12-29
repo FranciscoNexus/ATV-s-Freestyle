@@ -31,6 +31,7 @@
 extern int g_create_row, g_event_help;
 int rt_texts_on(void);
 int rt_race_last(void);
+void rt_end_text(int quit);   /* overrides.c */
 
 static float ldf(uint32_t a) { float f; memcpy(&f, M + a, 4); return f; }
 static void stf(uint32_t a, float f) { memcpy(M + a, &f, 4); }
@@ -38,21 +39,12 @@ static void stf(uint32_t a, float f) { memcpy(M + a, &f, 4); }
 enum { FR_NO, FR_FREE, FR_TRIAL };   /* FR_FREE = Sem Limites */
 static int fr_on, fr_menu;           /* escolhido no menu; dentro do comando do menu */
 static const int MINUTES[10] = { 0, 3, 4, 5, 6, 7, 8, 9, 10, 15 };   /* 0 = sem limite */
-static int sl_dur, sl_bar = 1, sl_walk;   /* escolhas da tela: posição em MINUTES; 1 = barra cheia; 1 = sem restauração automática.
-   As duas primeiras voltam ao padrão (sem limite, barra cheia) a cada entrada no modo; só a última fica guardada. */
+static int sl_dur, sl_bar = 1, sl_walk = 1;   /* escolhas da tela: posição em MINUTES; 1 = barra cheia; 1 = sem restauração automática.
+   As três voltam ao padrão (sem limite, cheia, Não) a cada entrada no modo. */
 
 static int fr_event(void) { return fr_on && RD32(FR_G) == 2 && !RD32(FR_G + 0x80); }
 static int sl(void) { return fr_on == FR_FREE && fr_event(); }
 
-static void sl_file(int save) {
-    const char *d = getenv("ATV_USER_DIR"); char f[512]; int a, b;
-    if (!d) return;
-    snprintf(f, sizeof f, "%s/sem-limites.txt", d);
-    FILE *h = fopen(f, save ? "w" : "r"); int w = 0; if (!h) return;
-    if (save) fprintf(h, "%d %d %d\n", sl_dur, sl_bar, sl_walk);
-    else if (fscanf(h, "%d %d %d", &a, &b, &w) == 3) sl_walk = w != 0;
-    fclose(h);
-}
 static uint32_t text_mem(int k, const char *s) {   /* textos passados ao jogo: 4 de 128 bytes */
     static uint32_t p;
     if (!p) { p = rt_malloc(4 * 128); memset(M + p, 0, 4 * 128); }
@@ -73,7 +65,7 @@ void F_4ca730(CPU *c) {   /* thiscall(?, comando, ?, argumento) do menu principa
     fr_on = !strcmp((const char *)M + arg, "FreerideMode") ? FR_FREE : FR_NO;
     if (!fr_on) { F_4ca730_gen(c); return; }
     WR32(E + 16, 0x82ce08);   /* "SinglePlayer" */
-    fr_menu = 1; sl_dur = 0; sl_bar = 1;
+    fr_menu = 1; sl_dur = 0; sl_bar = 1; sl_walk = 1;
     F_4ca730_gen(c);
     fr_menu = 0;
     WR32(FR_G, 2); WR32(FR_G + 4, 0); WR32(FR_G + 0x84, 2); WR32(FR_G + 0x88, 1);
@@ -83,8 +75,8 @@ void F_4f9f30_gen(CPU *c);
 void F_4f9f30(CPU *c) {   /* thiscall(tela): abre uma tela do menu, ou volta a ela se já está na pilha */
     uint32_t id = RD32(c->esp + 4);
     if (id == L_EVENT && fr_on == FR_FREE) {
-        /* sem a lista nova (arquivo do jogo diferente), vai direto às pistas, com os ajustes guardados */
-        if (!g_create_row) { sl_file(0); id = fr_menu ? L_TRACK : 0x10; } else id = L_SETUP;
+        /* sem a lista nova (arquivo do jogo diferente), vai direto às pistas, com os ajustes de fábrica */
+        if (!g_create_row) id = fr_menu ? L_TRACK : 0x10; else id = L_SETUP;
         WR32(c->esp + 4, id);
     } else if (id == L_EVENT && fr_on == FR_TRIAL) {
         fr_on = FR_NO; WR32(FR_G, 0); WR32(FR_G + 0x80, 2);
@@ -139,11 +131,10 @@ int sl_open(CPU *c) {
     cm_open = fr_on == FR_FREE ? 2 : 1;
     if (cm_open == 1) return 0;
     const uint32_t o = c->ecx;
-    sl_file(0);
     F_4f9600(c);   /* os mesmos argumentos: a volta ao jogo é a dela */
     CPU keep = *c; uint32_t mv = movie_of(RD32(o + 8)), s = scratch();
     if (mv) for (int i = 0; i < 3; i++) {
-        val_num(s + 0x90, i); val_num(s + 0xa0, i == 0 ? sl_dur : i == 1 ? !sl_bar : sl_walk);
+        val_num(s + 0x90, i); val_num(s + 0xa0, i == 0 ? sl_dur : i == 1 ? !sl_bar : !sl_walk);
         movie_call(c, mv, "SetItemValue", s + 0x90, 2);
     }
     *c = keep;
@@ -159,8 +150,7 @@ int sl_close(CPU *c) {   /* thiscall(tela + 8, x) */
         val_num(s + 0x90, 2); int w = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
         if (d >= 0 && d < 10) sl_dur = d;
         if (b == 0 || b == 1) sl_bar = !b;   /* 0 = Cheio, 1 = Normal */
-        if (w == 0 || w == 1) sl_walk = w;
-        sl_file(1);
+        if (w == 0 || w == 1) sl_walk = !w;   /* 0 = Não, 1 = Sim */
         diag("estado", "Sem Limites: %d min (0 = sem limite), barra de adrenalina %s, restauração automática %s", MINUTES[sl_dur], sl_bar ? "cheia" : "normal", sl_walk ? "não" : "sim");
     }
     *c = keep;
@@ -203,7 +193,9 @@ void F_4dfbc0(CPU *c) {
     if (!sl()) return;
     int min = MINUTES[sl_dur];
     stf(o + 0x38, min ? min * 60.f : UNLIM_T);
-    sl_run = 0; sl_end = 0;
+    sl_run = 0;
+    if (sl_end) rt_end_text(0);
+    sl_end = 0;
 }
 void F_4dfbf0_gen(CPU *c);
 void F_4dfbf0(CPU *c) {
@@ -231,7 +223,7 @@ void F_423790_gen(CPU *c);
 void F_423790(CPU *c) {
     const uint32_t o = c->ecx;
     if (!RD32(c->esp + 4) && RD32(o + 0x80) == 3 && sl() && rt_race_last() == 6) {
-        WR32(o + 0x80, 1); sl_end = 1;
+        WR32(o + 0x80, 1); sl_end = 1; rt_end_text(1);   /* "Tempo esgotado!" não vale aqui */
         diag("corrida", "Sem Limites: saída pelo menu depois de %.0f s, mostrando o placar", sl_run);
     }
     F_423790_gen(c);
@@ -267,6 +259,13 @@ void F_55a6c0(CPU *c) {
     if (sl_bar && sl()) { WR8(0x8fb500, 1); WR8(c->ecx + 0x2c, 1); }
     F_55a6c0_gen(c);
 }
+/* 0x4f4260 (thiscall(HUD, aviso, texto)): um aviso no meio da tela; o 0 é "Manobra especial"
+   liberada. Com a barra sempre cheia ela está sempre liberada, e o aviso nunca saía. */
+void F_4f4260_gen(CPU *c);
+void F_4f4260(CPU *c) {
+    if (!RD32(c->esp + 4) && sl_bar && sl()) { c->esp += 4 + 8; return; }
+    F_4f4260_gen(c);
+}
 
 /* ---------- quedas e volta ----------
    0x4e51e0 (thiscall(entrada, saída), uma vez por quadro e piloto): decide quedas e
@@ -282,6 +281,12 @@ void F_55a6c0(CPU *c) {
    pista" (+0xa1). Quem passar direto pelo chão e cair sem parar volta à pista (+0x9c, que nunca derruba). */
 static int same_place; static float ride_dir[3] = { 0, 0, 1 };
 #include "andar.h"
+/* a imagem escurece e perde a cor na queda (peso +0x20 dos efeitos do quadro, em F_411970): no Sem
+   Limites, só quando ele já está voltando à pista */
+int rt_fall_color(void) {
+    const uint32_t I = sl() ? me_info() : 0;
+    return I && RD32(I + 0x18) < 4 && !walk.cut;
+}
 void F_4e51e0_gen(CPU *c);
 void F_4e51e0(CPU *c) {
     static float ly, t;
@@ -314,7 +319,7 @@ void F_4e51e0(CPU *c) {
         const uint32_t st = RD32(out + 0x14), why = RD32(out);
         if (st == 0) { same_place = 0; if (walk.on) memset(&walk, 0, sizeof walk); rt_walk_on = 0; }
         if (st == 1) same_place = why >= 1 && why <= 9;
-        if (st == 4 && (why == 0xc || why == 0x10 || walk.lost)) same_place = 0;   /* sem chão, ou "Voltar à pista" */
+        if (st == 4 && (why == 0xc || why == 0x10 || walk.lost || walk.cut)) same_place = 0;   /* sem chão, "Voltar à pista" ou acelerador */
     }
 }
 /* 0x4eae40 (thiscall(posição, direção, velocidade, ?, ?), ret 0x14): procura na pista o
@@ -324,6 +329,8 @@ void F_4eae40_gen(CPU *c);
 void F_4eae40(CPU *c) {
     if (!same_place || !sl()) { F_4eae40_gen(c); return; }
     const uint32_t E = c->esp, o = c->ecx, pos = RD32(E + 4), dir = RD32(E + 8);
+    float y; const float sl1 = walk_slope(c, walk.bike_ok ? walk.bike[0] : ldf(pos), walk.bike_ok ? walk.bike[2] : ldf(pos + 8), &y);
+    if (sl1 < 0 || sl1 > .9f) { same_place = 0; diag("corrida", "ladeira forte demais para ficar em pé: volta à pista"); F_4eae40_gen(c); return; }
     for (int i = 0; i < 3; i++) stf(dir + 4 * i, ride_dir[i]);
     if (walk.bike_ok) for (int i = 0; i < 3; i++) { stf(pos + 4 * i, walk.bike[i]); stf(dir + 4 * i, walk.bdir[i]); }
     stf(RD32(E + 12), 0);
