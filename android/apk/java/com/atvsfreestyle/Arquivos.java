@@ -14,15 +14,39 @@ import java.util.Map;
 import java.util.Set;
 
 /* Confere se a pasta do jogo tem todos os arquivos, pela lista de nomes
-   assets/arquivos.txt (tools/lista_jogo.py). Só olha os nomes: não lê conteúdo.
+   assets/arquivos.txt (tools/lista_jogo.py). Só olha os nomes; o conteúdo é
+   lido apenas nos arquivos de assets/originais.txt, que só existe no APK final.
    Um arquivo que falta, mas tem um idêntico em outro lugar da pasta, não conta:
    o jogo abre o idêntico (runtime/gemeos.c). */
 final class Arquivos {
     final List<String> essential = new ArrayList<>(), other = new ArrayList<>();
     int count() { return essential.size() + other.size(); }
 
+    /* arquivos com o conteúdo diferente do original. Hoje a lista tem rider_01 a rider_07
+       (animação do piloto na tela de carregamento): alterados e do tamanho certo, o jogo
+       fechou ao carregar a primeira prova (Issue 9). São binários sem extensão: uma cópia
+       em modo texto pode estragar. */
+    final List<String> altered = new ArrayList<>();
+
     static Arquivos check(Context c, File game) throws IOException {
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("arquivos.txt"), "UTF-8"))) { return check(r, game); }
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("arquivos.txt"), "UTF-8"))) {
+            Arquivos a = check(r, game);
+            try (BufferedReader o = new BufferedReader(new InputStreamReader(c.getAssets().open("originais.txt"), "UTF-8"))) { a.compare(o, game); }
+            catch (IOException e) { }   /* APK montado sem a lista (build_apk.sh, ORIGINAIS=): não confere o conteúdo */
+            return a;
+        }
+    }
+    /* cada linha: "sha256 caminho" */
+    void compare(BufferedReader list, File game) throws IOException {
+        Map<String, Map<String, String>> dirs = new HashMap<>();
+        for (String l; (l = list.readLine()) != null; ) {
+            int sp = l.indexOf(' ');
+            if (sp != 64) continue;
+            String path = l.substring(sp + 1).trim();
+            File f = real(game, path, dirs);
+            String h = f != null ? LauncherActivity.sha256(f) : null;   /* se falta ou não deu para ler, não é "alterado" */
+            if (h != null && !h.equals(l.substring(0, sp))) altered.add(path);
+        }
     }
     static Arquivos check(BufferedReader list, File game) throws IOException {
         Arquivos a = new Arquivos();
