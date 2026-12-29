@@ -603,15 +603,36 @@ static int patch_options(const uint8_t *in, size_t n, int pt, int create, Buf *o
    As setas ao lado do título trocavam entre recordes do mundo, de amigos e locais, no
    servidor online: no PC nenhuma tecla faz isso, e saem da tela (ShowArrows passa a
    esconder sempre). O rodapé vinha da tela anterior, com um A que não faz nada: ao
-   entrar, a tela agora pede só o B. Ao sair ela já devolvia A e B (TransitionOut). */
+   entrar, a tela agora pede só o B. Ao sair ela já devolvia A e B (TransitionOut).
+   O nome da pista (campo com "TEXT_WY_R1") cresce até quase encher a faixa preta: 1,35 na
+   largura e 1,6 na altura. O mais comprido, Sandy Mountain, ainda acaba antes do enfeite do título. */
+static void track_name(Buf *o, const uint8_t *b, size_t len) {   /* o PlaceObject3 do campo, com a matriz nova */
+    Buf s = {0}; size_t k = 6 + mtx_len(b + 6); BW w = { &s, 0, 0 };
+    bput(&s, b, 6);
+    bw(&w, 1, 1); bw(&w, 18, 5); bw(&w, (uint32_t)(1.35 * 65536), 18); bw(&w, (uint32_t)(1.6 * 65536), 18); bw(&w, 0, 1);
+    bw(&w, 10, 5); bw(&w, (uint32_t)-174 & 0x3ff, 10); bw(&w, (uint32_t)-250 & 0x3ff, 10); bwflush(&w);
+    bput(&s, b + k, len - k); btag(o, 70, &s); free(s.b);
+}
 static int patch_records(const uint8_t *in, size_t n, Buf *out) {
     static const char ON[] = "FSCommand:PB_BarOn", BT[] = "FSCommand:PB_Buttons\0" "2", TX[] = "FSCommand:PB_ButtonText\0;TEXT_BACK;;;";
     const size_t add = 3 + sizeof BT + 3 + sizeof TX;
     if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
     int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
     bput(out, in, hdr);
-    Tag t = { in, hdr, n }; int bar = 0, arrows = 0;
+    Tag t = { in, hdr, n }; int bar = 0, arrows = 0, field = -1, name = 0;
     while (next_tag(&t)) {
+        const uint8_t *c = in + t.body;
+        if (t.code == 37 && t.len > 13 && memmem(c, t.len, "TEXT_WY_R1", 11)) field = c[0] | c[1] << 8;
+        if (t.code == 39 && !name && field >= 0 && t.len > 4) {
+            Tag q = { in, t.body + 4, t.body + t.len }; Buf s = {0}; size_t at = t.body;
+            while (!name && next_tag(&q)) {
+                const uint8_t *d = in + q.body;
+                if (q.code != 70 || q.len < 30 || (d[0] & 7) != 6 || (d[4] | d[5] << 8) != field) continue;
+                bput(&s, in + at, q.hdr - at); track_name(&s, d, q.len); at = q.pos; name = 1;
+            }
+            if (name) { bput(&s, in + at, t.body + t.len - at); btag(out, 39, &s); free(s.b); continue; }
+            free(s.b);
+        }
         if (t.code != 59 || !memmem(in + t.body, t.len, "ShowArrows", 11) || !memmem(in + t.body, t.len, ON, sizeof ON)) {
             bput(out, in + t.hdr, t.pos - t.hdr);
             if (!t.code) break;
@@ -664,7 +685,7 @@ static int patch_records(const uint8_t *in, size_t n, Buf *out) {
         free(b);
         if (bar != 1 || arrows != 2) return 0;
     }
-    if (bar != 1) return 0;
+    if (bar != 1 || !name) return 0;
     uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
     return 1;
 }
