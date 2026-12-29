@@ -7,7 +7,9 @@
 #include <string.h>
 #include <time.h>
 #include <SDL2/SDL.h>
+#include "velocimetro.h"
 #include "rt.h"
+#include "lan.h"
 #include "diag.h"
 
 extern unsigned g_frame;
@@ -70,6 +72,19 @@ static int menu_step(void) { return (&g_menu_step && g_menu_step) || (rt_photo_o
    XInput (B_*), analógico esquerdo no sentido do SDL (y para baixo positivo)
    e gatilhos 0..255. B_START no toque é o botão de pausa (tecla Esc). */
 static volatile int t_btn, t_lx, t_ly, t_lt, t_rt, t_rx, t_ry;
+
+/* 1 = a pessoa está apertando o acelerador: dedo no pedal da tela (B_GAS, que o AUTO ligado
+   sozinho não liga) ou gatilho do controle */
+#define B_GAS 0x10000
+int rt_gas_held(void) {
+    if (menu_step()) return 0;
+    return (t_btn & B_GAS) || (pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 9800);
+}
+
+/* 1 = o piloto está caído, voltando a pé ou subindo no quadriciclo: o acelerador (também o AUTO) e
+   o nitro não chegam ao jogo (andar.h) */
+int rt_gas_block(void) __attribute__((weak));
+static void gas_block(uint16_t *btn, int *rt) { if (rt_gas_block && rt_gas_block()) { *rt = 0; *btn &= (uint16_t)~0x4000; } }
 
 /* Enter que confirma o texto digitado no teclado do celular (o texto em si
    vai como WM_CHAR, ver nativeType) */
@@ -162,12 +177,28 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIE
     /* apresentação da pista e do piloto (0 a 2): botões de menu, porque o A pula o vídeo */
     return rt_race_state() && rt_race_state_raw() > 2 && !rt_race_paused() && !rt_tutorial_wait();
 }
+/* rede local: nomes no rodapé e aviso de quem saiu (lan.c; desenho em LanView.java) */
+JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_LanView_nativeOverlay(JNIEnv *e, jclass c, jboolean names, jboolean msg) {
+    (void)c; char b[1024];
+    return lan_overlay(b, sizeof b, names, msg) ? (*e)->NewStringUTF(e, b) : NULL;
+}
+/* velocímetro (velocimetro.c; desenho em SpeedView.java) */
+JNIEXPORT jboolean JNICALL Java_com_atvsfreestyle_SpeedView_nativeSpeed(JNIEnv *e, jclass c, jfloatArray out) {
+    (void)c; float v[5];
+    if (!rt_speed_read(v)) return 0;
+    (*e)->SetFloatArrayRegion(e, out, 0, 5, v);
+    return 1;
+}
 /* modo foto (overrides.c): dx e dy em alturas de tela */
 void rt_photo_set(int on);
 void rt_photo_drag(float dx, float dy);
+void rt_photo_zoom(float lnk);
+int rt_ui_screen(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_UpdateView_nativeScreen(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_ui_screen(); }
 int rt_photo_state(void);
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhoto(JNIEnv *e, jclass c, jboolean on) { (void)e; (void)c; rt_photo_set(on); }
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoDrag(JNIEnv *e, jclass c, jfloat dx, jfloat dy) { (void)e; (void)c; rt_photo_drag(dx, dy); }
+JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoZoom(JNIEnv *e, jclass c, jfloat k) { (void)e; (void)c; rt_photo_zoom(k); }
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoState(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_photo_state(); }
 int rt_skip_prompt(void);
 int rt_video_now(void);
@@ -267,6 +298,7 @@ static void fill_state(uint32_t p) {
       if (t_rt > rt) rt = t_rt; }
     btn = skip_btn(btn);
     if (menu_step()) { btn = 0; lt = rt = 0; lx = ly = rx = ry = 0; }
+    gas_block(&btn, &rt);
     WR32(p, ++packet);
     WR16(p + 4, btn); WR8(p + 6, (uint8_t)lt); WR8(p + 7, (uint8_t)rt);
     WR16(p + 8, (uint16_t)clamp16(lx)); WR16(p + 10, (uint16_t)clamp16(ly));
@@ -467,6 +499,7 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
     if (t_rt > rt) rt = t_rt;
     b = skip_btn(b);
     if (menu_step()) { b = 0; lx = ly = rx = ry = lt = rt = 0; }
+    gas_block(&b, &rt);
     axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;
     axes[1] = ly + 32768 > 65535 ? 65535 : ly + 32768;
     axes[3] = rx + 32768 > 65535 ? 65535 : rx + 32768;

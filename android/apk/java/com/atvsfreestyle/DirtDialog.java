@@ -27,7 +27,7 @@ final class DirtDialog {
         root = new FrameLayout(a);
         root.setBackgroundColor(Color.argb(150, 0, 0, 0));
         root.setClickable(true);
-        root.setOnClickListener(v -> close(false));   /* tocar fora = Não */
+        root.setOnClickListener(v -> { if (!isDeaf()) close(false); });   /* tocar fora = Não */
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setClickable(true);
@@ -53,7 +53,7 @@ final class DirtDialog {
             if (i == 0) bt[i].setShadowLayer(0, 0, 0, 0);
             bt[i].setGravity(Gravity.CENTER);
             bt[i].setClickable(true);
-            bt[i].setOnClickListener(v -> close(k == 0));
+            bt[i].setOnClickListener(v -> { if (!isDeaf()) close(k == 0); });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(104), 1);
             if (i == 1) lp.leftMargin = px(36);
             r.addView(bt[i], lp);
@@ -75,6 +75,10 @@ final class DirtDialog {
         }
     }
     private boolean closed;
+    private long deaf;   /* até quando ignora toques e botões */
+    /* aberto sem o jogador pedir: o toque ou botão que ele já ia dar não pode responder */
+    DirtDialog guard(int ms) { deaf = android.os.SystemClock.uptimeMillis() + ms; return this; }
+    private boolean isDeaf() { return android.os.SystemClock.uptimeMillis() < deaf; }
     void close(boolean ok) {
         if (closed) return;
         closed = true;
@@ -84,7 +88,7 @@ final class DirtDialog {
     }
     void step(int dx) { if (dx != 0) { sel = dx < 0 ? 0 : 1; mark(); } }
     void key(int k, boolean down, int rep) {
-        if (!down || rep > 0) return;
+        if (!down || rep > 0 || isDeaf()) return;
         if (k == KeyEvent.KEYCODE_DPAD_LEFT) step(-1);
         else if (k == KeyEvent.KEYCODE_DPAD_RIGHT) step(1);
         else if (k == KeyEvent.KEYCODE_BUTTON_B || k == KeyEvent.KEYCODE_BACK) close(false);

@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include "cpu.h"
 uint8_t *M;
+int rt_walk_on; void rt_walk_pose(uint32_t pose) { (void)pose; }   /* semlimites.c */
 extern const FuncEntry g_t[]; extern const int g_nt;
 void rt_unimpl(CPU *c, uint32_t a, const char *w) { printf("UNIMPL %x %s\n", a, w); abort(); }
 void rt_call(CPU *c, uint32_t t) {

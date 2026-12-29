@@ -19,6 +19,7 @@
 #include "gemeos.h"
 #include "rt.h"
 #include "diag.h"
+#include "net.h"
 #include "x86ops.h"
 
 typedef struct { const char *dll, *name; ImpFn fn; uint32_t data; } Import;
@@ -395,7 +396,7 @@ static void k_OutputDebugStringA(CPU *c) {
     if (trace_imports) fprintf(stderr, "[debug] %s", STR(ARG(0)));
     static int n; char m[300]; snprintf(m, sizeof m, "%s", STR(ARG(0)));
     size_t l = strlen(m); while (l && (m[l - 1] == '\n' || m[l - 1] == '\r')) m[--l] = 0;
-    if (n < 2000 && l) { n++; diag("debug", "%s", m); }
+    if (n < 6000 && l) { n++; diag("debug", "%s", m); }
     RET_STD(1, 0);
 }
 static void k_Sleep(CPU *c) { uint32_t ms = ARG(0); uint64_t t0 = c->wait_main ? rt_mono_ns() : 0; if (ms) usleep(ms * 1000u); else sched_yield(); if (t0) RT_WAIT_ADD(RT_W_SLEEP, rt_mono_ns() - t0); RET_STD(1, 0); }
@@ -532,6 +533,9 @@ static void k_ResetEvent(CPU *c) {
     if (h) { pthread_mutex_lock(&h->mu); h->signaled = 0; pthread_mutex_unlock(&h->mu); }
     RET_STD(1, h != NULL);
 }
+/* rede (net.c): o evento está aceso? Consome o aviso se ele for do tipo automático */
+int rt_event_ready(uint32_t hv, int tid) { Handle *h = h_get(hv); return h && h_wait(h, 0, tid) == 0; }
+static void n_WSACreateEvent(CPU *c) { uint32_t h = h_new(H_EVENT); h_get(h)->manual = 1; RET_STD(0, h); }
 static void k_CreateMutexA(CPU *c) {
     uint32_t h = h_new(H_MUTEX); Handle *m = h_get(h);
     if (ARG(1)) { m->owner_tid = c->thread_id; m->recursion = 1; }
@@ -968,7 +972,8 @@ static void k_FormatMessageA(CPU *c) { RET_STD(7, 0); }
 /* ---------- USER32 / outros: só o necessário até a janela ---------- */
 static void u_MessageBoxA(CPU *c) { fprintf(stderr, "[MessageBox] %s: %s\n", ARG(2) ? STR(ARG(2)) : "", STR(ARG(1))); RET_STD(4, 1); }
 static void u_ShowCursor(CPU *c) { RET_STD(1, 0); }
-static void wi_InternetGetConnectedState(CPU *c) { if (ARG(0)) WR32(ARG(0), 0); RET_STD(2, 0); }
+/* rede local ligada (0x02) e suporte instalado (0x10): é o que o jogo confere antes de abrir o modo em rede */
+static void wi_InternetGetConnectedState(CPU *c) { if (ARG(0)) WR32(ARG(0), 0x12); RET_STD(2, 1); }
 static void o_CoInitialize(CPU *c) { RET_STD(1, 0); }
 static void o_CoCreateInstance(CPU *c) { if (ARG(4)) WR32(ARG(4), 0); RET_STD(5, 0x80040154u); }
 static void o_CoSetProxyBlanket(CPU *c) { RET_STD(8, 0); }
@@ -1021,12 +1026,52 @@ void rt_post_message(uint32_t msg, uint32_t wp, uint32_t lp) {
 }
 int rt_message_pending(void) { return atomic_load(&g_mq_h) != atomic_load(&g_mq_t); }
 int rt_text_active(void);
+static uint32_t text_recv(void) { uint32_t o = RD32(0x8f70b4u); return o ? RD32(o + 0x158cu) : 0; }
+/* ---------- nome no jogo em rede ----------
+   A tela do nome (cLANLogin) não tem caixa de texto como a do quadriciclo: só guarda
+   a última letra em 0x91ead0 e a lê uma vez por quadro. O nome fica nos dados da rede
+   (0x96fe30, texto em +0x10) e volta a "Login" a cada abertura do app; por isso ele é
+   guardado em nome-rede.txt, na pasta do save. Letras e números, até 14. */
+#define LAN_KEY 0x91ead0u
+static int text_is_lan(uint32_t r) { return r >= 0x10000 && RD32(r) == 0x8163a8u; }
+static const char *lan_name(void) {
+    uint32_t p = RD32(0x96fe30u), s = p ? RD32(p + 0x10) : 0;
+    return s >= 0x10000 ? (const char *)M + s : "";
+}
+static int lan_open;   /* tela do nome aberta, com o nome guardado já pedido */
+static int lan_named(void) { const char *s = lan_name(); return *s && strcmp(s, "Login") != 0; }
+static void lan_name_io(int save) {
+    char path[4200], b[16] = "";
+    snprintf(path, sizeof path, "%s/nome-rede.txt", user_dir);
+    if (save) {
+        if (!lan_named()) return;
+        FILE *f = fopen(path, "w"); if (!f) return;
+        fprintf(f, "%.14s\n", lan_name()); fclose(f);
+        diag("texto", "nome do jogo em rede guardado (%d letras)", (int)strlen(lan_name()));
+        return;
+    }
+    FILE *f = fopen(path, "r"); if (!f) return;
+    int ok = fscanf(f, "%14[A-Za-z0-9]", b) == 1; fclose(f);
+    if (!ok) return;
+    for (size_t i = strlen(lan_name()); i; i--) rt_post_message(0x102, 8, 1);
+    for (const char *q = b; *q; q++) rt_post_message(0x102, (uint8_t)*q, 1);
+}
 static void u_PeekMessageA(CPU *c) {
     static int last_txt = -1;
     int txt = rt_text_active();
     if (txt != last_txt) { if (last_txt >= 0) diag("texto", "caixa de texto do jogo %s", txt ? "aberta" : "fechada"); last_txt = txt; }
+    static int lan_was, held;
+    int lan = text_is_lan(text_recv());
+    if (lan != lan_was) {
+        lan_was = lan; lan_open = 0;
+        if (lan) { net_prepare(); if (!lan_named()) lan_name_io(0); lan_open = 1; }
+        else lan_name_io(1);
+    }
     int h = atomic_load(&g_mq_h);
     if (h == atomic_load(&g_mq_t) || !g_wndproc) { RET_STD(5, 0); return; }
+    /* uma letra por quadro: a próxima espera o jogo ler a anterior */
+    if (lan && RD32(LAN_KEY) && held++ < 60) { RET_STD(5, 0); return; }
+    held = 0;
     uint32_t m = ARG(0);
     WR32(m, HWND_MAIN); WR32(m + 4, g_mq[h][0]); WR32(m + 8, g_mq[h][1]); WR32(m + 12, g_mq[h][2]);
     WR32(m + 16, 0); WR32(m + 20, 0); WR32(m + 24, 0);
@@ -1043,20 +1088,22 @@ static void u_DispatchMessageA(CPU *c) {
     }
     RET_STD(1, r);
 }
-/* 1 = o jogo está com uma caixa de texto aberta esperando digitação: o
+/* diferente de 0 = o jogo está com uma caixa de texto aberta esperando digitação
+   (2 = nome do jogo em rede, já escolhido; 3 = o mesmo, ainda por escolher): o
    objeto da janela (0x8f70b4) guarda em +0x158c quem recebe os WM_CHAR
    (zero = ninguém). Na caixa de texto (0x641610): 13 confirma,
    27 cancela, 8 apaga. */
 int rt_text_active(void) {
-    uint32_t o = RD32(0x8f70b4u);
-    return o && RD32(o + 0x158cu) ? 1 : 0;
+    uint32_t r = text_recv();
+    return !r ? 0 : !text_is_lan(r) ? 1 : !lan_open || lan_named() || rt_message_pending() ? 2 : 3;
 }
 /* texto que já está na caixa: +0xc = quantas letras, +0x1b4 = as letras
    (0x641610 escreve ali). Devolve o tamanho; 0 se algo não bater. */
 int rt_text_get(char *out, int n) {
     out[0] = 0;
-    uint32_t o = RD32(0x8f70b4u), r = o ? RD32(o + 0x158cu) : 0;
+    uint32_t r = text_recv();
     if (r < 0x10000) return 0;
+    if (text_is_lan(r)) return snprintf(out, (size_t)n, "%.*s", n - 1, lan_name()) < n ? (int)strlen(out) : n - 1;
     int len = (int)RD32(r + 0xc);
     if (len <= 0 || len > 0x40 || len >= n) return 0;
     for (int i = 0; i < len; i++) { uint8_t ch = RD8(r + 0x1b4 + (uint32_t)i); if (ch < 0x20) { out[0] = 0; return 0; } out[i] = (char)ch; }
@@ -1107,20 +1154,6 @@ static void u_MapVirtualKeyA(CPU *c) {
     RET_STD(2, r);
 }
 static void u_MessageBoxW(CPU *c) { fprintf(stderr, "[MessageBoxW]\n"); RET_STD(4, 1); }
-
-/* ---------- rede: desativada (foco no modo campanha) ---------- */
-static void n_WSAStartup(CPU *c) { RET_STD(2, 10091); /* WSASYSNOTREADY */ }
-static void n_WSACleanup(CPU *c) { RET_STD(0, 0); }
-static void n_WSAGetLastError(CPU *c) { RET_STD(0, 10091); }
-static void n_socket(CPU *c) { RET_STD(3, 0xFFFFFFFFu); }
-static void n_WSASocketA(CPU *c) { RET_STD(6, 0xFFFFFFFFu); }
-static void n_gethostbyname(CPU *c) { RET_STD(1, 0); }
-static void n_closesocket(CPU *c) { RET_STD(1, 0); }
-static void n_htons(CPU *c) { RET_STD(1, __builtin_bswap16((uint16_t)ARG(0))); }
-static void n_ntohs(CPU *c) { RET_STD(1, __builtin_bswap16((uint16_t)ARG(0))); }
-static void n_htonl(CPU *c) { RET_STD(1, __builtin_bswap32(ARG(0))); }
-static void n_ntohl(CPU *c) { RET_STD(1, __builtin_bswap32(ARG(0))); }
-static void n_inet_addr(CPU *c) { RET_STD(1, 0xFFFFFFFFu); }
 
 /* ---------- MSVCR80 ---------- */
 
@@ -1473,10 +1506,12 @@ static const Impl impls[] = {
 #undef U
     { "GetStockObject", g_GetStockObject },
     { "InternetGetConnectedState", wi_InternetGetConnectedState },
-    { "WSAStartup", n_WSAStartup }, { "WSACleanup", n_WSACleanup }, { "WSAGetLastError", n_WSAGetLastError },
-    { "socket", n_socket }, { "WSASocketA", n_WSASocketA }, { "gethostbyname", n_gethostbyname },
-    { "closesocket", n_closesocket }, { "htons", n_htons }, { "ntohs", n_ntohs }, { "htonl", n_htonl },
-    { "ntohl", n_ntohl }, { "inet_addr", n_inet_addr }, { "CoInitialize", o_CoInitialize },
+#define N(n) { #n, n_##n },
+    NET_FUNCS(N)
+#undef N
+    { "ntohs", n_htons }, { "ntohl", n_htonl },   /* a troca de bytes é a mesma nos dois sentidos */
+    { "WSACreateEvent", n_WSACreateEvent }, { "WSAResetEvent", k_ResetEvent }, { "WSACloseEvent", k_CloseHandle },
+    { "CoInitialize", o_CoInitialize },
     { "CoCreateInstance", o_CoCreateInstance }, { "CoSetProxyBlanket", o_CoSetProxyBlanket },
     { "SysAllocString", o_SysAllocString }, { "SysFreeString", o_SysFreeString },
 #define C(n) { #n, c_##n }
@@ -1493,7 +1528,7 @@ static const Impl impls[] = {
     C(_CIsqrt), C(_CIexp), C(_CIlog), C(_CIatan), C(_CIasin), C(_CIacos), C(_CIatan2), C(_CIpow), C(_CIfmod),
     C(qsort), C(sprintf), C(_snprintf), C(_vsnprintf), C(_vsnprintf_s), C(printf), C(fopen), C(fopen_s),
     C(fclose), C(fread), C(fwrite), C(fseek), C(ftell), C(rewind), C(feof), C(fflush), C(fgets), C(fprintf),
-    C(_stat64), C(_ftime64), C(_splitpath_s), C(_makepath_s), C(_beginthreadex),
+    C(_stat64), C(_ftime64), C(_splitpath_s), C(_makepath_s), C(_beginthreadex), { "_endthreadex", k_ExitThread },
 #undef C
     { "_except_handler4_common", c_except_handler4_common },
     { "?terminate@@YAXXZ", c_terminate },
@@ -1790,7 +1825,7 @@ void imp_init(void) {
 static const char *ws2_ordinal(const char *dll, const char *name) {
     static const struct { int o; const char *n; } t[] = {
         {1,"accept"},{2,"bind"},{3,"closesocket"},{4,"connect"},{6,"getsockname"},{8,"htonl"},{9,"htons"},
-        {10,"inet_addr"},{11,"inet_ntoa"},{12,"ioctlsocket"},{14,"ntohl"},{15,"ntohs"},{16,"recv"},
+        {10,"ioctlsocket"},{11,"inet_addr"},{12,"inet_ntoa"},{14,"ntohl"},{15,"ntohs"},{16,"recv"},
         {17,"recvfrom"},{18,"select"},{19,"send"},{20,"sendto"},{21,"setsockopt"},{23,"socket"},
         {52,"gethostbyname"},{111,"WSAGetLastError"},{115,"WSAStartup"},{116,"WSACleanup"},{151,"__WSAFDIsSet"} };
     if (name[0] != '#' || strncasecmp(dll, "ws2_32", 6)) return name;

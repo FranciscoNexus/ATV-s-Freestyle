@@ -11,6 +11,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 mkdir -p "$W/res" "$W/classes" "$W/dex" "$W/apk/lib/arm64-v8a"
 for d in "$HERE"/icon/mipmap-* "$HERE"/apk/res/*; do cp -r "$d" "$W/res/"; done
+# PKG=<pacote> e NOME=<nome na tela>: app separado, instalado ao lado do oficial (PKG=com.atvsfreestyle.teste NOME=teste N=2: a versão aparece como "1.2-teste2").
+# As classes continuam em com.atvsfreestyle, por isso os nomes delas ficam completos.
+MANIFEST=$W/AndroidManifest.xml; cp "$HERE/apk/AndroidManifest.xml" "$MANIFEST"
+if [ -n "${PKG:-}" ]; then
+  sed -i -e 's/android:name="\./android:name="com.atvsfreestyle./' -e "s/package=\"com.atvsfreestyle\"/package=\"$PKG\"/" \
+    -e "s/android:label=\"[^\"]*\"/android:label=\"${NOME:-teste}\"/" -e "s/android:versionName=\"\([^\"]*\)\"/android:versionName=\"\1-${NOME:-teste}${N:-}\"/" "$MANIFEST"
+  sed -i "s/targetPackage=\"com.atvsfreestyle\"/targetPackage=\"$PKG\"/" "$W/res/xml/shortcuts.xml"
+fi
 "$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"
 # XL_AN=<pasta com *_an.txt>: versão final (tradutor no aparelho); a análise vai em assets/xl
 # pt.bin: textos do jogo em português
@@ -22,7 +30,7 @@ cp "$HERE/arquivos.txt" "$W/assets/"
 # ORIGINAIS=<lista "sha256 caminho">: arquivos do jogo que têm o conteúdo conferido (Arquivos.java); não fica no repositório. Sem ela, só os nomes são conferidos
 if [ -n "${ORIGINAIS:-}" ]; then cp "$ORIGINAIS" "$W/assets/originais.txt"; else echo "aviso: sem ORIGINAIS, o app não confere o conteúdo de rider_01 a rider_07"; fi
 if [ -n "${XL_AN:-}" ]; then mkdir -p "$W/assets/xl"; cp "$XL_AN"/*_an.txt "$W/assets/xl/"; fi
-"$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay -0 .voz -A "$W/assets"
+"$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$MANIFEST" "$W/res.zip" --auto-add-overlay -0 .voz -A "$W/assets"
 javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.jar" -cp "$PLAT:$BT/core-lambda-stubs.jar" -d "$W/classes" \
   $(find "$SDL_SRC/android-project/app/src/main/java" -name '*.java') $(find "$HERE/apk/java" -name '*.java') > "$W/javac.log" 2>&1 || { cat "$W/javac.log"; echo "javac falhou"; exit 1; }
 "$BT/d8" --release --min-api 29 --lib "$PLAT" --classpath "$BT/core-lambda-stubs.jar" --output "$W/dex" $(find "$W/classes" -name '*.class')

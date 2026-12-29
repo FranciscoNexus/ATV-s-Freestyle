@@ -3,12 +3,14 @@
    em recomp/gen.py) e todas as chamadas passam a vir para cá. */
 #include <stdio.h>
 #include <string.h>
+#include "velocimetro.h"
 #include "cpu.h"
 #include "x86ops.h"
 #include "diag.h"
 #include <pthread.h>
 #include "voz.h"
 #include "rt.h"
+static void som_resumo(void);   /* sons que não tocaram; ver ev_get_log */
 
 void F_300aa45(CPU *c);
 void F_300a970(CPU *c);
@@ -221,6 +223,7 @@ int android_quit_task(void) __attribute__((weak));
 void F_4ca5a0_gen(CPU *c);
 void F_4ca5a0(CPU *c) {
     if (RD32(c->esp + 4) == 1 && !getenv("ATV_QUIT_NORMAL")) {
+        som_resumo();
         diag("estado", "Quit confirmado no menu do jogo: saindo");
         fflush(NULL);
         /* Android: o Java tira o app dos recentes e mata o processo; se não
@@ -231,66 +234,13 @@ void F_4ca5a0(CPU *c) {
     F_4ca5a0_gen(c);
 }
 
-/* ---------- Freeride no menu principal, sem online ----------
-   O jogo só oferece o Freeride dentro de uma sala online, mas a lógica da prova
-   (cPlayerFreerideLogic) é local. O item do menu (gfxpatch.c) manda SetPlayModeMM
-   com "FreerideMode": o jogo recebe "SinglePlayer" (evento único), a prova vira
-   Freeride com um piloto só, como no Contra o relógio, e a tela de tipo de evento
-   (0x15) é pulada: do menu (0x10) vai à lista de pistas (0x24), e dela volta ao menu.
-   G = 0x91bbb8 (preparação da prova): +0 tipo (2 = Freeride), +4 variação,
-   +0x80 modo (3, 4 e 5 = online), +0x84 classe, +0x88 número de pilotos. */
-#define FR_G 0x91bbb8u
-static int fr_on, fr_menu;   /* escolhido no menu; dentro do comando do menu */
-void F_4ca730_gen(CPU *c);
-void F_4ca730(CPU *c) {   /* thiscall(?, comando, ?, argumento) do menu principal; comando 0 = SetPlayModeMM */
-    const uint32_t E = c->esp, arg = RD32(E + 16);
-    if (RD32(E + 8) || !arg) { F_4ca730_gen(c); return; }
-    fr_on = !strcmp((const char *)M + arg, "FreerideMode");
-    if (!fr_on) { F_4ca730_gen(c); return; }
-    WR32(E + 16, 0x82ce08);   /* "SinglePlayer" */
-    fr_menu = 1;
-    F_4ca730_gen(c);
-    fr_menu = 0;
-    WR32(FR_G, 2); WR32(FR_G + 4, 0); WR32(FR_G + 0x84, 2); WR32(FR_G + 0x88, 1);
-    diag("estado", "Freeride pelo menu principal (sem online)");
-}
-void F_4f9f30_gen(CPU *c);
-void F_4f9f30(CPU *c) {   /* thiscall(tela): abre uma tela do menu */
-    if (fr_on && RD32(c->esp + 4) == 0x15) WR32(c->esp + 4, fr_menu ? 0x24 : 0x10);
-    F_4f9f30_gen(c);
-}
-/* 0x4e7a80: a cada quadro do Freeride, troca o dano/pontos do piloto com a sessão de
-   rede. Sem sala não há sessão (o ponteiro é nulo): responde "nada recebido". */
-void F_4e7a80_gen(CPU *c);
-void F_4e7a80(CPU *c) {
-    const uint32_t m = RD32(FR_G + 0x80);
-    if (m >= 3 && m <= 5) { F_4e7a80_gen(c); return; }
-    WR8(RD32(c->esp + 20), 0);
-    c->esp += 4 + 0x18;
-}
-
-/* 0x4e51e0 (thiscall(entrada, saída), uma vez por quadro e piloto): decide quedas e
-   voltas à pista. No Freeride do menu dá para explorar o mapa: os avisos de "saiu do
-   caminho" chegam apagados, como faz a opção QA_DisableRespots dos criadores do jogo.
-   Entrada: +0 posição (y para cima), +0x4c tempo do quadro, +0x9c progresso negativo,
-   +0x9d nó da pista, +0x9e material do chão, +0x9f e +0xa0 caixa de volta, +0xa3 fora da
-   pista (encurta o tempo de "preso"), +0xc0 e +0xc4 tempo na contramão. Continuam:
-   tombos, batidas, "Voltar à pista" (+0xa1) e a volta de quem fica preso. Quem passar
-   direto pelo chão e cair sem parar volta à pista (+0x9c, que nunca derruba). */
-void F_4e51e0_gen(CPU *c);
-void F_4e51e0(CPU *c) {
-    static float ly, t;
-    if (fr_on && RD32(FR_G) == 2 && !RD32(FR_G + 0x80)) {
-        const uint32_t in = RD32(c->esp + 4);
-        const float h = ldf(in + 4), dt = ldf(in + 0x4c);
-        t = dt > 0 && (ly - h) > 25 * dt && (ly - h) < 200 * dt ? t + dt : 0;
-        ly = h;
-        WR8(in + 0x9c, t > 5);
-        WR32(in + 0x9d, 0);   /* 0x9d a 0xa0 */
-        WR8(in + 0xa3, 0);
-        stf(in + 0xc0, 0); stf(in + 0xc4, 0);
-    }
-    F_4e51e0_gen(c);
+/* 0x7485b0 (cdecl(lista, tipo, ms)): pergunta à rede local quem tem partida aberta e
+   espera ms parado. O jogo espera 1 s; num celular a resposta pode chegar depois
+   disso, porque o Wi-Fi dorme entre um pacote e outro. net.c repete a pergunta. */
+void F_7485b0_gen(CPU *c);
+void F_7485b0(CPU *c) {
+    if (RD32(c->esp + 12) < 2000) WR32(c->esp + 12, 2000);
+    F_7485b0_gen(c);
 }
 
 /* 0x646750: o jogo usa WMI para listar os controles XInput (VID/PID) e marcar
@@ -384,6 +334,8 @@ static volatile int g_race_st = -1;
 static volatile double g_race_t;
 static volatile uint32_t g_pause_obj;
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static volatile int g_race_over;   /* a tela de fim já apareceu; dela até a próxima largada não há mais comandos nem velocímetro */
+int rt_race_over(void) { return g_race_over; }
 void rt_prompt_refresh(void);
 void F_4e17b0_gen(CPU *c);
 void F_4e17b0(CPU *c) {
@@ -392,8 +344,8 @@ void F_4e17b0(CPU *c) {
     if (!self) return;
     int st = (int)RD32(self + 8);
     int mudou = st != g_race_st;
-    if (mudou) diag("corrida", "estado da corrida: %d", st);
-    if (st < 5) g_pause_obj = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
+    if (mudou) { diag("corrida", "estado da corrida: %d", st); som_resumo(); }
+    if (st < 5) g_pause_obj = 0, g_race_over = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
     g_race_st = st;
     g_race_t = mono();
     if (mudou) rt_prompt_refresh();
@@ -407,6 +359,7 @@ void rt_race_hold(int on) {
     if (on) { if (g_race_hold < 0) g_race_hold = race_live(); }
     else { if (g_race_hold == 1) g_race_t = mono(); g_race_hold = -1; }
 }
+int rt_race_last(void) { return g_race_st; }   /* o último estado, mesmo com o jogo pausado */
 int rt_race_state_raw(void) { return race_live() ? g_race_st : -1; }
 /* vídeo que pode ser pulado na tela agora: 1 = apresentação da pista (corrida
    no estado 1 com um vídeo aberto), 2 = vídeo com narração e legenda (os do
@@ -432,6 +385,7 @@ void F_423060(CPU *c) {
     if (self >= 0x10000 && RD32(self + 0xc) - 1 < 4) {
         if (g_pause_obj != self) diag("corrida", "pausa: estado %u", RD32(self + 0xc));
         g_pause_obj = self;
+        if (RD32(self + 0xc) >= 3 && RD32(0x91bbb8) == 2) g_race_over = 1;   /* só no Freeride: nos outros o estado muda sozinho */
     }
 }
 int rt_race_paused(void) {
@@ -444,12 +398,12 @@ int rt_race_paused(void) {
 }
 int rt_race_state(void) {
     if (!race_live()) return 0;
-    return g_race_st == 7 || g_race_st == 8 ? 0 : 1;
+    return g_race_st == 7 || g_race_st == 8 || g_race_over ? 0 : 1;
 }
 
 /* ---------- modo foto ----------
    O botão de câmera do app congela a corrida, apaga o HUD do jogo e deixa o dedo
-   girar a câmera em volta do piloto. Tudo acontece na thread do jogo:
+   girar a câmera em volta do piloto; a pinça de dois dedos aproxima e afasta. Tudo acontece na thread do jogo:
    0x411970 (thiscall, corrida; 2 args) roda uma vez por quadro, com a corrida
    andando ou pausada; 0x422460 (thiscall, corrida+8) monta a vista do quadro a
    partir da câmera final, em [this+8]+0x100: posição (3 floats) e, em +0x10, as
@@ -461,22 +415,25 @@ int rt_race_state(void) {
 #include <math.h>
 #define PAUSE_PTR 0x8f70b0u
 #define HUD_HIDE  0x91f0d4u
-static volatile int g_ph_want, g_ph_on, g_ph_dx, g_ph_dy;   /* pedido do app; em uso; arrasto pendente em 1/10000 da altura da tela */
+static volatile int g_ph_want, g_ph_on, g_ph_dx, g_ph_dy, g_ph_dz;   /* pedido do app; em uso; arrasto pendente em 1/10000 da altura da tela; pinça em 1/10000 de ln(razão) */
 static volatile double g_ph_t;
 static struct {
     uint32_t cam, race; int froze, moved;
     float t[3], rel[3], row[3][3];   /* piloto, câmera em relação a ele e linhas da câmera ao entrar */
     float az, el, el0, side;         /* giro acumulado, elevação atual e a do começo, sentido do giro */
+    float dist, z;                   /* distância ao piloto ao entrar e quanto dela vale agora (1 = a do começo) */
 } ph;
 static float gf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
 static void pf(uint32_t a, float f) { uint32_t v; memcpy(&v, &f, 4); WR32(a, v); }
 static uint32_t fbits(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
 
-void rt_photo_set(int on) { if (on) g_ph_dx = g_ph_dy = 0; g_ph_want = on != 0; }
+void rt_photo_set(int on) { if (on) g_ph_dx = g_ph_dy = g_ph_dz = 0; g_ph_want = on != 0; }
 void rt_photo_drag(float dx, float dy) {
     __atomic_fetch_add(&g_ph_dx, (int)lrintf(dx * 10000), __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_ph_dy, (int)lrintf(dy * 10000), __ATOMIC_RELAXED);
 }
+/* lnk = ln(abertura nova dos dedos / abertura antiga): positivo aproxima */
+void rt_photo_zoom(float lnk) { __atomic_fetch_add(&g_ph_dz, (int)lrintf(lnk * 10000), __ATOMIC_RELAXED); }
 /* 0 = fora; 1 = pedido, ainda sem quadro; 2 = na tela. Sem quadros de corrida por 1,5 s o modo acabou */
 int rt_photo_state(void) {
     if (!g_ph_want && !g_ph_on) return 0;
@@ -487,7 +444,7 @@ int rt_photo_state(void) {
 int rt_photo_on(void) { return g_ph_want || (g_ph_on && mono() - g_ph_t < 1.5); }
 
 /* altura do terreno em (x, z): o mesmo caminho do reposicionamento na pista (0x411d20) */
-static int ph_ground(CPU *c, uint32_t game, float x, float z, float *y) {
+int rt_ground(CPU *c, uint32_t game, float x, float z, float *y) {
     static uint32_t cell;
     uint32_t w = RD32(game + 0x68), ter = w >= 0x10000 ? RD32(w + 0x1c) : 0;
     if (ter < 0x10000) return 0;
@@ -517,25 +474,33 @@ static void ph_tilt(const float v[3], float kx, float kz, float a, float o[3]) {
     o[2] = v[2] * k + kx * v[1] * s + kz * d;
 }
 /* câmera (posição e linhas) para o giro az e a elevação el; o conjunto gira inteiro,
-   então o enquadramento do começo é mantido */
+   então o enquadramento do começo é mantido. O zoom anda na reta até o piloto, que
+   por isso fica no mesmo ponto da tela */
 static void ph_pose(float az, float el, float pos[3], float row[3][3]) {
     float r[3], q[3];
     ph_yaw(ph.rel, az, r);
     float h = hypotf(r[0], r[2]), kx = h > 1e-4f ? -r[2] / h : 1, kz = h > 1e-4f ? r[0] / h : 0;
     ph_tilt(r, kx, kz, el - ph.el0, q);
-    for (int i = 0; i < 3; i++) pos[i] = ph.t[i] + q[i];
+    for (int i = 0; i < 3; i++) pos[i] = ph.t[i] + q[i] * ph.z;
     if (row) for (int i = 0; i < 3; i++) { ph_yaw(ph.row[i], az, r); ph_tilt(r, kx, kz, el - ph.el0, row[i]); }
 }
 #define PH_CLEAR 0.4f    /* folga até o chão */
 #define PH_TOP   1.48f   /* ~85 graus */
+#define PH_NEAR  1.6f    /* zoom: mais perto e mais longe do piloto, em metros */
+#define PH_FAR   16.0f
 static int ph_clear(CPU *c, uint32_t game, float el) {
     float p[3], y;
     ph_pose(ph.az, el, p, NULL);
-    return !ph_ground(c, game, p[0], p[2], &y) || p[1] >= y + PH_CLEAR;
+    return !rt_ground(c, game, p[0], p[2], &y) || p[1] >= y + PH_CLEAR;
 }
 static void ph_turn(CPU *c, uint32_t game) {
     int dx = __atomic_exchange_n(&g_ph_dx, 0, __ATOMIC_RELAXED), dy = __atomic_exchange_n(&g_ph_dy, 0, __ATOMIC_RELAXED);
-    if (!dx && !dy) return;
+    int dz = __atomic_exchange_n(&g_ph_dz, 0, __ATOMIC_RELAXED);
+    if (!dx && !dy && !dz) return;
+    if (dz && ph.dist > 0.01f) {   /* quem já entrou mais perto ou mais longe que os limites não leva um pulo */
+        float a = fminf(1, PH_NEAR / ph.dist), b = fmaxf(1, PH_FAR / ph.dist);
+        ph.z = fmaxf(a, fminf(b, ph.z * expf(-dz * 1e-4f)));
+    }
     ph.moved = 1;
     ph.az = remainderf(ph.az + ph.side * dx * 1e-4f * 3.0f, 6.2831853f);   /* a altura da tela = ~170 graus */
     float lo = ph.el, el = fmaxf(-1.2f, fminf(PH_TOP, ph.el + dy * 1e-4f * 2.2f));
@@ -559,6 +524,7 @@ static void ph_begin(CPU *c, uint32_t race) {
         for (int j = 0; j < 3; j++) ph.row[i][j] = gf(ph.cam + 0x10 + 0x10 * i + 4 * j);
     }
     ph.el = ph.el0 = atan2f(ph.rel[1], hypotf(ph.rel[0], ph.rel[2]));
+    ph.dist = sqrtf(ph.rel[0] * ph.rel[0] + ph.rel[1] * ph.rel[1] + ph.rel[2] * ph.rel[2]); ph.z = 1;
     /* arrastar para a direita leva a câmera para a esquerda dela, como nos jogos de celular */
     ph.side = ph.rel[2] * ph.row[0][0] - ph.rel[0] * ph.row[0][2] > 0 ? -1.0f : 1.0f;
     int online = net >= 0x10000 && (RD32(net + 8) == 2 || RD32(net + 8) == 3);
@@ -572,18 +538,20 @@ static void ph_begin(CPU *c, uint32_t race) {
     WR8(HUD_HIDE, 1);
     g_ph_on = 1;
     diag("foto", "modo foto ligado (%s); câmera a %.1f do piloto, elevação %.0f graus", online ? "online, a corrida continua" : "corrida congelada",
-         sqrtf(ph.rel[0] * ph.rel[0] + ph.rel[1] * ph.rel[1] + ph.rel[2] * ph.rel[2]), ph.el0 * 57.29578f);
+         ph.dist, ph.el0 * 57.29578f);
 }
 static void ph_end(CPU *c) {
     uint32_t P = RD32(PAUSE_PTR);
     WR8(HUD_HIDE, 0);
     g_ph_on = 0;
     if (ph.froze && P >= 0x10000 && RD32(P + 0xc) == 1) { c->ecx = P; rt_guest_call(c, 0x4232a0, 0, NULL); }
-    diag("foto", "modo foto desligado; giro %.0f graus, elevação %.0f graus", ph.az * 57.29578f, ph.el * 57.29578f);
+    diag("foto", "modo foto desligado; giro %.0f graus, elevação %.0f graus, câmera a %.1f do piloto", ph.az * 57.29578f, ph.el * 57.29578f, ph.dist * ph.z);
 }
 void F_411970_gen(CPU *c);
+uint32_t rt_race_obj;   /* a corrida em andamento, a cada quadro; +4 = o objeto com a pista e os pilotos */
 void F_411970(CPU *c) {
-    uint32_t race = c->ecx;
+    uint32_t race = rt_race_obj = c->ecx;
+    rt_speed_tick(race);
     if (g_ph_want || g_ph_on) {
         if (g_ph_on && race != ph.race) { WR8(HUD_HIDE, 0); g_ph_on = g_ph_want = 0; }   /* outra corrida */
         else if (g_ph_on && !g_ph_want) ph_end(c);
@@ -595,7 +563,9 @@ void F_411970(CPU *c) {
         }
         c->ecx = race;
     }
+    const uint32_t fx = RD32(c->esp + 8);
     F_411970_gen(c);
+    { int rt_fall_color(void); if (fx >= 0x10000 && rt_fall_color()) WR32(fx + 0x20, 0); }   /* Sem Limites: a queda continua colorida */
 }
 void F_422460_gen(CPU *c);
 void F_422460(CPU *c) {
@@ -607,6 +577,11 @@ void F_422460(CPU *c) {
             pf(ph.cam + 4 * i, p[i]);
             for (int j = 0; j < 3; j++) pf(ph.cam + 0x10 + 0x10 * i + 4 * j, r[i][j]);
         }
+    } else if (rt_race_obj && RD32(c->ecx + 8) == RD32(RD32(rt_race_obj + 4) + 0x9c)) {   /* queda no Sem Limites (andar.h) */
+        void rt_walk_cam(CPU *c, uint32_t m);
+        CPU keep = *c;
+        rt_walk_cam(c, RD32(c->ecx + 8) + 0x100);
+        *c = keep;
     }
     F_422460_gen(c);
 }
@@ -725,13 +700,80 @@ static void ev_name(uint32_t a, char *out, size_t n) {
     if (a >= 0x10000) for (; i + 1 < n; i++) { char ch = (char)RD8(a + i); if (!ch) break; out[i] = (ch >= 32 && ch < 127) ? ch : '?'; }
     out[i] = 0;
 }
+/* Sons que não tocaram: conta por nome e resume, só com o que é novo, a cada
+   mudança de estado da corrida e ao sair (som_resumo). O jogo procura primeiro no
+   grupo, só com o nome, e depois no sistema, com o caminho inteiro: a falha do
+   grupo só vale se o sistema não foi consultado para o mesmo nome. */
+#define EV_N 4096
+typedef struct { uint32_t h, base; char nm[72]; uint8_t path; uint32_t res; unsigned ok, info, play, start, seen; } EvS;
+static EvS ev_t[EV_N];
+static struct { uint32_t h; int k; } ev_h[1024];   /* handle -> nome, para as falhas de Event::start */
+static unsigned ev_full;
+static pthread_mutex_t ev_mx = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t ev_hash(const char *s) { uint32_t h = 2166136261u; while (*s) h = (h ^ (uint8_t)*s++) * 16777619u; return h ? h : 1; }
+static int ev_find(const char *nm) {
+    uint32_t h = ev_hash(nm);
+    for (uint32_t i = 0; i < EV_N; i++) {
+        EvS *e = &ev_t[(h + i) & (EV_N - 1)];
+        if (e->h == h) return (int)(e - ev_t);
+        if (!e->h) {
+            if (ev_full >= EV_N * 3 / 4) return -1;
+            ev_full++;
+            const char *b = strrchr(nm, '/');
+            snprintf(e->nm, sizeof e->nm, "%s", nm);
+            e->path = b != NULL; e->base = ev_hash(b ? b + 1 : nm); e->h = h;
+            return (int)(e - ev_t);
+        }
+    }
+    return -1;
+}
+static const char *ev_why(uint32_t r) {
+    switch (r) {
+        case 36: return "o som já tinha acabado";
+        case 37: return "pedido inválido do jogo";
+        case 87: return "não existe nos arquivos de som do jogo";
+    }
+    return "recusado pelo FMOD";
+}
+static void som_resumo(void) {
+    int n = 0;
+    pthread_mutex_lock(&ev_mx);
+    for (int i = 0; i < EV_N; i++) {
+        EvS *e = &ev_t[i];
+        unsigned f = e->info + e->play + e->start;
+        if (!e->h || !f || e->seen) continue;
+        if (!e->start) {
+            if (e->ok) continue;
+            int dup = 0;
+            for (int j = 0; !e->path && !dup && j < EV_N; j++) dup = ev_t[j].h && ev_t[j].path && ev_t[j].base == e->base;
+            if (dup) { e->seen = 1; continue; }
+        }
+        e->seen = 1;
+        if (!n++) diag("som", "sons que não tocaram (só os novos desde o último resumo):");
+        diag("som", "  \"%s\": %s (FMOD_RESULT %u) | %u ao consultar, %u ao pedir, %u ao tocar", e->nm, ev_why(e->res), e->res, e->info, e->play, e->start);
+    }
+    if (n) diag("som", "total do resumo: %d som(ns)%s", n, ev_full >= EV_N * 3 / 4 ? "; tabela cheia, pode faltar nome" : "");
+    pthread_mutex_unlock(&ev_mx);
+}
 static void ev_get_log(const char *who, uint32_t name, uint32_t mode, uint32_t res, uint32_t outp) {
     if (getenv("ATV_NO_SOMLOG")) return;
     char nm[96]; ev_name(name, nm, sizeof nm);
     char k[128]; snprintf(k, sizeof k, "ev:%s:%s", who, nm);
     static unsigned fails;
+    pthread_mutex_lock(&ev_mx);
+    int t = ev_find(nm);
+    if (t >= 0) {
+        EvS *e = &ev_t[t];
+        if (res) { e->res = res; if (mode & 4) e->info++; else e->play++; }   /* 4 = FMOD_EVENT_INFOONLY */
+        else {
+            e->ok++;
+            uint32_t h = outp >= 0x10000 && !(mode & 4) ? RD32(outp) : 0;
+            if (h) { uint32_t q = (h * 2654435761u) >> 22; ev_h[q].h = h; ev_h[q].k = t; }
+        }
+    }
+    pthread_mutex_unlock(&ev_mx);
     if (res != 0) {
-        if (fails < 40 || (fails & (fails - 1)) == 0)
+        if (fails < 10)
             diag("som", "%s getEvent(\"%s\", modo 0x%x) falhou: FMOD_RESULT %u (vez %u)", who, nm, mode, res, fails + 1);
         fails++;
     } else if (diag_once(k)) {
@@ -750,14 +792,53 @@ void F_3219c30(CPU *c) {
     F_3219c30_gen(c);
     ev_get_log("sistema", name, mode, c->eax, outp);
 }
+/* As batidas do quadriciclo do jogador ("collisions/…/BIKE_*" e "TYRE_*"; os outros são AIBIKE).
+   Quando ele é posto em pé atrás da câmera, depois de uma queda, as que ainda soam param
+   (rt_bike_hush), e nenhuma começa até o piloto montar (rt_bike_mute, andar.h). */
+int rt_bike_mute(void) __attribute__((weak));
+static uint32_t ev_on[128]; static unsigned ev_on_n;   /* os últimos eventos que começaram */
+static int ev_nm(uint32_t h, char *nm) {   /* com ev_mx; 1 = batida do quadriciclo */
+    const uint32_t q = (h * 2654435761u) >> 22;
+    if (!h || ev_h[q].h != h) return -1;
+    memcpy(nm, ev_t[ev_h[q].k].nm, 72);
+    const char *b = strrchr(nm, '/'); b = b ? b + 1 : nm;
+    return !strncmp(b, "BIKE_", 5) || !strncmp(b, "TYRE_", 5);
+}
+static uint32_t ev_call(CPU *c, uint32_t imp, uint32_t h, uint32_t x) {
+    const uint32_t f = RD32(imp), a[2] = { h, x }; CPU keep = *c;
+    const uint32_t r = f ? rt_guest_call(c, f, 2, a) : 1;
+    *c = keep;
+    return r;
+}
+void rt_bike_hush(CPU *c) {
+    static uint32_t st; char l[600]; int at = 0, n = 0;
+    if (!st && !(st = rt_malloc(16))) return;
+    for (int i = 0; i < 128; i++) {
+        char nm[72]; pthread_mutex_lock(&ev_mx); const uint32_t h = ev_on[i]; const int k = ev_nm(h, nm); pthread_mutex_unlock(&ev_mx);
+        if (k < 0) continue;
+        int dup = 0; for (int j = 0; j < i && !dup; j++) dup = ev_on[j] == h;
+        WR32(st, 0);
+        if (dup || ev_call(c, 0x7e6544, h, st) || !(RD32(st) & 0x18)) continue;   /* getState: 8 = tocando, 0x10 = com canais ativos */
+        if (k) { ev_call(c, 0x7e6530, h, 1); n++; }                          /* stop(já) */
+        if (at < (int)sizeof l - 80) at += snprintf(l + at, sizeof l - (size_t)at, "%s%s%s", at ? ", " : "", k ? "*" : "", nm);
+    }
+    diag("som", "quadriciclo em pé: %d som(ns) de batida parado(s) (*); tocando: %s", n, at ? l : "nada");
+}
 void F_3210e40_gen(CPU *c);
 void F_3210e40(CPU *c) {
     uint32_t h = RD32(c->esp + 4), ra = RD32(c->esp);
+    { char b[72]; pthread_mutex_lock(&ev_mx); const int k = ev_nm(h, b); if (h) ev_on[ev_on_n++ & 127] = h; pthread_mutex_unlock(&ev_mx);
+      if (k == 1 && rt_bike_mute && rt_bike_mute()) { c->eax = 0; c->esp += 8; return; } }
     F_3210e40_gen(c);
     if (c->eax != 0 && !getenv("ATV_NO_SOMLOG")) {
         static unsigned n;
+        char nm[72] = "?";
+        uint32_t q = (h * 2654435761u) >> 22;
+        pthread_mutex_lock(&ev_mx);
+        if (ev_h[q].h == h && h) { EvS *e = &ev_t[ev_h[q].k]; e->res = c->eax; e->start++; memcpy(nm, e->nm, sizeof nm); }
+        pthread_mutex_unlock(&ev_mx);
         if (n < 40 || (n & (n - 1)) == 0)
-            diag("som", "Event::start(handle 0x%08x) falhou: FMOD_RESULT %u, chamado de 0x%08x (vez %u)", h, c->eax, ra, n + 1);
+            diag("som", "Event::start(\"%s\", handle 0x%08x) falhou: FMOD_RESULT %u, chamado de 0x%08x (vez %u)", nm, h, c->eax, ra, n + 1);
         n++;
     }
 }
@@ -930,6 +1011,57 @@ void F_41ff60(CPU *c) {
         diag("treino", "animação mostrada: %u (%s), flag %u, filme 0x%08x", i, train_anim_name(i), fl, mv);
 }
 
+/* Vagas da garagem com a opção ligada. O jogo guarda a tranca no próprio estado
+   da vaga (garagem = [0x8f3140]+0x140; vaga i em +0x10+0x250*i: 0 vazia,
+   1 em montagem, 2 montada, 3 trancada), e a chave Unlock_Everything não olha
+   para ela. Aqui as trancadas viram vazias e g_vagas lembra quais foram. Ao
+   desligar, as que continuam vazias voltam a trancar; um quadriciclo montado
+   numa delas fica. No save, as vazias emprestadas são gravadas como trancadas. */
+#define VAGAS 11u
+static uint32_t g_vagas;       /* bit i = vaga aberta só pela opção */
+static volatile int g_vagas_io;  /* save sendo lido ou gravado: o quadro não mexe */
+static uint32_t vaga_garagem(void) {
+    uint32_t p = RD32(0x8f3140);
+    return p && RD32(p + 0x140) == 0x7f5efc ? p + 0x140 : 0;
+}
+static uint32_t vaga_estado(uint32_t gar, uint32_t i) { return gar + 0x10 + 0x250 * i; }
+static void vagas_fecha(uint32_t gar) {
+    for (uint32_t i = 0; i < VAGAS; i++)
+        if ((g_vagas >> i & 1) && RD32(vaga_estado(gar, i)) == 0) WR32(vaga_estado(gar, i), 3);
+    g_vagas = 0;
+}
+static void vagas_tick(int on) {
+    uint32_t gar;
+    if (g_vagas_io || (!on && !g_vagas) || !(gar = vaga_garagem())) return;
+    if (!on) { vagas_fecha(gar); return; }
+    for (uint32_t i = 0; i < VAGAS; i++)
+        if (RD32(vaga_estado(gar, i)) == 3) { WR32(vaga_estado(gar, i), 0); g_vagas |= 1u << i; }
+}
+/* 0x427e10 (thiscall garagem; arquivo; ret 4): lê e grava a garagem no save */
+void F_427e10_gen(CPU *c);
+void F_427e10(CPU *c) {
+    uint32_t gar = vaga_garagem();
+    int nossa = gar && c->ecx == gar;
+    if (nossa) { g_vagas_io = 1; vagas_fecha(gar); }
+    F_427e10_gen(c);
+    if (nossa) g_vagas_io = 0;   /* o próximo quadro abre de novo */
+}
+/* 0x42c060 (thiscall liberáveis = [0x8f3140]+0x22d0; tours completos, valer; ret 8):
+   entrega a próxima vaga da carreira. +0x33c = vagas já entregues (tours + 2). O
+   jogo desiste quando a vaga da vez não está trancada, e as seguintes nunca mais
+   sairiam: a vaga aberta pela opção tem de contar como entregue. */
+void F_42c060_gen(CPU *c);
+void F_42c060(CPU *c) {
+    uint32_t u = c->ecx, tours = RD32(c->esp + 4), gar = vaga_garagem(), k = RD32(u + 0x33c);
+    if (gar && u == gar - 0x140 + 0x22d0 && k < VAGAS && k < RD32(0x8b0a24) && tours + 2 > k && RD32(vaga_estado(gar, k)) != 3) {
+        if (RD8(c->esp + 8)) { WR32(u + 0x33c, k + 1); g_vagas &= ~(1u << k); }
+        c->eax = 1;
+        c->esp += 12;
+        return;
+    }
+    F_42c060_gen(c);
+}
+
 /* "Liberar todas as pistas" (menu lateral, ATV_UNLOCK_ALL=1): liga as chaves
    de teste do próprio jogo "Profile/Unlockables/Unlock_Everything" (byte em
    0x8f7bd8) e "Unlock All Signature Tricks" (0x8f7bd0). O jogo só as consulta
@@ -941,14 +1073,15 @@ static volatile int g_unlock = -1;
 void rt_set_unlock(int on) {
     int old = g_unlock;
     g_unlock = on;
-    if (on && old != 1) diag("estado", "todas as pistas e manobras liberadas (opção do menu; o save não é alterado)");
+    if (on && old != 1) diag("estado", "pistas, manobras e vagas da garagem liberadas (opção do menu; o save não é alterado)");
     if (!on && old == 1) {
         WR8(0x8f7bd8, 0); WR8(0x8f7bd0, 0);
-        diag("estado", "pistas e manobras de volta ao que está no save");
+        diag("estado", "pistas, manobras e vagas da garagem de volta ao que está no save");
     }
 }
 void rt_unlock_tick(void) {
     if (g_unlock < 0) { const char *e = getenv("ATV_UNLOCK_ALL"); rt_set_unlock(e && *e == '1'); }
+    vagas_tick(g_unlock);
     if (!g_unlock) return;
     if (!RD8(0x8f7bd8)) WR8(0x8f7bd8, 1);
     if (!RD8(0x8f7bd0)) WR8(0x8f7bd0, 1);
@@ -1063,7 +1196,34 @@ void F_497df0(CPU *c) {
    (1 = A, 2 = B, 4 = X, 8 = Y), calculada pelos textos da tela e zerada quando a
    barra some. Chamada a cada quadro, na thread que desenha. */
 static volatile int g_menu_btn = -1;
+/* Tela do logo e menu principal: o gerenciador de telas ([0x8f313c]) guarda em +0xc
+   os ponteiros das telas pelo número (0x38 lugares, 0x404c26). Cada uma é reconhecida pela vtable:
+   0x8140bc = cTitleScreenLayer, 0x8139dc = cMainMenu; +0x70 = 0 fora, 1 entrando, 2 na tela,
+   3 saindo. Só lê. 0 = outra coisa, 1 = tela do logo, 2 = menu principal. */
+static volatile int g_ui_screen;
+static int ui_layer_on(uint32_t list, uint32_t vt, int *at) {
+    uint32_t p = *at >= 0 ? RD32(list + 4 * (uint32_t)*at) : 0;
+    if (p < 0x10000 || p >= 0xF0000000u || RD32(p) != vt) {
+        *at = -1;
+        for (int i = 0; i < 0x38 && *at < 0; i++) {
+            p = RD32(list + 4 * (uint32_t)i);
+            if (p >= 0x10000 && p < 0xF0000000u && !(p & 3) && RD32(p) == vt) *at = i;
+        }
+        if (*at < 0) return 0;
+    }
+    uint32_t s = RD32(p + 0x70);
+    return s == 1 || s == 2;
+}
+static void ui_screen_tick(void) {
+    static int title = -1, menu = -1; static unsigned n;
+    if (n++ & 3) return;   /* a cada 4 quadros */
+    uint32_t mg = RD32(0x8f313c), list = mg >= 0x10000 && mg < 0xF0000000u ? RD32(mg + 0xc) : 0;
+    int s = list < 0x10000 || list >= 0xF0000000u ? 0 : ui_layer_on(list, 0x8139dc, &menu) ? 2 : ui_layer_on(list, 0x8140bc, &title) ? 1 : 0;
+    if (s != g_ui_screen) { g_ui_screen = s; if (s) diag("estado", "%s na tela", s == 1 ? "tela do logo" : "menu principal"); }
+}
+int rt_ui_screen(void) { return g_ui_screen; }
 void rt_bars_tick(void) {
+    ui_screen_tick();
     static double t0; static int last = -1; static unsigned n;
     int live = 0, m = 0;
     for (int i = 0; i < 8; i++) if (g_bars[i]) { live = 1; m |= (int)(RD32(g_bars[i] + 0x1ac) & 15); }
@@ -1649,7 +1809,7 @@ static int pt_alive(int x) {
         uint32_t o = pt_dict[x].orig[i], v = RD32(t + 12 * i + 4);
         if (v == o) continue;
         uint32_t h = RD32(t + 12 * i);
-        if (!o || !v || (v != pt_find(h) && !(pr_buf && (v == pr_buf || v == pr_buf + PR_LEN)))) return 0;
+        if (!o || !v || (v != pt_find(h) && !(pr_buf && v >= pr_buf && v < pr_buf + 3 * PR_LEN))) return 0;
     }
     return 1;
 }
@@ -1663,8 +1823,8 @@ void F_63ed90(CPU *c) {
     pt_load();
     if ((pt_n || g_skip_gap) && t && n && n <= 100000) {
         if (!pr_buf) {
-            uint32_t a = rt_malloc(2 * PR_LEN);
-            if (a) { rt_page_open(a, 2 * PR_LEN); memset(M + a, 0, 2 * PR_LEN); pr_buf = a; }
+            uint32_t a = rt_malloc(3 * PR_LEN);
+            if (a) { rt_page_open(a, 3 * PR_LEN); memset(M + a, 0, 3 * PR_LEN); pr_buf = a; }
         }
         rt_prompt_refresh();
         static int at;
@@ -1678,6 +1838,21 @@ void F_63ed90(CPU *c) {
             pt_dict[x].d = d; pt_dict[x].t = t; pt_dict[x].n = n;
             uint32_t k = pt_apply(x);
             if (pt_n) diag("textos", "%s: %u de %u textos trocados", rt_texts_on() ? "português" : "idioma original", k, n);
+        }
+    }
+    pthread_mutex_unlock(&pt_mu);
+}
+/* fim da prova: "Tempo esgotado!" vira outro texto quando foi o jogador que saiu */
+void rt_end_text(int quit) {
+    pthread_mutex_lock(&pt_mu);
+    if (pr_buf) snprintf((char *)M + pr_buf + 2 * PR_LEN, PR_LEN, "%s", pt_n && rt_texts_on() ? "  Fim do passeio!" : "  Ride over!");   /* os espaços tiram a primeira letra de baixo do relógio */
+    for (int x = 0; pr_buf && x < NDICT; x++) {
+        if (!pt_dict[x].d || !pt_alive(x)) continue;
+        for (uint32_t i = 0, t = pt_dict[x].t; i < pt_dict[x].n; i++) {
+            uint32_t h = RD32(t + 12 * i), o = pt_dict[x].orig[i];
+            if (!o || (h != 0x7b636dd0 && h != 0xe76717c5)) continue;
+            uint32_t s = quit ? pr_buf + 2 * PR_LEN : pt_pick(h);
+            WR32(t + 12 * i + 4, s ? s : o);
         }
     }
     pthread_mutex_unlock(&pt_mu);

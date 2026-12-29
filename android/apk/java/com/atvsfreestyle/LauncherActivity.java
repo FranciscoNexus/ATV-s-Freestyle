@@ -150,8 +150,7 @@ public class LauncherActivity extends Activity {
         root.addView(foot, new android.widget.FrameLayout.LayoutParams(1, 1));
         setContentView(root);
         fullScreen();
-        /* 0.43: procura a Release mais nova em segundo plano (1 tentativa, sem aviso) */
-        Updater.checkOnce(this);
+        Updater.start(this);   /* procura a versão mais nova em segundo plano */
     }
 
     /* Silhueta do passo (fotos de paisagem CC0 dentro; nada do jogo) de um lado
@@ -289,7 +288,7 @@ public class LauncherActivity extends Activity {
            passo a passo vê só ele, uma vez */
         if (!prefs.getBoolean("passo_perf_visto", false)) { single = true; show(ST_PERF); return; }
         /* versão final: falta traduzir (app novo, atualizado ou jogo trocado) */
-        if (Recomp.available(this) && !Recomp.ready(this, prefs, dir)) { show(ST_PREP); return; }
+        if (Recomp.available(this) && !Recomp.ready(this, prefs, dir)) { single = true; show(ST_PREP); return; }   /* só a tela de recompilação, sem os passos de tradução e dublagem */
         startGame();
     }
 
@@ -936,7 +935,8 @@ public class LauncherActivity extends Activity {
         box.addView(tips, tl);
         final View dots = tips.dots(u);
         box.addView(dots, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(56 * u)));
-        footer(Lang.s("Próximo passo", "Next step"), false, null);
+        final boolean last = single || Lang.en;   /* atualização do app ou jogo trocado: daqui vai direto para o jogo */
+        footer(last ? Lang.s("Iniciar jogo", "Start game") : "Próximo passo", false, null);
         Handler h = new Handler(Looper.getMainLooper());
         final int gen = ++prepGen;
         new Thread(() -> {
@@ -977,7 +977,7 @@ public class LauncherActivity extends Activity {
                 prefs.edit().putBoolean(KEY_SETUP, true).apply();
                 if (xl) status.setText(Lang.s("Recompilado: 100%  ·  pronto para jogar", "Recompiled: 100%  ·  ready to play"));
                 /* o usuário lê as dicas no tempo dele e segue pelo botão */
-                footer(Lang.s("Próximo passo", "Start game"), true, v -> { if (Lang.en) { step = -1; startGame(); } else show(ST_TRAD); }).setOnKeyListener(tips.keys);
+                footer(last ? Lang.s("Iniciar jogo", "Start game") : "Próximo passo", true, v -> { if (last) { single = false; step = -1; startGame(); } else show(ST_TRAD); }).setOnKeyListener(tips.keys);
             });
         }).start();
     }

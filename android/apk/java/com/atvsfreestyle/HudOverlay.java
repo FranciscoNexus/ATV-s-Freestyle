@@ -166,7 +166,7 @@ public class HudOverlay extends View {
             if (n > 0) fps = sum > 0 ? String.valueOf(Math.round(k * 1000f / sum)) : "--";
             sum = 0; k = 0;
             for (int i = n - 1; i >= 0 && sum < 500f; i--) { sum += ftRead[i]; k++; }
-            if (k > 0) ms = sum / k < 100 ? String.format("%.1f ms", sum / k) : Math.round(sum / k) + " ms";
+            if (k > 0) ms = sum / k < 100 ? num(String.format("%.1f ms", sum / k)) : Math.round(sum / k) + " ms";
         }
     }
 
@@ -300,7 +300,13 @@ public class HudOverlay extends View {
     private static final String[] LAB_PT = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Bateria ", "FPS ", "1% LOW ", "RES " },
         LAB_EN = { "GPU ", "CPU ", "RAM ", "PWR ", "CPU ", "Battery ", "FPS ", "1% LOW ", "RES " };
     private static String[] lab() { return Lang.en ? LAB_EN : LAB_PT; }
-    private String[] vals() { return new String[] { gpu, cpu, ram, pwr, ctemp, temp, fps, low, res }; }
+    private String[] vals() { return new String[] { gpu, cpu, ram, num(pwr), deg(ctemp), deg(temp), fps, low, res }; }
+    /* com o app em inglês: temperaturas em Fahrenheit e ponto no lugar da vírgula. Só na tela: o hud.csv continua em Celsius */
+    static String num(String v) { return Lang.en ? v.replace(',', '.') : v; }
+    static String deg(String v) {
+        if (!Lang.en || !v.endsWith("°C")) return v;
+        try { return String.format(java.util.Locale.US, "%.1f°F", Float.parseFloat(v.substring(0, v.length() - 2).replace(',', '.')) * 1.8f + 32); } catch (NumberFormatException e) { return v; }
+    }
     private float graphW() { return 60 * dp; }
 
     /* a barra tem o tamanho do que está escrito nela */
@@ -338,7 +344,7 @@ public class HudOverlay extends View {
     float centerX() { return getX() + getWidth() / 2f; }
     /* até a 0.54 a barra tinha largura fixa e sobrava espaço: acha o centro dela na posição salva */
     float oldCenter(float x) {
-        String[] tpl = { "100%", "100%", "100%", "99,9W", "99,9°C", "99,9°C", "120", "", "1080→1220 SGSR" };
+        String[] tpl = { "100%", "100%", "100%", "99,9W", Lang.en ? "199.9°F" : "99,9°C", Lang.en ? "199.9°F" : "99,9°C", "120", "", "1080→1220 SGSR" };
         if (column) return x + getWidth() / 2f;
         float w = (on(7) ? 70 * dp : 0) + 16 * dp;
         for (int i = 0; i < lab().length; i++) if (i != 7 && item(i)) w += lbl.measureText(lab()[i]) + txt.measureText(tpl[i]) + 14 * dp;

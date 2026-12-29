@@ -41,6 +41,7 @@ public class MainActivity extends SDLActivity {
     }
 
     private HudOverlay hud;
+    private LanView lan;       /* corrida em rede: nomes no rodapé e avisos */
     private HeatView heat;                 /* emoji de temperatura */
     private TouchControls touch;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -124,6 +125,7 @@ public class MainActivity extends SDLActivity {
         } catch (Throwable e) { }
         if (HudOverlay.logDir != null) Relatorio.start(this, prefs, logs, dir);
         super.onCreate(savedInstanceState);
+        watchWifi();
         dp = getResources().getDisplayMetrics().density;
         /* usa também a área do furo da câmera: imagem na tela inteira */
         try {
@@ -148,6 +150,16 @@ public class MainActivity extends SDLActivity {
         try {
             heat = new HeatView(this, screenH() / 1220f);
             addContentView(heat, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            lan = new LanView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
+            addContentView(lan, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ui.postDelayed(lanPoll, 1000);
+            speed = new SpeedView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
+            addContentView(speed, new FrameLayout.LayoutParams(1, 1));
+            ui.postDelayed(speedPoll, 1000);
+            updView = new UpdateView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
+            addContentView(updView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            Updater.start(this);
+            ui.postDelayed(updPoll, 300);
             hud = new HudOverlay(this);
             hud.heat = heat::setTemp;
             hud.setMask(hudMask());
@@ -282,6 +294,7 @@ public class MainActivity extends SDLActivity {
     private void extraAction(String what) {
         jlog("menu: extras " + what);
         if (what.equals("update")) {
+            if (!Updater.official(this)) { toast(Lang.s("Este é o app de teste: ele não se atualiza sozinho", "This is the test app: it does not update itself")); return; }
             toast(Lang.s("Procurando atualização…", "Checking for updates…"));
             Updater.check(this, (code, v) -> {
                 if (code == 0) toast(Lang.s("Você já está na versão mais nova (", "You already have the latest version (") + Updater.installedVersion(this) + ")");
@@ -417,7 +430,7 @@ public class MainActivity extends SDLActivity {
         try { String now = TouchControls.nativeTextGet(); if (now != null && now.length() > 0) { et.setText(now); et.setSelectAllOnFocus(true); } } catch (Throwable e) { }
         et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(24) });
+        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(TouchControls.nativeTextActive() >= 2 ? 14 : 24) });
         GradientDrawable eb = new GradientDrawable(); eb.setColor(Color.WHITE); eb.setCornerRadius(8 * dp);
         et.setBackground(eb);
         int pp = (int) (10 * dp); et.setPadding(pp, pp, pp, pp);
@@ -612,21 +625,87 @@ public class MainActivity extends SDLActivity {
         }
     };
 
+    private final Runnable lanPoll = new Runnable() {
+        @Override public void run() {
+            try { lan.update(!menuOpen && !photoOn, racing()); } catch (Throwable e) { }
+            ui.postDelayed(this, 200);
+        }
+    };
+
+    private SpeedView speed;
+    private final Runnable speedPoll = new Runnable() {
+        @Override public void run() {
+            boolean on = false;
+            try { on = speed.update(!menuOpen && !photoOn && racing()); } catch (Throwable e) { }
+            ui.postDelayed(this, on ? 50 : 150);
+        }
+    };
+
+    /* ---------- atualização ----------
+       Pergunta assim que a procura acha uma versão nova, em qualquer tela antes da
+       corrida; na tela do logo mostra a linha com a versão. A procura para no menu principal. */
+    private UpdateView updView;
+    private boolean updAsked, updWaitPerm;
+    private final Runnable updPoll = new Runnable() {
+        @Override public void run() {
+            try {
+                int scr = UpdateView.nativeScreen();
+                boolean race = racing();
+                if ((scr == 2 || race) && !Updater.stopped()) Updater.stop();
+                if (Updater.state == Updater.FOUND && !updAsked && !race && !menuOpen && !photoOn && dialog == null && textBox == null
+                    && (touch == null || !touch.isEditing()) && hasWindowFocus()) askUpdate();
+                updView.update(scr == 1 && !menuOpen, scr == 1 ? Updater.message(MainActivity.this) : "");
+            } catch (Throwable e) { }
+            ui.postDelayed(this, 250);
+        }
+    };
+    private void askUpdate() {
+        updAsked = true;
+        final String v = Updater.found;
+        /* o Android não deixa o app de teste virar o oficial: só a linha da tela do logo avisa */
+        if (!Updater.official(this)) { jlog("atualização: app de teste, sem pergunta"); return; }
+        jlog("atualização: perguntando se quer a versão " + v);
+        final boolean[] ok = { false };
+        dialog = new DirtDialog(this, side != null ? side.px(1000) / 1000f : screenH() / 1080f,
+            Lang.s("Atualização disponível", "Update available"),
+            Lang.s("A versão " + v + " já saiu e você está na " + Updater.installedVersion(this) + ". Quer atualizar agora?",
+                   "Version " + v + " is out and you are on " + Updater.installedVersion(this) + ". Do you want to update now?"),
+            Lang.s("Atualizar", "Update"), Lang.s("Agora não", "Not now"),
+            () -> {
+                ok[0] = true;
+                jlog("atualização: aceita");
+                toast(Lang.s("Baixando a versão ", "Downloading version ") + v);
+                Updater.accept(this, (code, ver) -> updReady(code, ver));
+            }, () -> { dialog = null; ui.post(() -> { if (!ok[0]) jlog("atualização: agora não"); }); }).guard(800);
+    }
+    private void updReady(int code, String v) {
+        if (isFinishing() || isDestroyed()) return;
+        if (code != 1) { toast(Lang.s("Não deu para baixar a versão " + v + ". Tente de novo em Extras, no menu lateral.", "Could not download version " + v + ". Try again under Extras, in the side menu.")); return; }
+        /* em corrida não interrompe: o quit() instala ao sair */
+        if (racing() || photoOn) { toast(Lang.s("Versão " + v + " baixada. Ela será instalada ao sair do jogo.", "Version " + v + " downloaded. It will be installed when you quit the game.")); return; }
+        updInstall();
+    }
+    private void updInstall() {
+        updWaitPerm = android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls();
+        Updater.install(this, true);
+    }
+
     /* caixa de texto do jogo; a troca corrida/menus é do TouchControls */
-    private boolean lastTextActive;
+    private int lastText;
     private final Runnable textPoll = new Runnable() {
         @Override public void run() {
             try {
-                boolean ta = TouchControls.nativeTextActive() != 0;
+                int tk = TouchControls.nativeTextActive(); boolean ta = tk != 0;
                 if (touch != null) touch.setTextActive(ta);
                 /* caixa de texto do jogo abriu (nome do quadriciclo etc.): abre o
-                   teclado sozinho, também com controle conectado */
-                if (ta && !lastTextActive && !menuOpen && (touch == null || !touch.isEditing())) {
+                   teclado sozinho, também com controle conectado. O nome do jogo
+                   em rede já escolhido não pede de novo; o botão do teclado o muda */
+                if (ta && tk != lastText && tk != 2 && !menuOpen && (touch == null || !touch.isEditing())) {
                     jlog("caixa de texto do jogo aberta: abrindo o teclado");
                     showTextEntry();
                 }
-                if (!ta && lastTextActive && textBox != null) { jlog("caixa de texto do jogo fechada: fechando o teclado"); closeTextEntry(textBox); }
-                lastTextActive = ta;
+                if (!ta && lastText != 0 && textBox != null) { jlog("caixa de texto do jogo fechada: fechando o teclado"); closeTextEntry(textBox); }
+                lastText = tk;
             } catch (Throwable e) { }
             ui.postDelayed(this, 250);
         }
@@ -710,11 +789,59 @@ public class MainActivity extends SDLActivity {
             ui.postDelayed(this::reportPanelHz, 2500);
         }
     }
+    /* ---------- rede local (multiplayer) ----------
+       O jogo procura partidas por difusão. O Android descarta esses pacotes para
+       poupar bateria, a não ser que o app segure um MulticastLock. */
+    static native void nativeSetWifi(long net);
+    private android.net.wifi.WifiManager.MulticastLock lanMulti;
+    private android.net.wifi.WifiManager.WifiLock lanFast;
+    private void watchWifi() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            /* sem exigir internet: o Wi-Fi pode ser só o roteador de outro celular */
+            android.net.NetworkRequest rq = new android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+            cm.registerNetworkCallback(rq, new android.net.ConnectivityManager.NetworkCallback() {
+                private android.net.Network cur;
+                @Override public void onAvailable(android.net.Network n) { cur = n; set(n.getNetworkHandle()); }
+                @Override public void onLost(android.net.Network n) { if (n.equals(cur)) { cur = null; set(0); } }
+                private void set(long h) { try { nativeSetWifi(h); } catch (Throwable e) { jlog("rede: " + e); } }
+            });
+        } catch (Throwable e) { jlog("rede: aviso de Wi-Fi não ligou: " + e); }
+    }
+    private boolean lanWas;
+    private final Runnable lanOff = () -> { try { lanMulti.release(); lanFast.release(); jlog("rede: Wi-Fi liberado"); } catch (Throwable e) { } };
+    /* chamado pelo nativo (net.c) quando o jogo abre o primeiro socket e fecha o último */
+    public synchronized void lanActive(boolean on) {
+        try {
+            if (lanMulti == null) {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                lanMulti = wm.createMulticastLock("atv-lan");
+                lanMulti.setReferenceCounted(false);
+                lanFast = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "atv-lan");
+                lanFast.setReferenceCounted(false);
+            }
+            if (on) { lanMulti.acquire(); lanFast.acquire(); }
+            ui.removeCallbacks(lanOff);
+            if (!on) ui.postDelayed(lanOff, 120000);   /* cada procura abre e fecha os sockets: o Wi-Fi não dorme entre elas */
+            if (on != lanWas) jlog("rede: " + (on ? "em uso, Wi-Fi acordado" : "sem uso, o Wi-Fi descansa em 2 minutos"));
+            lanWas = on;
+        } catch (Throwable e) { jlog("rede: " + e); }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         /* a superfície é recriada ao voltar ao app: pede a taxa da tela de novo */
         ui.postDelayed(() -> { if (prefs != null) applyFps(); }, 1500);
+        Updater.asleep = false;
+        /* voltou da tela do Android que libera a instalação de apps */
+        if (updWaitPerm) {
+            updWaitPerm = false;
+            if (getPackageManager().canRequestPackageInstalls()) ui.postDelayed(() -> Updater.install(this, true), 500);
+            else jlog("atualização: instalação de apps não liberada");
+        }
     }
     private void reportPanelHz() {
         try {
@@ -858,6 +985,7 @@ public class MainActivity extends SDLActivity {
     }
     @Override
     protected void onPause() {
+        Updater.asleep = true;
         Drivers.left(this);
         super.onPause();
     }
@@ -878,13 +1006,17 @@ public class MainActivity extends SDLActivity {
 
     /* registro do lado Java (logs/java.log): teclas do menu, teclado, saída */
     private static java.io.Writer jl;
+    private static final java.util.ArrayList<String> jlCedo = new java.util.ArrayList<>();   /* antes de a pasta dos logs ser conhecida */
     static synchronized void jlog(String m) {
         try {
+            String l = String.format(java.util.Locale.ROOT, "%9.2f %s%n", android.os.SystemClock.uptimeMillis() / 1000.0, m);
             if (jl == null) {
-                if (HudOverlay.logDir == null) return;
+                if (HudOverlay.logDir == null) { if (jlCedo.size() < 100) jlCedo.add(l); return; }
                 jl = new java.io.FileWriter(new java.io.File(HudOverlay.logDir, "java.log"), false);
+                for (String x : jlCedo) jl.write(x);
+                jlCedo.clear();
             }
-            jl.write(String.format(java.util.Locale.ROOT, "%9.2f %s%n", android.os.SystemClock.uptimeMillis() / 1000.0, m));
+            jl.write(l);
             jl.flush();
         } catch (Throwable e) { }
     }
@@ -941,7 +1073,7 @@ public class MainActivity extends SDLActivity {
     private void nav() { if (dialog != null) dialog.step(navDx); else side.step(navDx, navDy); }
     private final Runnable navRepeat = new Runnable() {
         @Override public void run() {
-            if (!menuOpen || navDx == 0 && navDy == 0) { navDx = navDy = 0; return; }
+            if (!menuOpen && dialog == null || navDx == 0 && navDy == 0) { navDx = navDy = 0; return; }
             /* segurar só repete para cima e para baixo: ◀ ▶ abre e fecha seções */
             if (navDy != 0) nav();
             ui.postDelayed(this, 130);
@@ -952,7 +1084,7 @@ public class MainActivity extends SDLActivity {
         if (Math.abs(e.getAxisValue(MotionEvent.AXIS_X)) > 0.3f || Math.abs(e.getAxisValue(MotionEvent.AXIS_Y)) > 0.3f
             || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_X)) > 0.5f || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_Y)) > 0.5f
             || e.getAxisValue(MotionEvent.AXIS_RTRIGGER) > 0.3f || e.getAxisValue(MotionEvent.AXIS_LTRIGGER) > 0.3f) padUsed(e);
-        if (!menuOpen) return super.dispatchGenericMotionEvent(e);
+        if (!menuOpen && dialog == null) return super.dispatchGenericMotionEvent(e);
         /* a SDL acompanha os eixos mesmo assim: um gatilho solto no menu não pode ficar apertado no jogo */
         if (e.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK))
             try { org.libsdl.app.SDLControllerManager.handleJoystickMotionEvent(e); } catch (Throwable t) { }

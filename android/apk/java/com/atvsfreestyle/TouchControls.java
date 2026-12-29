@@ -103,7 +103,7 @@ public class TouchControls extends ViewGroup {
         new Btn("menu_b", "B", FACE, B_B, R(1287), 235, 36, 36),
         new Btn("menu_x", "X", FACE, B_X, R(1143), 235, 36, 36),
         new Btn("menu_y", "Y", FACE, B_Y, R(1215), 163, 36, 36) };
-    private final Btn kb = new Btn("teclado", "teclado", KB, 0, R(1050), 160, 30, 30);
+    private final Btn kb = new Btn("teclado", "teclado", KB, 0, R(1050), 105, 30, 30);
 
     private final Btn photo = new Btn("foto", "modo foto", PHOTO, 0, 27.5f, 579, 21, 21);   /* canto de baixo, à esquerda do tempo de volta do jogo */
 
@@ -156,6 +156,14 @@ public class TouchControls extends ViewGroup {
                 if (k.startsWith("tc_race_") || k.startsWith("tc_menu_") || k.startsWith("tc2_") || k.equals("tc_pos_k") || k.equals("tc_size") || k.equals("tc_layout") || k.equals("tc_fixed")) ed.remove(k);
             if (prefs.getInt("tc_ver", 0) < 47) ed.remove("tc_alpha");
             ed.putInt("tc_ver", 48).apply();
+        }
+        /* o botão do teclado subiu para não cobrir o nome: quem tinha salvo o lugar
+           antigo (1050, 160) passa para o novo; quem o mudou de lugar fica como está */
+        if (prefs.getInt("tc_ver", 0) < 49) {
+            SharedPreferences.Editor ed = prefs.edit();
+            if (Math.abs(prefs.getFloat("tc2_teclado_x", 0) - 1050 / 1356f) < 0.005f && Math.abs(prefs.getFloat("tc2_teclado_y", 0) - 160 / 610f) < 0.005f)
+                ed.remove("tc2_teclado_x").remove("tc2_teclado_y");
+            ed.putInt("tc_ver", 49).apply();
         }
         alpha = prefs.getFloat("tc_alpha", 0.75f);
         sizeAll = prefs.getFloat("tc2_todos", 1f);
@@ -233,6 +241,7 @@ public class TouchControls extends ViewGroup {
         if (sp != special) { special = sp; ch = true; }
         if (mb != menuBtns) { if (menuBtns == 0 && !touching) wake(); menuBtns = mb; ch = true; }
         if (n != cur) { dropAll(); cur = n; ch = true; if (video == 0) wake(); }
+        swapB();
         if (ch) invalidate();
         send();
         if (!away && !touching && SystemClock.uptimeMillis() - lastTouch > IDLE_MS) hide();
@@ -265,6 +274,15 @@ public class TouchControls extends ViewGroup {
             ui.postDelayed(this, getVisibility() == VISIBLE ? 50 : 200);
         }
     };
+
+    /* tela de menu só com o B no rodapé (Ranking): ele fica no lugar do A, como no rodapé */
+    private boolean onlyB;
+    private void swapB() {
+        boolean on = video == 0 && cur == MENUS && menuBtns == B_B && !editing;
+        if (on == onlyB || mFace[0].down || mFace[1].down) return;   /* não troca com o dedo no botão */
+        onlyB = on;
+        arrange();
+    }
 
     private int shownScreen() { return editing ? tab : preview >= 0 ? preview : cur; }
     private boolean shown(Btn b) { return b.kind != KB || textActive || editing; }
@@ -321,6 +339,10 @@ public class TouchControls extends ViewGroup {
             }
             float sx = l < 0 ? -l : r > getWidth() ? Math.max(getWidth() - r, -l) : 0, sy = t < 0 ? -t : d > getHeight() ? Math.max(getHeight() - d, -t) : 0;
             for (Btn b : g) { b.cx += sx; b.cy += sy; clamp(b); }
+        }
+        if (onlyB && !editing) {
+            Btn a = mFace[0], b = mFace[1];
+            float x = a.cx, y = a.cy; a.cx = b.cx; a.cy = b.cy; b.cx = x; b.cy = y;
         }
         invalidate();
     }
@@ -979,6 +1001,7 @@ public class TouchControls extends ViewGroup {
                 if (variation[i]) mask |= B_LB;
                 if (zone[i] == Z_BRAKE) lt = 255;
                 if (!autoOn && (zone[i] == Z_GAS || zone[i] == Z_NITRO)) rt = 255;
+                if (zone[i] == Z_GAS || zone[i] == Z_NITRO) mask |= 0x10000;   /* o dedo está no acelerador (B_GAS, input_pad.c) */
             }
             if (latchMask != 0 && SystemClock.uptimeMillis() < latchEnd) mask |= latchMask;
             if (autoOn && cur != MENUS && lt == 0) rt = 255;
@@ -1005,6 +1028,7 @@ public class TouchControls extends ViewGroup {
         tab = cur;
         frozen = false; preview = -1;
         editing = true;
+        if (onlyB) { onlyB = false; arrange(); }
         chosen = null; dragB = null; slider = -1;
         if (dirt == null) { dirt = bmp("painel_terra"); strip = bmp("menu_strip"); }
         invalidate();

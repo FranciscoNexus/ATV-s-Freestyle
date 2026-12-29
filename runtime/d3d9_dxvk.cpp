@@ -520,11 +520,12 @@ static Obj *g_cur_ps;
 /* o realce vale só durante a corrida: nos menus a imagem fica original */
 extern "C" int rt_race_state(void);
 extern "C" int rt_race_state_raw(void);
+extern "C" int rt_photo_on(void);
 static float boost_now(void) {
     float k = g_shadow_boost.load();
     if (k <= 0) return 0.0f;
     static unsigned n; static int racing;
-    if ((n++ & 255) == 0) racing = rt_race_state();   /* consulta o relógio só de vez em quando */
+    if ((n++ & 255) == 0) racing = rt_race_state() || rt_photo_on();   /* consulta o relógio só de vez em quando; no modo foto a corrida está parada, e o estado vem zerado */
     return racing ? k : 0.0f;
 }
 

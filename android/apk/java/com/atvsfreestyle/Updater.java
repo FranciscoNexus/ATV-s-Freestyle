@@ -16,18 +16,20 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-/* Atualização pela Release mais nova do GitHub (0.43).
-   - Ao abrir: 1 tentativa em segundo plano, sem nada na tela. Se houver
-     versão nova, baixa o APK e guarda; a instalação fica para quando o
-     jogador sair do jogo (ou para a próxima abertura, antes do jogo), para
-     nunca fechar o jogo no meio de uma corrida.
-   - Extras > Procurar atualização: procura, baixa e instala na hora, com
-     avisos curtos na tela.
+/* Atualização pela Release mais nova do GitHub (0.43; refeita depois da 1.2).
+   - Ao abrir: procura em segundo plano e insiste até conseguir uma resposta ou até o
+     menu principal aparecer. Só a resposta do GitHub (poucos KB) trafega. Cada
+     tentativa sem sucesso vai para o java.log com o motivo.
+   - Versão nova: MainActivity pergunta na hora. O APK só é baixado depois do
+     "Atualizar"; pronto, instala na hora ou, em corrida, ao sair do jogo.
+   - Tela do logo: UpdateView mostra o estado (message).
+   - Extras > Procurar atualização: procura, baixa e instala na hora.
    O Android mostra a confirmação de instalação, a não ser que o próprio app
    tenha instalado a versão atual (Android 12+). */
 final class Updater {
-    static final String API = "https://api.github.com/repos/FranciscoNexus/ATV-s-Freestyle/releases/latest";
-    private static boolean checkedThisRun;
+    static String api = "https://api.github.com/repos/FranciscoNexus/ATV-s-Freestyle/releases/latest";
+    /* o app de testes (PKG no build_apk.sh) fica ao lado do oficial e não segue as versões dele */
+    static boolean official(Context c) { return c.getPackageName().equals("com.atvsfreestyle"); }
 
     interface Done { void result(int code, String version); }   /* 0 sem novidade, 1 baixada, -1 falhou */
 
@@ -51,6 +53,7 @@ final class Updater {
 
     /* versão baixada e pronta para instalar, ou null */
     static String ready(Context c) {
+        if (!official(c)) return null;
         SharedPreferences p = c.getSharedPreferences(LauncherActivity.PREFS, Context.MODE_PRIVATE);
         String v = p.getString("upd_ver", null);
         if (v == null || !apkFile(c).isFile()) return null;
@@ -62,48 +65,174 @@ final class Updater {
         return v;
     }
 
-    /* uma tentativa por abertura do app, em segundo plano */
-    static void checkOnce(Context c) {
-        if (checkedThisRun) return;
-        checkedThisRun = true;
-        check(c.getApplicationContext(), null);
+    /* ---------- procura ao abrir ---------- */
+    static final int SEARCHING = 0, FAILED = 1, LATEST = 2, FOUND = 3, DOWNLOADING = 4;
+    static volatile int state = SEARCHING, percent;
+    static volatile String found;               /* versão nova, sem o "v" */
+    static volatile boolean asleep;             /* app em segundo plano: não tenta */
+    private static volatile String foundUrl;
+    private static volatile boolean stopped, downloading;
+    private static Thread searcher;
+    private static volatile HttpURLConnection open;
+
+    private static final class Fail extends Exception {
+        final int wait;                         /* segundos até a próxima tentativa; 0 = o padrão */
+        Fail(String m, int wait) { super(m); this.wait = wait; }
+    }
+    private static final class Rel { String ver, url; }
+
+    /* motivo em palavras para o log */
+    static String why(Throwable e) {
+        String d = " (" + e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "") + ")";
+        if (e instanceof Fail) return e.getMessage();
+        if (e instanceof java.net.UnknownHostException) return "não achou o endereço do GitHub: sem internet ou DNS com problema" + d;
+        if (e instanceof java.net.SocketTimeoutException) return "o GitHub demorou demais para responder" + d;
+        if (e instanceof javax.net.ssl.SSLException) return "conexão segura recusada: data do celular errada ou rede com login" + d;
+        if (e instanceof java.net.SocketException) return "a conexão caiu ou foi recusada" + d;
+        if (e instanceof org.json.JSONException) return "resposta do GitHub em formato inesperado" + d;
+        return "erro" + d;
+    }
+    private static boolean online(Context c) {
+        try {
+            android.net.ConnectivityManager m = (android.net.ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            return m == null || m.getActiveNetwork() != null;
+        } catch (Throwable e) { return true; }
     }
 
+    /* a Release mais nova; null = nenhuma publicada. Sem resposta que sirva: exceção */
+    private static Rel latest(Context c) throws Exception {
+        if (!online(c)) throw new Fail("o celular está sem rede", 3);
+        HttpURLConnection h = (HttpURLConnection) new URL(api).openConnection();
+        open = h;
+        try {
+            h.setConnectTimeout(8000); h.setReadTimeout(8000);
+            h.setRequestProperty("Accept", "application/vnd.github+json");
+            h.setRequestProperty("User-Agent", "ATVsFreestyle-app");
+            int rc = h.getResponseCode();
+            if (rc == 404) return null;
+            if (rc == 403 || rc == 429) throw new Fail("o GitHub limitou as consultas desta rede por um tempo (HTTP " + rc + ")", 120);
+            if (rc != 200) throw new Fail("o GitHub respondeu HTTP " + rc, 0);
+            org.json.JSONObject j = new org.json.JSONObject(readAll(h.getInputStream()));
+            Rel r = new Rel();
+            r.ver = j.optString("tag_name", "").replaceAll("^[^0-9]*", "");
+            org.json.JSONArray as = j.optJSONArray("assets");
+            for (int i = 0; as != null && i < as.length(); i++) {
+                org.json.JSONObject a = as.getJSONObject(i);
+                if (a.optString("name", "").toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) { r.url = a.optString("browser_download_url"); break; }
+            }
+            return r;
+        } finally { open = null; h.disconnect(); }
+    }
+    private static boolean newer(Context c, Rel r) { return r != null && r.url != null && versionNum(r.ver) > versionNum(installedVersion(c)); }
+
+    /* começa a procura; chamada de novo na mesma abertura, não faz nada */
+    static synchronized void start(Context ctx) {
+        if (searcher != null) return;
+        final Context c = ctx.getApplicationContext();
+        searcher = new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            MainActivity.jlog("atualização: procurando (instalada: " + installedVersion(c) + ")");
+            for (int n = 1; !stopped; n++) {
+                int wait = Math.min(30, 3 + 3 * n);
+                long t = android.os.SystemClock.uptimeMillis();
+                try {
+                    Rel r = latest(c);
+                    if (stopped) break;
+                    if (newer(c, r)) {
+                        found = r.ver; foundUrl = r.url; state = FOUND;
+                        MainActivity.jlog("atualização: versão " + r.ver + " disponível (tentativa " + n + ")");
+                    } else {
+                        state = LATEST;
+                        MainActivity.jlog("atualização: nada mais novo (tentativa " + n + "): " + (r == null ? "nenhuma versão publicada" : r.url == null ? "a versão " + r.ver + " está publicada sem APK" : "a mais nova publicada é a " + r.ver));
+                    }
+                    return;
+                } catch (Throwable e) {
+                    if (stopped) break;
+                    state = FAILED;
+                    if (e instanceof Fail && ((Fail) e).wait > 0) wait = ((Fail) e).wait;
+                    MainActivity.jlog(String.format(java.util.Locale.ROOT, "atualização: tentativa %d falhou em %.1f s: %s; tenta de novo em %d s",
+                        n, (android.os.SystemClock.uptimeMillis() - t) / 1000.0, why(e), wait));
+                }
+                try { do Thread.sleep(wait * 1000L); while (asleep && !stopped); } catch (InterruptedException e) { }
+            }
+            if (state == SEARCHING) state = FAILED;
+            MainActivity.jlog("atualização: procura encerrada sem resposta, o menu principal já apareceu");
+        }, "atualizacao");
+        searcher.start();
+    }
+    /* menu principal na tela (ou corrida): a procura para */
+    static void stop() {
+        if (stopped) return;
+        stopped = true;
+        Thread t = searcher;
+        if (t != null && t.isAlive()) {
+            final HttpURLConnection h = open;
+            if (h != null) new Thread(() -> { try { h.disconnect(); } catch (Throwable e) { } }).start();
+            t.interrupt();
+        }
+    }
+    static boolean stopped() { return stopped; }
+
+    /* a linha da tela do logo */
+    static String message(Context c) {
+        String v = installedVersion(c);
+        switch (state) {
+            case LATEST: return Lang.s("Você está na versão mais recente: ", "You have the latest version: ") + v;
+            case FOUND: return Lang.s("Nova versão " + found + " disponível. Você está na " + v, "New version " + found + " available. You are on " + v);
+            case DOWNLOADING: return Lang.s("Baixando a versão ", "Downloading version ") + found + ": " + percent + "%";
+            case FAILED: return Lang.s("Versão " + v + ". Não foi possível procurar atualização", "Version " + v + ". Could not check for updates");
+        }
+        return Lang.s("Versão " + v + ". Procurando atualização", "Version " + v + ". Checking for updates");
+    }
+
+    private static void fetch(Context c, String ver, String url) throws Exception {
+        File tmp = new File(c.getCacheDir(), "atualizacao.part");
+        try {
+            download(url, tmp);
+            File f = apkFile(c);
+            f.delete();
+            if (!tmp.renameTo(f)) throw new Fail("não deu para guardar o APK baixado", 0);
+        } finally { tmp.delete(); }
+        c.getSharedPreferences(LauncherActivity.PREFS, Context.MODE_PRIVATE).edit().putString("upd_ver", ver).apply();
+    }
+    private static void post(Done done, int code, String ver) {
+        if (done != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> done.result(code, ver));
+    }
+    /* o jogador escolheu "Atualizar" */
+    static void accept(Context ctx, final Done done) {
+        if (downloading || found == null) return;
+        final Context c = ctx.getApplicationContext();
+        final String ver = found, url = foundUrl;
+        downloading = true; percent = 0;
+        if (ver.equals(clean(ready(c)))) { downloading = false; post(done, 1, ver); return; }
+        state = DOWNLOADING;
+        new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            int code = -1;
+            try { MainActivity.jlog("atualização: baixando a versão " + ver); fetch(c, ver, url); code = 1; MainActivity.jlog("atualização: versão " + ver + " baixada"); }
+            catch (Throwable e) { MainActivity.jlog("atualização: download da versão " + ver + " falhou: " + why(e)); }
+            state = FOUND; downloading = false;
+            post(done, code, ver);
+        }, "atualizacao-apk").start();
+    }
+    private static String clean(String v) { return v == null ? "" : v.replaceAll("^[^0-9]*", ""); }
+
+    /* Extras > Procurar atualização: uma tentativa, com o resultado na tela */
     static void check(final Context c, final Done done) {
+        if (downloading) return;
         new Thread(() -> {
             int code = -1; String ver = null;
             try {
-                HttpURLConnection h = (HttpURLConnection) new URL(API).openConnection();
-                h.setConnectTimeout(8000); h.setReadTimeout(8000);
-                h.setRequestProperty("Accept", "application/vnd.github+json");
-                h.setRequestProperty("User-Agent", "ATVsFreestyle-app");
-                if (h.getResponseCode() == 200) {
-                    String body = readAll(h.getInputStream());
-                    org.json.JSONObject j = new org.json.JSONObject(body);
-                    ver = j.optString("tag_name", "");
-                    String url = null;
-                    org.json.JSONArray as = j.optJSONArray("assets");
-                    for (int i = 0; as != null && i < as.length(); i++) {
-                        org.json.JSONObject a = as.getJSONObject(i);
-                        if (a.optString("name", "").toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) { url = a.optString("browser_download_url"); break; }
-                    }
-                    if (url == null || versionNum(ver) <= versionNum(installedVersion(c))) code = 0;
-                    else if (ver.equals(ready(c))) code = 1;
-                    else {
-                        File tmp = new File(c.getCacheDir(), "atualizacao.part");
-                        download(url, tmp);
-                        File f = apkFile(c);
-                        f.delete();
-                        if (tmp.renameTo(f)) {
-                            c.getSharedPreferences(LauncherActivity.PREFS, Context.MODE_PRIVATE).edit().putString("upd_ver", ver).apply();
-                            code = 1;
-                        }
-                    }
-                } else if (h.getResponseCode() == 404) code = 0;   /* ainda sem Release */
-                h.disconnect();
-            } catch (Throwable e) { code = -1; }
-            MainActivity.jlog("atualização: resultado " + code + (ver != null ? " (" + ver + ")" : ""));
-            if (done != null) { final int fc = code; final String fv = ver; new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> done.result(fc, fv)); }
+                Rel r = latest(c);
+                if (r != null) ver = r.ver;
+                if (!newer(c, r)) code = 0;
+                else {
+                    if (!ver.equals(clean(ready(c)))) fetch(c, ver, r.url);
+                    code = 1;
+                }
+                MainActivity.jlog("atualização (Extras): " + (code == 1 ? "versão " + ver + " baixada" : "nada mais novo"));
+            } catch (Throwable e) { MainActivity.jlog("atualização (Extras): falhou: " + why(e)); }
+            post(done, code, ver);
         }, "atualizacao").start();
     }
 
@@ -123,10 +252,11 @@ final class Updater {
             h.setRequestProperty("User-Agent", "ATVsFreestyle-app");
             int rc = h.getResponseCode();
             if (rc >= 300 && rc < 400) { url = h.getHeaderField("Location"); h.disconnect(); continue; }
-            if (rc != 200) throw new Exception("http " + rc);
+            if (rc != 200) throw new Fail("o servidor do APK respondeu HTTP " + rc, 0);
             try (InputStream in = h.getInputStream(); OutputStream o = new FileOutputStream(out)) {
-                byte[] buf = new byte[65536]; int n;
-                while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                byte[] buf = new byte[65536]; int n; long all = h.getContentLengthLong(), got = 0;
+                while ((n = in.read(buf)) > 0) { o.write(buf, 0, n); got += n; if (all > 0) percent = (int) (got * 100 / all); }
+                if (all > 0 && got != all) throw new Fail("o download parou no meio: " + got + " de " + all + " bytes", 0);
             }
             h.disconnect();
             return;

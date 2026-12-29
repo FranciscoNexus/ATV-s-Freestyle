@@ -48,6 +48,7 @@ static int next_tag(Tag *t) {
     if (t->pos + 2 > t->end) return 0;
     unsigned h = t->b[t->pos] | (t->b[t->pos + 1] << 8);
     t->code = h >> 6; t->len = h & 63; t->hdr = t->pos; t->body = t->pos + 2;
+    if (t->len == 63 && t->body + 4 > t->end) return 0;
     if (t->len == 63) { const uint8_t *q = t->b + t->body; t->len = q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24; t->body += 4; }
     if (t->body + t->len > t->end) return 0;
     t->pos = t->body + t->len;
@@ -287,7 +288,7 @@ static int patch_prompt_bar(const uint8_t *in, size_t n, Buf *out) {
 }
 
 
-/* ---------- MainMenu.gfx: "Jogo online" vira "Freeride" e "Jogo em rede (LAN)" sai ----------
+/* ---------- MainMenu.gfx: "Jogo online" vira "Freeride" ----------
    O item manda SetPlayModeMM com "FreerideMode" (mesmo tamanho de "OnlineRanked",
    porque os desvios da função contam bytes); quem entende é F_4ca730 (overrides.c). */
 typedef struct { size_t off, len; int op; } Act; /* len = tamanho total da ação */
@@ -296,6 +297,7 @@ static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
     while (p < end) {
         int op = b[p]; size_t l = 1;
         if (op >= 0x80) { if (p + 3 > end) break; l = 3 + (b[p + 1] | b[p + 2] << 8); }
+        if (p + l > end) break;   /* arquivo estragado */
         if (n == cap) { cap = cap * 2 + 256; a = realloc(a, cap * sizeof *a); }
         a[n++] = (Act){ p, l, op };
         p += l;
@@ -303,40 +305,7 @@ static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
     }
     *out = a; return n;
 }
-/* uma "push" contém a string s (direta ou pela tabela de constantes)? */
-static int push_has(const uint8_t *b, const Act *a, char **pool, int np, const char *s) {
-    if (a->op != 0x96) return 0;
-    size_t q = a->off + 3, e = a->off + a->len;
-    while (q < e) {
-        int t = b[q++];
-        const char *v = NULL;
-        switch (t) {
-        case 0: v = (const char *)b + q; q += strlen(v) + 1; break;
-        case 1: case 7: q += 4; break;
-        case 2: case 3: break;
-        case 4: case 5: q += 1; break;
-        case 6: q += 8; break;
-        case 8: { int i = b[q++]; if (i < np) v = pool[i]; break; }
-        case 9: { int i = b[q] | b[q + 1] << 8; q += 2; if (i < np) v = pool[i]; break; }
-        default: return 0;
-        }
-        if (v && !strcmp(v, s)) return 1;
-    }
-    return 0;
-}
-/* push com um único inteiro (tipo 7) ou registrador+inteiro: devolve ponteiro para o int */
-static uint8_t *push_int_ptr(uint8_t *b, const Act *a, int want_reg) {
-    if (a->op != 0x96) return NULL;
-    size_t q = a->off + 3, e = a->off + a->len;
-    if (want_reg) { if (q + 7 != e || b[q] != 4) return NULL; q += 2; }
-    else if (q + 5 != e) return NULL;
-    if (b[q] != 7) return NULL;
-    return b + q + 1;
-}
-static int32_t rd_i32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (int32_t)((uint32_t)p[3] << 24); }
-static void wr_i32(uint8_t *p, int32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = (uint32_t)v >> 24; }
-
-static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
+static int patch_actions_mainmenu(uint8_t *b, size_t len, int pt, Buf *out) {
     Act *a; int n = list_actions(b, 0, len, &a);
     char *pool[512]; int np = 0;
     for (int i = 0; i < n; i++) if (a[i].op == 0x88) {
@@ -344,67 +313,45 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
         for (int k = 0; k < c && np < 512; k++) { pool[np++] = (char *)b + q; q += strlen((char *)b + q) + 1; }
         break;
     }
-    /* 1) SelectCallback: a posição 3 (online) fica com o Freeride, a 4 (LAN) some; 5..9 viram 4..8.
-          É a primeira função; as comparações são "push r0, N; strictEq". */
-    int fixed = 0, arg = 0;
-    for (int i = 0; i + 1 < n && fixed < 6; i++) {
-        if (a[i].op == 0x1d) break; /* fim da primeira função */
-        uint8_t *v = push_int_ptr(b, &a[i], 1);
-        if (!v || a[i + 1].op != 0x66) continue;
-        int32_t x = rd_i32(v);
-        if (x == 4) wr_i32(v, 94);
-        else if (x >= 5 && x <= 9) wr_i32(v, x - 1);
-        else continue;
-        fixed++;
-    }
+    /* 1) a posição 3 (online) abre o Freeride; a 4 (LAN) fica como no original */
+    int arg = 0;
     for (int i = 0; i < n; i++) {
         if (a[i].op != 0x83) continue;
         uint8_t *q = memmem(b + a[i].off, a[i].len, "SetPlayModeMM\0OnlineRanked", 27);
         if (q) { memcpy(q + 14, "FreerideMode", 12); arg++; }
     }
-    /* 2) tira o item da LAN dos conjuntos de opções e ajusta "push 10; initarray" */
-    uint8_t *keep = calloc(n, 1); memset(keep, 1, n);
-    int removed = 0, sets = 0;
+    /* a linha do menu de testes: a tela mostra 9 linhas, ou 10 com AllowQAMenu ligado
+       (push da constante e do número 0.0, com a palavra alta primeiro) */
     for (int i = 0; i < n; i++) {
-        if (!push_has(b, &a[i], pool, np, "TEXT_LAN_PLAY")) continue;
-        if (i + 1 >= n || a[i + 1].op != 0x42) continue;
-        int j = i - 1;
-        while (j >= 0 && a[j].op != 0x42) j--;
-        if (j < 0 || i - j > 12) continue;
-        for (int k = j + 1; k <= i + 1; k++) keep[k] = 0;
-        removed++;
+        uint8_t *q = b + a[i].off;
+        if (a[i].op != 0x96 || a[i].len != 14 || q[3] != 8 || q[5] != 6 || q[4] >= np || strcmp(pool[q[4]], "AllowQAMenu")) continue;
+        q[8] = 0xF0; q[9] = 0x3F; break;   /* 1.0 */
     }
-    for (int i = 0; i + 1 < n && removed; i++) {
-        uint8_t *v = push_int_ptr(b, &a[i], 0);
-        if (v && rd_i32(v) == 10 && a[i + 1].op == 0x42 && keep[i]) {
-            /* só conta se algum item antes dele (desde o último conjunto) saiu */
-            wr_i32(v, 9); sets++;
-        }
-    }
-    /* 3) os textos do item online, na tabela de constantes, viram os do Freeride */
+    /* 2) os textos do item online, na tabela de constantes, viram os do modo Sem Limites */
     Buf cp = {0}; int txt = 0, ci = -1;
     for (int i = 0; i < n && ci < 0; i++) if (a[i].op == 0x88) ci = i;
     if (ci >= 0) {
         b16(&cp, np);
         for (int k = 0; k < np; k++) {
             const char *s = pool[k];
-            if (!strcmp(s, "TEXT_ONLINE_PLAY")) { s = "TEXT_FREERIDE"; txt++; }
-            else if (!strcmp(s, "TEXT_HELP_ONLINE_PLAY")) { s = "TEXT_HELP_FREERIDE"; txt++; }
+            if (!strcmp(s, "TEXT_ONLINE_PLAY")) { s = pt ? "$Sem Limites" : "$No Limits"; txt++; }
+            else if (!strcmp(s, "TEXT_HELP_ONLINE_PLAY")) { s = pt ? "$Ande por onde quiser, dentro e fora da pista, sem limites." : "$Ride anywhere you want, on and off the track, with no limits."; txt++; }
+            else if (!pt && !strcmp(s, "TEXT_LAN_PLAY")) s = "$Local Multiplayer";   /* em português o nome vem de textos/pt.tsv */
             bput(&cp, s, strlen(s) + 1);
         }
     }
-    if (fixed != 6 || arg != 1 || txt != 2 || !removed || sets != removed) { free(cp.b); free(keep); free(a); return 0; }
+    if (arg != 1 || txt != 2) { free(cp.b); free(a); return 0; }
     for (int i = 0; i < n; i++) {
         if (i == ci) { b8(out, 0x88); b16(out, cp.n); bput(out, cp.b, cp.n); }
-        else if (keep[i]) bput(out, b + a[i].off, a[i].len);
+        else bput(out, b + a[i].off, a[i].len);
     }
     free(cp.b);
     /* sobra depois da última ação (não deve haver) */
     if (n && a[n - 1].off + a[n - 1].len < len) bput(out, b + a[n - 1].off + a[n - 1].len, len - a[n - 1].off - a[n - 1].len);
-    free(keep); free(a);
+    free(a);
     return 1;
 }
-static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
+static int patch_main_menu(const uint8_t *in, size_t n, int pt, Buf *out) {
     if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
     int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
     bput(out, in, hdr);
@@ -413,7 +360,7 @@ static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
         if (t.code == 12 && !done && memmem(in + t.body, t.len, "TEXT_ONLINE_PLAY", 16)) {
             uint8_t *cp = malloc(t.len); memcpy(cp, in + t.body, t.len);
             Buf body = {0};
-            if (patch_actions_mainmenu(cp, t.len, &body)) { btag(out, 12, &body); done = 1; free(body.b); free(cp); continue; }
+            if (patch_actions_mainmenu(cp, t.len, pt, &body)) { btag(out, 12, &body); done = 1; free(body.b); free(cp); continue; }
             free(body.b); free(cp);
         }
         bput(out, in + t.hdr, t.pos - t.hdr);
@@ -424,56 +371,592 @@ static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
     return 1;
 }
 
-/* Menu principal em português: o item "QA Menu" e a dica dele também ficam fora do
-   dicionário. Na tabela de constantes o texto pode crescer; solto numa ação, tem
-   de caber no mesmo espaço, porque os desvios do código contam bytes. */
-static int main_menu_pt(const uint8_t *in, size_t n, Buf *out) {
-    static const char *const T[][3] = {   /* original, português, português que cabe no original */
-        {"QA Menu", "Menu de testes", "Testes "},
-        {"Go to the QA debug menu", "Abre o menu de testes", "Abre o menu de testes  "},
-    };
+/* ---------- Lobby.gfx: uma cor para cada jogador ----------
+   A barra de cada vaga (o clipe com os quadros "slotfullnotselected"...) só tem
+   dois visuais para vaga ocupada. Ganha mais 32 quadros: "c0" a "c15", um por cor,
+   e "s0" a "s15", os mesmos com a borda forte da barra escolhida. Quem manda ir
+   para eles é F_4d8220 (lan.c). A barra nova é desenhada em cinza, em faixas, com
+   o contorno da original, e pintada pela cor do quadro; a borda fica por baixo. */
+#define BAR_ID   0x7000   /* números de forma livres no arquivo */
+#define EDGE_ID  0x7001
+#define BAR_N    12       /* faixas */
+#define BAR_X0   11.0
+#define BAR_X1   398.6
+#define BAR_Y0   13.8
+#define BAR_Y1   53.8
+const uint32_t rt_lan_colors[16] = { 0xaf080a, 0x0c54be, 0x188224, 0xd67006, 0x781ea0, 0x00828c, 0xc41e6e, 0xaa8c00,
+                                     0x5a3214, 0x4a5a6a, 0x64a00a, 0xe05a50, 0x28288c, 0x009664, 0xa06ec8, 0x303030 };
+int g_lobby_bars;   /* 1 = a tela em uso tem os quadros c0.. e s0.. */
+typedef struct { double x, y; } Pt;
+/* contorno no sentido do relógio, em pixels da forma original, com folga g para fora */
+static int bar_outline(Pt *p, double g) {
+    static const Pt C[] = { {12, 53.8}, {10.9, 38.7}, {13.5, 26.6}, {19.1, 18}, {29.6, 13.8}, {398.6, 13.8}, {397, 23}, {393.3, 30.8}, {388.5, 38.8}, {383.3, 45}, {377.5, 50}, {370.8, 53.8} };
+    const double cx = (BAR_X0 + BAR_X1) / 2, cy = (BAR_Y0 + BAR_Y1) / 2, kx = 1 + 2 * g / (BAR_X1 - BAR_X0), ky = 1 + 2 * g / (BAR_Y1 - BAR_Y0);
+    int n = sizeof C / sizeof C[0];
+    for (int i = 0; i < n; i++) p[i] = (Pt){ cx + (C[i].x - cx) * kx, cy + (C[i].y - cy) * ky };
+    return n;
+}
+static int tw(double v) { return (int)(v * 20 + (v < 0 ? -0.5 : 0.5)); }
+static int nbits(int v) { int n = 1; for (unsigned a = v < 0 ? ~v : v; a; a >>= 1) n++; return n; }
+static void bedge(BW *w, int x, int y, int f0, int f1) {   /* anda até (x,y) e escolhe os dois lados */
+    int n = nbits(x), m = nbits(y); if (m > n) n = m;
+    bw(w, 0, 1); bw(w, 7, 5); bw(w, n, 5); bw(w, x, n); bw(w, y, n); bw(w, f0, 4); bw(w, f1, 4);
+}
+static void bseg(BW *w, int dx, int dy) {
+    if (!dx && !dy) return;
+    int n = nbits(dx), m = nbits(dy); if (m > n) n = m; if (n < 2) n = 2;
+    bw(w, 3, 2); bw(w, n - 2, 4); bw(w, 1, 1); bw(w, dx, n); bw(w, dy, n);
+}
+static void bar_shape(Buf *o, int id, int strips, double grow) {
+    Pt p[24]; int n = bar_outline(p, grow); double cut[BAR_N + 1];
+    for (int i = 0; i <= strips; i++) cut[i] = BAR_X0 - 2 + (BAR_X1 - BAR_X0 + 4) * i / strips;
+    Buf s = {0}; BW w = { &s, 0, 0 };
+    b16(&s, id);
+    bw(&w, 15, 5); bw(&w, 0, 15); bw(&w, 512 * 20, 15); bw(&w, 0, 15); bw(&w, 64 * 20, 15); bwflush(&w);
+    b8(&s, strips);
+    for (int i = 0; i < strips; i++) {   /* claro na esquerda, escuro perto da ponta */
+        double t = (i + 0.5) / strips; int v = strips == 1 ? 255 : (int)(t < 0.35 ? 255 - 35 * t / 0.35 : t < 0.8 ? 220 - 45 * (t - 0.35) / 0.45 : 175 + 45 * (t - 0.8) / 0.2);
+        b8(&s, 0); b8(&s, v); b8(&s, v); b8(&s, v); b8(&s, 255);
+    }
+    b8(&s, 0);                          /* sem traço */
+    bw(&w, 4, 4); bw(&w, 0, 4);
+    for (int i = 0; i < n; i++) {       /* contorno, cortado onde muda de faixa: a faixa fica à direita (lado 1) */
+        Pt a = p[i], b = p[(i + 1) % n]; int dir = b.x > a.x ? 1 : -1;
+        while (1) {
+            int k = 0; double mid = dir > 0 ? a.x + 1e-6 : a.x - 1e-6;
+            while (k < strips - 1 && mid > cut[k + 1]) k++;
+            double lim = dir > 0 ? cut[k + 1] : cut[k]; Pt e = b;
+            int more = dir > 0 ? b.x > lim + 1e-6 : b.x < lim - 1e-6;
+            if (more) e = (Pt){ lim, a.y + (b.y - a.y) * (lim - a.x) / (b.x - a.x) };
+            bedge(&w, tw(a.x), tw(a.y), 0, k + 1); bseg(&w, tw(e.x) - tw(a.x), tw(e.y) - tw(a.y));
+            if (!more) break;
+            a = e;
+        }
+    }
+    for (int k = 1; k < strips; k++) {  /* divisas, de cima para baixo: à direita de quem desce fica a faixa anterior */
+        double y0 = 1e9, y1 = -1e9;
+        for (int i = 0; i < n; i++) {
+            Pt a = p[i], b = p[(i + 1) % n];
+            if ((a.x - cut[k]) * (b.x - cut[k]) > 0 || a.x == b.x) continue;
+            double y = a.y + (b.y - a.y) * (cut[k] - a.x) / (b.x - a.x);
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+        bedge(&w, tw(cut[k]), tw(y0), k + 1, k); bseg(&w, 0, tw(y1) - tw(y0));
+    }
+    bw(&w, 0, 6); bwflush(&w);
+    btag(o, 32, &s); free(s.b);
+}
+static void bcolor(Buf *s, int r, int g, int b, int a) {   /* multiplicadores, 256 = 1 */
+    BW w = { s, 0, 0 };
+    bw(&w, 0, 1); bw(&w, 1, 1); bw(&w, 11, 4); bw(&w, r, 11); bw(&w, g, 11); bw(&w, b, 11); bw(&w, a, 11); bwflush(&w);
+}
+static void bar_frames(Buf *o, const uint8_t *mtx, size_t nm, const uint8_t *txt[2], const size_t ntxt[2]) {
+    for (int f = 0; f < 32; f++) {
+        char lab[8]; snprintf(lab, sizeof lab, "%c%d", f < 16 ? 'c' : 's', f & 15); tag_str(o, 43, lab);
+        uint32_t c = rt_lan_colors[f & 15];
+        for (int k = 0; k < 2; k++) {   /* 4: borda; 5: barra */
+            Buf s = {0}; b8(&s, f ? 9 : 14); b16(&s, 4 + k);
+            if (!f) { b16(&s, k ? BAR_ID : EDGE_ID); bput(&s, mtx, nm); }
+            if (k) { int m = f < 16 ? 0 : 30; bcolor(&s, ((c >> 16) + m) * 256 / 220, ((c >> 8 & 255) + m) * 256 / 220, ((c & 255) + m) * 256 / 220, 256); }
+            else bcolor(&s, 256, 256, 256, f < 16 ? 110 : 256);
+            btag(o, 26, &s); free(s.b);
+        }
+        if (!f) for (int k = 0; k < 2; k++) bput(o, txt[k], ntxt[k]);
+        b16(o, 1 << 6);
+    }
+}
+static size_t mtx_len(const uint8_t *b) {   /* bytes de uma matriz do Flash */
+    size_t p = 0;
+#define BITS(n) ({ unsigned v_ = 0; for (int i_ = 0; i_ < (n); i_++, p++) v_ = v_ << 1 | (b[p >> 3] >> (7 - (p & 7)) & 1); v_; })
+    for (int k = 0; k < 2; k++) if (BITS(1)) { int n = BITS(5); p += 2 * n; }
+    int n = BITS(5); p += 2 * n;
+#undef BITS
+    return (p + 7) / 8;
+}
+static int patch_lobby(const uint8_t *in, size_t n, Buf *out) {
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
     int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
     bput(out, in, hdr);
-    Tag t = { in, hdr, n }; int hits = 0;
+    Tag t = { in, hdr, n }; int bar = 0, txt = 0;
     while (next_tag(&t)) {
-        int has = 0;
-        if (t.code == 12) for (int i = 0; i < 2; i++) if (memmem(in + t.body, t.len, T[i][0], strlen(T[i][0]) + 1)) has = 1;
-        if (has) {
-            uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
-            Act *a; int na = list_actions(b, 0, t.len, &a); Buf body = {0}; size_t end = 0;
-            for (int i = 0; i < na; i++) {
-                size_t p = a[i].off, e = a[i].off + a[i].len; end = e;
-                if (a[i].op == 0x88 && !i && a[i].len >= 5) {
-                    Buf pool = {0}; int cnt = b[p + 3] | b[p + 4] << 8, k = 0, h = 0; size_t q = p + 5;
-                    for (; k < cnt && q < e; k++) {
-                        const char *s = (const char *)b + q; size_t l = strnlen(s, e - q), pre = l && *s == '$';
-                        if (q + l >= e) break;
-                        int r = -1;
-                        for (int j = 0; j < 2; j++) if (!strcmp(s + pre, T[j][0])) r = j;
-                        if (r >= 0) { bput(&pool, "$", pre); bput(&pool, T[r][1], strlen(T[r][1]) + 1); h++; } else bput(&pool, s, l + 1);
-                        q += l + 1;
-                    }
-                    if (k == cnt && q == e && h && pool.n < 65000) {
-                        b8(&body, 0x88); b16(&body, pool.n + 2); b16(&body, cnt); bput(&body, pool.b, pool.n);
-                        hits += h; free(pool.b); continue;
-                    }
-                    free(pool.b);
-                } else if (a[i].op == 0x96) {
-                    for (int j = 0; j < 2; j++) {
-                        uint8_t *q = memmem(b + p, e - p, T[j][0], strlen(T[j][0]) + 1);
-                        if (q && q > b + p + 3 && (q[-1] == 0 || q[-1] == '$')) { memcpy(q, T[j][2], strlen(T[j][0])); hits++; }
-                    }
-                }
-                bput(&body, b + p, e - p);
+        const uint8_t *b = in + t.body;
+        if (t.code == 39 && !bar && t.len > 40 && memmem(b, t.len, "slotfullselected", 17)) {
+            Tag q = { in, t.body + 4, t.body + t.len }; int frame = 1; size_t end = 0;
+            const uint8_t *mtx = NULL, *tx[2] = { NULL, NULL }; size_t nm = 0, nt[2] = { 0, 0 };
+            while (next_tag(&q)) {
+                const uint8_t *c = in + q.body;
+                if (q.code == 1) frame++;
+                if (!q.code) { end = q.hdr; break; }
+                int d = q.code == 26 && q.len > 7 ? c[1] | c[2] << 8 : q.code == 70 && q.len > 8 ? c[2] | c[3] << 8 : 0;
+                if (frame == 1 && (d == 6 || d == 7)) { tx[d - 6] = in + q.hdr; nt[d - 6] = q.pos - q.hdr; }
+                if (frame == 2 && d == 5 && q.code == 26 && (c[0] & 7) == 7) { mtx = c + 5; nm = mtx_len(mtx); }
             }
-            if (end < t.len) bput(&body, b + end, t.len - end);
-            btag(out, 12, &body); free(body.b); free(a); free(b); continue;
+            if (!end || !mtx || !tx[0] || !tx[1]) return 0;
+            bar_shape(out, BAR_ID, BAR_N, 0); bar_shape(out, EDGE_ID, 1, 1.3);
+            Buf s = {0}; int frames = b[2] | b[3] << 8;
+            bput(&s, b, 2); b16(&s, frames + 32); bput(&s, b + 4, end - t.body - 4);
+            bar_frames(&s, mtx, nm, tx, nt); b16(&s, 0);
+            btag(out, 39, &s); free(s.b); bar = 1; continue;
+        }
+        if (t.code == 59 && memmem(b, t.len, "SetUpBar", 9)) {   /* o nome fica branco em toda vaga ocupada */
+            size_t at = out->n + (t.body - t.hdr); static const uint8_t G[5] = { 7, 0xcc, 0xcc, 0xcc, 0 };
+            bput(out, in + t.hdr, t.pos - t.hdr);
+            for (uint8_t *q = out->b + at, *e = out->b + out->n; (q = memmem(q, (size_t)(e - q), G, 5)); q += 5) { memset(q + 1, 255, 3); txt++; }
+            continue;
         }
         bput(out, in + t.hdr, t.pos - t.hdr);
         if (!t.code) break;
     }
-    if (hits) { uint32_t L = out->n; memcpy(out->b + 4, &L, 4); }
-    return hits;
+    if (!bar || txt != 2) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+/* ---------- LobbyOptions.gfx e CreateMatch.gfx: "Mostrar nomes na corrida" ----------
+   Mais uma linha no fim dos ajustes do host (OptionSet0 e OptionSet0_Champ), igual à
+   das colisões. O comando dela é o mesmo das outras, com a posição 4: F_4d96a0 (lan.c).
+   Na tela de criar sala (create = 1) a lista é OptionSet1, e o jogo lê os valores
+   ao sair da tela, como faz com as colisões: F_4d5040 (lan.c). */
+int g_names_row;    /* 1 = a tela em uso tem a linha nova */
+int g_create_row;   /* o mesmo, na tela de criar sala */
+static void push_str(Buf *a, const char *s) { b8(a, 0); bput(a, s, strlen(s) + 1); }
+static void push_int(Buf *a, uint32_t v) { b8(a, 7); b32(a, v); }
+static void act_push(Buf *o, Buf *a) { b8(o, 0x96); b16(o, a->n); bput(o, a->b, a->n); a->n = 0; }
+static void names_item(Buf *o, int pt, int create) {
+    Buf a = {0};
+    push_str(&a, "TEXT_ON"); push_str(&a, "TEXT_OFF"); push_int(&a, 2); push_str(&a, create ? "SetCustomOptions" : "SetOption"); act_push(o, &a); b8(o, 0x1c);
+    b8(&a, 2); push_str(&a, create ? "StartCreate" : "ChangeSettingsSelect"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, create ? "AB" : "B"); act_push(o, &a); b8(o, 0x4e);
+    if (create) {
+        push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c);
+        push_str(&a, "LR"); act_push(o, &a); b8(o, 0x4e); b8(o, 0x47);
+    }
+    push_str(&a, pt ? "$Mostra no rodapé da corrida o nome de cada jogador, com a cor dele na sala." : "$Shows each player's name at the bottom of the race, in their lobby colour.");
+    push_str(&a, pt ? "$Mostrar nomes na corrida" : "$Show Names in Race");
+    push_str(&a, "EnumBar"); push_int(&a, 10); act_push(o, &a); b8(o, 0x42);
+    free(a.b);
+}
+/* Sem Limites: a tela de criar sala com outra lista. Três funções novas na linha do
+   tempo principal, chamadas por F_4f9600 (semlimites.c) antes de a tela aparecer:
+   NoLimits monta a lista do modo, LanOptions devolve a da sala, e StartNL é o botão A
+   das linhas (vai às pistas; os outros botões seguem o caminho normal). */
+static void func(Buf *o, const char *name, const char *arg, const Buf *code) {   /* nome = function (arg) { code } */
+    Buf a = {0}; push_str(&a, name); act_push(o, &a);
+    b8(&a, 0); b16(&a, arg ? 1 : 0); if (arg) bput(&a, arg, strlen(arg) + 1);
+    b16(&a, code->n); b8(o, 0x9b); b16(o, a.n); bput(o, a.b, a.n); free(a.b);
+    bput(o, code->b, code->n); b8(o, 0x1d);
+}
+static void call_ctl(Buf *o, Buf *a, const char *fn) {   /* theController_mc.fn(o que está na pilha) */
+    push_str(a, "_root"); act_push(o, a); b8(o, 0x1c); push_str(a, "theController_mc"); act_push(o, a); b8(o, 0x4e);
+    push_str(a, fn); act_push(o, a); b8(o, 0x52); b8(o, 0x17);
+}
+static void go_func(Buf *o, const char *name, const char *go, size_t n) {   /* o botão A de uma linha abre outra tela */
+    Buf f = {0}, a = {0};
+    push_str(&a, "zSelect"); act_push(&f, &a); b8(&f, 0x1c); b8(&f, 0x12);       /* if (!zSelect) return false; */
+    b8(&f, 0x9d); b16(&f, 2); b16(&f, 3 + n + 6);
+    b8(&f, 0x83); b16(&f, n); bput(&f, go, n);
+    for (int r = 1; r >= 0; r--) { b8(&a, 5); b8(&a, r); act_push(&f, &a); b8(&f, 0x3e); }
+    func(o, name, "zSelect", &f); free(f.b); free(a.b);
+}
+/* start = a função do botão A; NULL: a linha só tem ◀ ▶ e B */
+static void nl_row(Buf *o, const char *title, const char *help, const char *const *val, int n, const char *start) {
+    Buf a = {0};
+    for (int i = n - 1; i >= 0; i--) push_str(&a, val[i]);
+    push_int(&a, n); push_str(&a, "SetCustomOptions"); act_push(o, &a); b8(o, 0x1c);
+    b8(&a, 2); push_str(&a, start ? start : "SpeedA"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, start ? "AB" : "B"); act_push(o, &a); b8(o, 0x4e);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "LR"); act_push(o, &a); b8(o, 0x4e); b8(o, 0x47);
+    push_str(&a, help); push_str(&a, title); push_str(&a, "EnumBar"); push_int(&a, 8 + n); act_push(o, &a); b8(o, 0x42);
+    free(a.b);
+}
+static void no_limits(Buf *o, int pt) {
+    static const char *const BAR[2][2] = { { "$Full", "$Normal" }, { "$Cheio", "$Normal" } };   /* a primeira de cada linha é o padrão */
+    const char *dur[10]; char mt[9][12]; static const int M[9] = { 3, 4, 5, 6, 7, 8, 9, 10, 15 };
+    for (int i = 0; i < 9; i++) { snprintf(mt[i], sizeof mt[i], "$%d min", M[i]); dur[i + 1] = mt[i]; }
+    dur[0] = pt ? "$Sem Limites" : "$No Limits";
+    Buf f = {0}, a = {0};
+    static const char *const RST[2][2] = { { "$No", "$Yes" }, { "$Não", "$Sim" } };
+    static const char GO[] = "FSCommand:LayerGosub\0trackselect";
+    go_func(o, "StartNL", GO, sizeof GO);
+    nl_row(&f, pt ? "$Restauração automática" : "$Automatic Reset",
+        pt ? "$Não: depois de uma queda, o piloto volta andando para o ATV. Acelere para voltar à pista." : "$No: after a crash, the rider walks back to the ATV. Accelerate to return to the track.", RST[pt != 0], 2, "StartNL");
+    nl_row(&f, pt ? "$Barra de Adrenalina" : "$Thrill Bar",
+        pt ? "$Cheio: nitro infinito, com a manobra especial sempre pronta." : "$Full: unlimited boost, with the special trick always ready.", BAR[pt != 0], 2, "StartNL");
+    nl_row(&f, pt ? "$Duração" : "$Duration",
+        pt ? "$Escolha a duração do evento. Ao sair antes do fim, o placar final também aparece." : "$Choose how long the event lasts. If you leave early, the final results still appear.", dur, 10, "StartNL");
+    push_int(&a, 3); act_push(&f, &a); b8(&f, 0x42);                              /* [linha, linha, linha] */
+    push_str(&a, "nlList"); act_push(&f, &a); b8(&f, 0x4d); b8(&f, 0x1d);         /* nlList = lista */
+    push_int(&a, 3); push_str(&a, "nlList"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
+    push_str(&a, pt ? "$Sem Limites" : "$No Limits"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
+    func(o, "NoLimits", NULL, &f); f.n = 0;
+    push_int(&a, 4); push_str(&a, "OptionSet1"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
+    push_str(&a, "TEXT_SESSION_SETUP"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
+    func(o, "LanOptions", NULL, &f); f.n = 0;
+    /* tela do velocímetro, aberta por Opções */
+    static const char *const YES[2][2] = { { "$Yes", "$No" }, { "$Sim", "$Não" } };
+    b8(&a, 5); b8(&a, 0); act_push(&f, &a); b8(&f, 0x3e); func(o, "SpeedA", "zSelect", &f); f.n = 0;   /* return false */
+    nl_row(&f, pt ? "$Marchas" : "$Gears", pt ? "$Mostra a marcha engatada." : "$Shows the current gear.", YES[pt != 0], 2, NULL);
+    nl_row(&f, pt ? "$Rotação por minuto" : "$Engine RPM", pt ? "$Mostra a rotação do motor em uma escala de barras." : "$Shows the engine speed as a row of bars.", YES[pt != 0], 2, NULL);
+    nl_row(&f, pt ? "$Velocidade" : "$Speed", pt ? "$Mostra a velocidade. Com as três opções em Não, o velocímetro fica desligado." : "$Shows your speed. With all three set to No, the speedometer is off.", YES[pt != 0], 2, NULL);
+    push_int(&a, 3); act_push(&f, &a); b8(&f, 0x42);
+    push_str(&a, "spList"); act_push(&f, &a); b8(&f, 0x4d); b8(&f, 0x1d);
+    push_int(&a, 3); push_str(&a, "spList"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
+    push_str(&a, pt ? "$Velocímetro" : "$Speedometer"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
+    func(o, "SpeedOptions", NULL, &f);
+    free(f.b); free(a.b);
+}
+/* tamanho de um valor de uma ação "push"; em s, o texto dele, se for texto */
+static size_t push_val(const uint8_t *b, size_t p, size_t end, char **pool, int np, const char **s) {
+    *s = NULL;
+    switch (b[p]) {
+    case 0: *s = (const char *)b + p + 1; return 2 + strnlen(*s, end - p - 1);
+    case 1: case 7: return 5;
+    case 2: case 3: return 1;
+    case 4: case 5: return 2;
+    case 6: return 9;
+    case 8: if (b[p + 1] < np) *s = pool[b[p + 1]]; return 2;
+    case 9: { int k = b[p + 1] | b[p + 2] << 8; if (k < np) *s = pool[k]; return 3; }
+    }
+    return end - p;
+}
+static int is_set(const char *s, int create) {
+    return s && (create ? !strcmp(s, "OptionSet1") : !strcmp(s, "OptionSet0") || !strcmp(s, "OptionSet0_Champ"));
+}
+static int patch_options(const uint8_t *in, size_t n, int pt, int create, Buf *out) {
+    const char *mark = create ? "OptionSet1" : "OptionSet0_Champ"; int rows = create ? 3 : 4, want = create ? 1 : 2;
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int lists = 0, sizes = 0, uses = 0;
+    while (next_tag(&t)) {
+        if (t.code != 12 || !memmem(in + t.body, t.len, mark, strlen(mark) + 1)) {
+            bput(out, in + t.hdr, t.pos - t.hdr);
+            if (!t.code) break;
+            continue;
+        }
+        uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+        Act *a; int na = list_actions(b, 0, t.len, &a); char *pool[512]; int np = 0; Buf body = {0}; size_t end = 0;
+        int open = 0;   /* 1 = montando uma das duas listas */
+        for (int i = 0; i < na; i++) {
+            size_t p = a[i].off, e = p + a[i].len; end = e;
+            if (a[i].op == 0x88 && !np) {
+                size_t q = p + 5; int c = b[p + 3] | b[p + 4] << 8;
+                for (int k = 0; k < c && np < 512 && q < e; k++) { pool[np++] = (char *)b + q; q += strnlen((char *)b + q, e - q) + 1; }
+            }
+            if (a[i].op == 0x96) {
+                const char *s; size_t q = p + 3, l = push_val(b, q, e, pool, np, &s);
+                if (is_set(s, create) && q + l < e) {          /* 'nome' 'TEXT_OFF' ...: a linha nova entra no fundo da pilha = fim da lista */
+                    Buf v = {0}; bput(&v, b + q, l); act_push(&body, &v);
+                    names_item(&body, pt, create);
+                    bput(&v, b + q + l, e - q - l); act_push(&body, &v); free(v.b);
+                    open = 1; lists++; continue;
+                }
+                if (b[q] == 7 && b[q + 1] == rows) { /* 4 'OptionSet0': quantas linhas a tela usa */
+                    const char *s2 = NULL; if (q + 5 < e) push_val(b, q + 5, e, pool, np, &s2);
+                    if (is_set(s2, create)) { b[q + 1]++; uses++; }
+                    else if (open && q + 5 == e && i + 1 < na && a[i + 1].op == 0x42) { b[q + 1]++; sizes++; open = 0; }
+                }
+            }
+            if (!a[i].op && create) no_limits(&body, pt);
+            bput(&body, b + p, e - p);
+        }
+        if (end < t.len) bput(&body, b + end, t.len - end);
+        btag(out, 12, &body); free(body.b); free(a); free(b);
+    }
+    if (lists != want || sizes != want || uses != want) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+/* ---------- OptionsScreen.gfx: "Velocímetro", antes dos Créditos ----------
+   A linha entra na posição 4 e os Créditos passam para a 5. Ela abre a tela 0x2b (criar sala),
+   que F_4d4de0 (sl_open, semlimites.c) monta com SpeedOptions quando vem de Opções. */
+static void speed_item(Buf *o, int pt) {
+    Buf a = {0};
+    b8(&a, 2); b8(&a, 2); push_str(&a, "SpeedOpen"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "AB"); act_push(o, &a); b8(o, 0x4e);
+    push_str(&a, pt ? "$Escolha o que o velocímetro mostra durante a corrida." : "$Choose what the speedometer shows while you ride.");
+    push_str(&a, pt ? "$Velocímetro" : "$Speedometer");
+    push_str(&a, "Bar"); push_int(&a, 7); act_push(o, &a); b8(o, 0x42);
+    free(a.b);
+}
+static int patch_optscreen(const uint8_t *in, size_t n, int pt, Buf *out) {
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int cred = 0, row = 0, size = 0, use = 0;
+    while (next_tag(&t)) {
+        if (t.code != 12 || !memmem(in + t.body, t.len, "OptionInfo", 11)) {
+            bput(out, in + t.hdr, t.pos - t.hdr);
+            if (!t.code) break;
+            continue;
+        }
+        uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+        Act *a; int na = list_actions(b, 0, t.len, &a), open = 0; char *pool[512]; int np = 0; Buf body = {0}; size_t end = 0;
+        for (int i = 0; i < na; i++) {
+            size_t p = a[i].off, e = p + a[i].len; end = e;
+            if (a[i].op == 0x88 && !np) {
+                size_t q = p + 5; int c = b[p + 3] | b[p + 4] << 8;
+                for (int k = 0; k < c && np < 512 && q < e; k++) { pool[np++] = (char *)b + q; q += strnlen((char *)b + q, e - q) + 1; }
+            }
+            if (a[i].op == 0x96) {
+                const char *s; size_t q = p + 3, l = push_val(b, q, e, pool, np, &s), q2 = q + l;
+                if (s && !strcmp(s, "OptionInfo") && q2 < e && !open) {   /* começo da lista: antes, a função que abre a tela do velocímetro */
+                    static const char GO[] = "FSCommand:LayerGosub\0creatematch";
+                    go_func(&body, "SpeedOpen", GO, sizeof GO);
+                    open = 1;
+                }
+                if (b[q] == 4 && q2 + 5 == e && b[q2] == 7 && b[q2 + 1] == 4 && !open && i + 1 < na && a[i + 1].op == 0x66) { b[q2 + 1] = 5; cred++; }
+                if (b[q] == 7 && b[q + 1] == 5 && open) {
+                    const char *s2 = NULL; if (q2 < e) push_val(b, q2, e, pool, np, &s2);
+                    if (q2 == e && i + 1 < na && a[i + 1].op == 0x42) { b[q + 1] = 6; size++; }
+                    else if (s2 && !strcmp(s2, "OptionInfo")) { b[q + 1] = 6; use++; }
+                }
+            }
+            bput(&body, b + p, e - p);
+            if (a[i].op == 0x42 && open == 1) { speed_item(&body, pt); row++; open = 2; }   /* os Créditos entram primeiro: são o fim da lista */
+        }
+        if (end < t.len) bput(&body, b + end, t.len - end);
+        btag(out, 12, &body); free(body.b); free(a); free(b);
+    }
+    if (cred != 1 || row != 1 || size != 1 || use != 1) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+static size_t swf_hdr(const uint8_t *in, size_t n);
+/* ---------- EventSelect.gfx: a explicação do 4o cartão (Freeride) ----------
+   O texto do rodapé era fixo, o das salas. Passa a vir da variável frHlp, que
+   F_4f9600 (semlimites.c) preenche: a sala continua com o dela e o Treino ganha o seu. */
+int g_event_help;
+static int patch_event(const uint8_t *in, size_t n, Buf *out) {
+    static const char OLD[] = "\x83\x29\0FSCommand:PB_HelpText\0TEXT_HELP_FREERIDE";
+    Buf a = {0}, o = {0};
+    push_str(&a, "FSCommand:PB_HelpText"); push_str(&a, "_root.frHlp"); act_push(&o, &a); b8(&o, 0x1c); b8(&o, 0x9a); b16(&o, 1); b8(&o, 0);
+    bput(out, in, n);
+    uint8_t *q = n > 30 && !memcmp(in, "GFX", 3) && o.n == sizeof OLD ? memmem(out->b, n, OLD, sizeof OLD) : NULL;
+    int ok = q && !memmem(q + 1, out->b + n - q - 1, OLD, sizeof OLD);
+    if (ok) memcpy(q, o.b, o.n);   /* mesmo tamanho: nenhum salto muda */
+    /* "Nível da IA / None" no cartão do Freeride: são os textos de rascunho dos campos. Nos
+       outros três cartões o jogo escreve por cima deles; no quarto, no Treino, ninguém escreve. */
+    size_t hdr = ok ? swf_hdr(in, n) : 0;
+    if (hdr && hdr < n) for (Tag t = { in, hdr, n }; next_tag(&t); ) {
+        static const char *const W[] = { "TEXT_Ai_DIFFICULTY", "None" };
+        if (t.code == 37) for (int i = 0; i < 2; i++) { size_t w = strlen(W[i]); if (t.len > w + 1 && !memcmp(in + t.body + t.len - w - 1, W[i], w + 1)) memset(out->b + t.body + t.len - w - 1, ' ', w); }
+    }
+    free(a.b); free(o.b);
+    return ok;
+}
+
+/* ---------- FreerideResults.gfx: placar de um piloto só ----------
+   Cada quadro do placar (nitro, pontos, dano, tempo) tem duas linhas; sozinho na pista
+   a segunda ficava com o traço. Uma máscara na profundidade 1 corta o quadro abaixo da
+   primeira linha, menos na ponta esquerda, onde fica a faixa com o nome do quadro. */
+#define MASK_ID 0x7002
+static int patch_results(const uint8_t *in, size_t n, Buf *out) {
+    if (n < 30 || memcmp(in, "GFX", 3)) return 0;
+    size_t hdr = swf_hdr(in, n); if (!hdr || hdr >= n) return 0;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int done = 0;
+    while (next_tag(&t)) {
+        const uint8_t *b = in + t.body;
+        if (t.code == 37) {   /* textos de rascunho dos campos ("dummy", "Biggest Air"), que piscavam antes dos de verdade */
+            static const char *const W[] = { "dummy", "Biggest Air", "1st", "2nd" };
+            size_t at = out->n; bput(out, in + t.hdr, t.pos - t.hdr);
+            for (int i = 0; i < 4; i++) { size_t w = strlen(W[i]); if (t.len > w + 1 && !memcmp(b + t.len - w - 1, W[i], w)) memset(out->b + at + (t.body - t.hdr) + t.len - w - 1, ' ', w); }
+            continue;
+        }
+        if (t.code == 39 && !done && t.len > 40 && memmem(b, t.len, "row2_col1_text", 15) && memmem(b, t.len, "large_floral_mc", 16)) {
+            Tag q = { in, t.body + 4, t.body + t.len }; Buf s = {0}, x = {0}; int d1 = 0, d2 = 0, frame = 1;
+            bput(&s, b, 4);
+            while (next_tag(&q)) {
+                const uint8_t *c = in + q.body; int d = q.code == 26 && q.len > 5 ? c[1] | c[2] << 8 : 0;
+                if (q.code == 1) frame++;
+                if (d == 1 || d == 2) {
+                    if (frame != 1 || (c[0] & 1)) { d1 = -9; break; }
+                    if (d == 1) { b8(&x, 0x42); b16(&x, 1); b16(&x, MASK_ID); b16(&x, 60); btag(&s, 26, &x); x.n = 0; d1++; } else d2++;
+                    bput(&x, c, q.len); x.b[1] = d + 1; btag(&s, 26, &x); x.n = 0; continue;
+                }
+                if (d == 3) { d1 = -9; break; }
+                bput(&s, in + q.hdr, q.pos - q.hdr);
+                if (!q.code) break;
+            }
+            if (d1 == 1 && d2 == 1) {
+                static const int P[6][2] = { { -490, -212 }, { 492, -212 }, { 492, -160 }, { -248, -160 }, { -248, -110 }, { -490, -110 } };
+                BW w = { &x, 0, 0 };
+                b16(&x, MASK_ID);
+                bw(&w, 15, 5); bw(&w, -490 * 20, 15); bw(&w, 492 * 20, 15); bw(&w, -212 * 20, 15); bw(&w, -110 * 20, 15); bwflush(&w);
+                b8(&x, 1); b8(&x, 0); b32(&x, 0xffffffff); b8(&x, 0);
+                bw(&w, 4, 4); bw(&w, 0, 4);
+                bedge(&w, P[0][0] * 20, P[0][1] * 20, 0, 1);
+                for (int i = 0; i < 6; i++) bseg(&w, (P[(i + 1) % 6][0] - P[i][0]) * 20, (P[(i + 1) % 6][1] - P[i][1]) * 20);
+                bw(&w, 0, 6); bwflush(&w);
+                btag(out, 32, &x); btag(out, 39, &s); done = 1;
+            }
+            free(s.b); free(x.b);
+            if (done) continue;
+            return 0;
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (!done) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+/* ---------- RecordsTable.gfx: tabela do Ranking ----------
+   As setas ao lado do título trocavam entre recordes do mundo, de amigos e locais, no
+   servidor online: no PC nenhuma tecla faz isso, e saem da tela (ShowArrows passa a
+   esconder sempre). O rodapé vinha da tela anterior, com um A que não faz nada: ao
+   entrar, a tela agora pede só o B. Ao sair ela já devolvia A e B (TransitionOut).
+   O nome da pista (campo com "TEXT_WY_R1") cresce até quase encher a faixa preta: 1,35 na
+   largura e 1,6 na altura. O mais comprido, Sandy Mountain, ainda acaba antes do enfeite do título. */
+static void track_name(Buf *o, const uint8_t *b, size_t len) {   /* o PlaceObject3 do campo, com a matriz nova */
+    Buf s = {0}; size_t k = 6 + mtx_len(b + 6); BW w = { &s, 0, 0 };
+    bput(&s, b, 6);
+    bw(&w, 1, 1); bw(&w, 18, 5); bw(&w, (uint32_t)(1.35 * 65536), 18); bw(&w, (uint32_t)(1.6 * 65536), 18); bw(&w, 0, 1);
+    bw(&w, 10, 5); bw(&w, (uint32_t)-174 & 0x3ff, 10); bw(&w, (uint32_t)-250 & 0x3ff, 10); bwflush(&w);
+    bput(&s, b + k, len - k); btag(o, 70, &s); free(s.b);
+}
+static int patch_records(const uint8_t *in, size_t n, Buf *out) {
+    static const char ON[] = "FSCommand:PB_BarOn", BT[] = "FSCommand:PB_Buttons\0" "2", TX[] = "FSCommand:PB_ButtonText\0;TEXT_BACK;;;";
+    const size_t add = 3 + sizeof BT + 3 + sizeof TX;
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int bar = 0, arrows = 0, field = -1, name = 0;
+    while (next_tag(&t)) {
+        const uint8_t *c = in + t.body;
+        if (t.code == 37 && t.len > 13 && memmem(c, t.len, "TEXT_WY_R1", 11)) field = c[0] | c[1] << 8;
+        if (t.code == 39 && !name && field >= 0 && t.len > 4) {
+            Tag q = { in, t.body + 4, t.body + t.len }; Buf s = {0}; size_t at = t.body;
+            while (!name && next_tag(&q)) {
+                const uint8_t *d = in + q.body;
+                if (q.code != 70 || q.len < 30 || (d[0] & 7) != 6 || (d[4] | d[5] << 8) != field) continue;
+                bput(&s, in + at, q.hdr - at); track_name(&s, d, q.len); at = q.pos; name = 1;
+            }
+            if (name) { bput(&s, in + at, t.body + t.len - at); btag(out, 39, &s); free(s.b); continue; }
+            free(s.b);
+        }
+        if (t.code != 59 || !memmem(in + t.body, t.len, "ShowArrows", 11) || !memmem(in + t.body, t.len, ON, sizeof ON)) {
+            bput(out, in + t.hdr, t.pos - t.hdr);
+            if (!t.code) break;
+            continue;
+        }
+        uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+        char *pool[256]; int np = 0; const char *nm = ""; size_t at = 0, cs_at = 0;   /* at: onde entram os comandos novos */
+        for (size_t p = 2; p < t.len; ) {
+            size_t cs, body, l = b[p] >= 0x80 ? p + 3 <= t.len ? 3 + (b[p + 1] | b[p + 2] << 8) : t.len : 1;
+            if (p + l > t.len) break;
+            if (b[p] == 0x88 && !np && l > 5) {
+                int c = b[p + 3] | b[p + 4] << 8; size_t q = p + 5;
+                for (int k = 0; k < c && np < 256 && q < p + l; k++) { pool[np++] = (char *)b + q; q += strnlen((char *)b + q, p + l - q) + 1; }
+            }
+            if (!fn_head(b, p, t.len, &cs, &body)) { nm = push_last(b, p, pool, np); p += l; continue; }
+            size_t e = body + (b[cs] | b[cs + 1] << 8);
+            if (!strcmp(nm, "ShowArrows")) {      /* _visible = zShow vira _visible = false */
+                for (size_t q = body; q < e; q += b[q] >= 0x80 ? 3 + (b[q + 1] | b[q + 2] << 8) : 1) {
+                    size_t z = q + 3 + (b[q + 1] | b[q + 2] << 8);
+                    if (b[q] == 0x96 && z <= e && z - q > 6 && b[z - 2] == 4 && b[z - 1] == 2 && b[z] == 0x4f) { b[z - 2] = 5; b[z - 1] = 0; arrows++; }
+                }
+            }
+            if (!strcmp(nm, "TransitionIn")) {
+                for (size_t q = body; q < e; ) {
+                    size_t z = q + (b[q] >= 0x80 ? 3 + (b[q + 1] | b[q + 2] << 8) : 1);
+                    if (z > e) break;
+                    if (b[q] == 0x83 && !memcmp(b + q + 3, ON, sizeof ON)) { at = z; cs_at = cs; bar++; }
+                    else if (b[q] == 0x99 || b[q] == 0x9d) { bar = 9; }   /* um desvio aqui contaria bytes */
+                    q = z;
+                }
+            }
+            p = e; nm = "";
+        }
+        if (bar == 1 && arrows == 2) {
+            int v = (b[cs_at] | b[cs_at + 1] << 8) + (int)add; b[cs_at] = v; b[cs_at + 1] = v >> 8;
+            for (size_t p = 2; p < at; ) {        /* desvios de fora da função que passam por cima dela */
+                size_t cs, body, l = b[p] >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
+                if (fn_head(b, p, t.len, &cs, &body)) { p = body + (b[cs] | b[cs + 1] << 8); continue; }
+                if ((b[p] == 0x99 || b[p] == 0x9d) && l == 5) {
+                    int j = (int16_t)(b[p + 3] | b[p + 4] << 8);
+                    if ((long)(p + l) + j >= (long)at) { j += (int)add; if (j > 32767) { free(b); return 0; } b[p + 3] = j; b[p + 4] = j >> 8; }
+                }
+                p += l;
+            }
+            Buf s = {0}; bput(&s, b, at);
+            b8(&s, 0x83); b16(&s, sizeof BT); bput(&s, BT, sizeof BT);
+            b8(&s, 0x83); b16(&s, sizeof TX); bput(&s, TX, sizeof TX);
+            bput(&s, b + at, t.len - at); btag(out, 59, &s); free(s.b);
+        }
+        free(b);
+        if (bar != 1 || arrows != 2) return 0;
+    }
+    if (bar != 1 || !name) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
+/* Menu principal sem o "QA Menu" (menu dos testadores). Tira a linha dos três
+   conjuntos de opções e acerta quantas linhas a tela mostra ("push 9, AllowQAMenu;
+   add": o 9 vira o número de linhas que sobrou, e a chave fica desligada). Roda
+   depois de patch_main_menu e não depende de a linha da rede local ter saído. */
+static int main_menu_sem_qa(const uint8_t *in, size_t n, Buf *out) {
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int ok = 0;
+    while (next_tag(&t)) {
+        if (t.code == 12 && !ok && memmem(in + t.body, t.len, "$QA Menu", 9)) {
+            uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+            Act *a; int na = list_actions(b, 0, t.len, &a), qa = -1, chave = -1;
+            uint8_t *keep = malloc(na + 1); memset(keep, 1, na + 1);
+            if (na && a[0].op == 0x88) {
+                size_t q = 5, e = a[0].len; int c = b[3] | b[4] << 8;
+                for (int k = 0; k < c && q < e; k++) {
+                    const char *s = (const char *)b + q;
+                    if (!strcmp(s, "$QA Menu")) qa = k;
+                    if (!strcmp(s, "AllowQAMenu")) chave = k;
+                    q += strlen(s) + 1;
+                }
+            }
+            int itens = 0, tirou = 0, linhas = 0, conjuntos = 0, telas = 0, desl = 0;
+            for (int i = 0; i + 1 < na && qa >= 0 && chave >= 0; i++) {
+                uint8_t *p = b + a[i].off;
+                if (a[i].op != 0x96) continue;
+                if (a[i + 1].op == 0x42 && a[i].len == 14 && p[3] == 8 && p[5] == 8 && p[7] == 8 && p[9] == 7) {
+                    itens++;                                         /* dica, nome, "Bar", 7; initArray */
+                    if (p[6] != qa) continue;
+                    /* a linha começa no "push" depois do initArray anterior; na
+                       primeira de cada conjunto esse push traz também o nome do
+                       conjunto ("OptionSet0"), que tem de ficar */
+                    int j = i; while (j > 0 && a[j - 1].op != 0x42 && a[j - 1].op != 0x3c && a[j - 1].op != 0x1d) j--;
+                    uint8_t *f = b + a[j].off;
+                    if (a[j].op != 0x96 || f[3] != 8) { itens = -999; break; }
+                    f[1] = 2; f[2] = 0; a[j].len = 5;
+                    for (int k = j + 1; k <= i + 1; k++) keep[k] = 0;
+                    itens--; tirou++;
+                } else if (a[i + 1].op == 0x42 && a[i].len == 8 && p[3] == 7 && itens > 1) {
+                    if (linhas && linhas != itens) { linhas = -1; break; }
+                    linhas = itens; itens = 0; conjuntos++;
+                    p[4] = linhas; p[5] = p[6] = p[7] = 0;
+                } else if (a[i].len == 10 && p[3] == 7 && p[8] == 8 && p[9] == chave && p[4] == 9) { p[4] = linhas; telas++; }
+                else if (a[i].len == 14 && p[3] == 8 && p[4] == chave && p[5] == 6) { memset(p + 6, 0, 8); desl++; }
+            }
+            if (tirou == 3 && conjuntos == 3 && telas == 3 && desl == 1 && linhas > 0) {
+                Buf body = {0}; size_t end = 0;
+                for (int i = 0; i < na; i++) if (keep[i]) bput(&body, b + a[i].off, a[i].len);
+                if (na) { end = a[na - 1].off + a[na - 1].len; if (end < t.len) bput(&body, b + end, t.len - end); }
+                btag(out, 12, &body); free(body.b); ok = linhas;
+            }
+            free(keep); free(a); free(b);
+            if (ok) continue;
+        }
+        bput(out, in + t.hdr, t.pos - t.hdr);
+        if (!t.code) break;
+    }
+    if (ok) { uint32_t L = out->n; memcpy(out->b + 4, &L, 4); }
+    return ok;
 }
 
 /* QA_Menu.gfx: os textos do menu de testes ficam na tabela de constantes do
@@ -800,6 +1283,14 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     /* sempre, também no estilo PC: o estilo pode mudar com a barra aberta */
     if (!strcasecmp(base, "Prompt_Bar.gfx")) which = 1;
     if (!strcasecmp(base, "MainMenu.gfx")) which = 2;
+    if (!strcasecmp(base, "Lobby.gfx")) which = 7;
+    if (!strcasecmp(base, "LobbyOptions.gfx")) which = 8;
+    if (!strcasecmp(base, "CreateMatch.gfx")) which = 9;
+    if (!strcasecmp(base, "RecordsTable.gfx")) which = 10;
+    int rt_solo_results(void);   /* semlimites.c */
+    if (!strcasecmp(base, "FreerideResults.gfx") && rt_solo_results()) which = 11;   /* na sala fica o original */
+    if (!strcasecmp(base, "EventSelect.gfx")) which = 12;
+    if (!strcasecmp(base, "OptionsScreen.gfx")) which = 13;
     size_t bl = strlen(base);
     if (!strcasecmp(base, "ENGLISH_WIN32.dct")) g_skip_gap = 1;
     int rt_texts_on(void);
@@ -822,27 +1313,40 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v9_%d%s_%s%s", cache_dir, which, which == 2 && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v19_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
-    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) { snprintf(out, n, "%s", dst); return 1; }
+    if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
+        if (which == 7) g_lobby_bars = 1;
+        if (which == 8) g_names_row = 1;
+        if (which == 9) g_create_row = 1;
+        if (which == 12) g_event_help = 1;
+        snprintf(out, n, "%s", dst); return 1;
+    }
     FILE *f = fopen(src, "rb"); if (!f) return 0;
     uint8_t *in = malloc(ss.st_size);
     size_t got = fread(in, 1, ss.st_size, f); fclose(f);
     Buf o = {0}; int ok = 0;
     if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
     if (got == (size_t)ss.st_size && which == 2) {
-        ok = patch_main_menu(in, got, &o);
-        if (ok && pt) {
-            Buf q = {0}; int h = main_menu_pt(o.b, o.n, &q);
-            diag("textos", "menu principal: %d textos do menu de testes trocados", h);
-            if (h) { free(o.b); o = q; } else free(q.b);
+        ok = patch_main_menu(in, got, pt, &o);
+        if (ok) {
+            Buf q = {0}; int h = main_menu_sem_qa(o.b, o.n, &q);
+            if (h) { free(o.b); o = q; diag("menu", "QA Menu fora do menu principal: %d linhas", h); }
+            else { free(q.b); diag("menu", "QA Menu: não achei a linha no menu principal"); }
         }
     }
     if (got == (size_t)ss.st_size && which == 3) ok = patch_dict(in, got, &o);
     if (got == (size_t)ss.st_size && which == 4) ok = patch_qa_menu(in, got, &o);
     if (got == (size_t)ss.st_size && which == 5) ok = leg_strip(in, got, &o);
     if (got == (size_t)ss.st_size && which == 6) ok = leg_add(in, got, vid, &o);
+    if (got == (size_t)ss.st_size && which == 7) ok = patch_lobby(in, got, &o);
+    if (got == (size_t)ss.st_size && (which == 8 || which == 9)) ok = patch_options(in, got, pt, which == 9, &o);
+    if (got == (size_t)ss.st_size && which == 10) ok = patch_records(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 11) ok = patch_results(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 12) ok = patch_event(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 13) ok = patch_optscreen(in, got, pt, &o);
+    if (which >= 7) diag("telas", "%s: %s", base, ok ? "ajustada" : "arquivo diferente do esperado, fica o original");
     free(in);
     if (ok) {
         char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", dst);
@@ -851,6 +1355,10 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
         else { if (f) fclose(f); ok = 0; }
     }
     free(o.b);
+    if (which == 7) g_lobby_bars = ok;
+    if (which == 8) g_names_row = ok;
+    if (which == 9) g_create_row = ok;
+    if (which == 12) g_event_help = ok;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
     return ok;
 }
