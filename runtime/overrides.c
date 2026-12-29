@@ -1759,7 +1759,7 @@ void F_63ed90(CPU *c) {
 /* fim da prova: "Tempo esgotado!" vira outro texto quando foi o jogador que saiu */
 void rt_end_text(int quit) {
     pthread_mutex_lock(&pt_mu);
-    if (pr_buf) snprintf((char *)M + pr_buf + 2 * PR_LEN, PR_LEN, "%s", pt_n && rt_texts_on() ? "Fim do passeio!" : "Ride over!");
+    if (pr_buf) snprintf((char *)M + pr_buf + 2 * PR_LEN, PR_LEN, "%s", pt_n && rt_texts_on() ? "    Fim do passeio!" : "  Ride over!");   /* os espaços tiram a primeira letra de baixo do relógio */
     for (int x = 0; pr_buf && x < NDICT; x++) {
         if (!pt_dict[x].d || !pt_alive(x)) continue;
         for (uint32_t i = 0, t = pt_dict[x].t; i < pt_dict[x].n; i++) {
