@@ -843,8 +843,6 @@ public class MainActivity extends SDLActivity {
             else jlog("atualização: instalação de apps não liberada");
         }
     }
-    @Override
-    protected void onPause() { Updater.asleep = true; super.onPause(); }
     private void reportPanelHz() {
         try {
             android.view.Display d = getWindowManager().getDefaultDisplay();
@@ -987,6 +985,7 @@ public class MainActivity extends SDLActivity {
     }
     @Override
     protected void onPause() {
+        Updater.asleep = true;
         Drivers.left(this);
         super.onPause();
     }

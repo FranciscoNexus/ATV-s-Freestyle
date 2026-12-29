@@ -4,26 +4,26 @@
 
 **Native ARM64 Android port of the game PURE (PC, 2008), made through static
 recompilation.** The ATV racing game runs directly on your phone's processor, with
-no emulator, and adds touch controls, its own menu, a photo mode, Freeride in the
-main menu, and a full Brazilian Portuguese translation.
+no emulator, and adds touch controls, its own menu, a photo mode, multiplayer over
+Wi-Fi, a No Limits mode, and a full Brazilian Portuguese translation.
 
 This project **does not contain or distribute any game files**. The app uses your
 own copy, and all the work on it is done on your device.
 
 ![Rider jumping over the ice next to a yellow helicopter, captured in photo mode in version 1.2](docs/img/gallery/23-ice-helicopter.jpg)
 
-> **Current version: 1.2.** Download the APK from the
+> **Current version: 1.3.** Download the APK from the
 > [Releases](../../releases/latest) page. You need your own copy of PURE for PC, and
 > the steps are in [How to install](#how-to-install).
 >
-> **New in 1.2:**
+> **New in 1.3:**
 >
-> - **Mali GPU support.** The game now runs on Mali graphics cards. See
->   [where it was tested](#where-it-was-tested).
-> - **The yellow filter can be removed.** The new
->   [Image color](#yellow-filter-bloom-and-motion-blur) option takes out half or all
->   of the game's yellow tint.
-> - **Bloom and motion blur can be softened or turned off.**
+> - **[Local Multiplayer](#local-multiplayer).** The original LAN mode of the game, for
+>   phones on the same Wi-Fi network.
+> - **[No Limits](#no-limits-freedom-off-the-track).** Freeride with your own rules: how
+>   long it lasts, unlimited boost, and a rider who walks back to the ATV after a crash.
+> - **[Speedometer](#speedometer)** with speed, gear, and engine RPM.
+> - **Pinch to zoom** in [photo mode](#photo-mode).
 
 ## Contents
 
@@ -33,7 +33,9 @@ own copy, and all the work on it is done on your device.
 - [How to install](#how-to-install)
 - [Languages](#languages)
 - [Photo mode](#photo-mode)
-- [Freeride: freedom off the track](#freeride-freedom-off-the-track)
+- [Local Multiplayer](#local-multiplayer)
+- [No Limits: freedom off the track](#no-limits-freedom-off-the-track)
+- [Speedometer](#speedometer)
 - [Controls](#controls)
 - [Performance overlay and temperature emoji](#performance-overlay-and-temperature-emoji)
 - [Graphics and SGSR 1](#graphics-and-sgsr-1)
@@ -53,9 +55,11 @@ own copy, and all the work on it is done on your device.
 
 | Area | What you get |
 |---|---|
-| **Game** | Campaign, single event, tutorials, and Freeride in the main menu |
-| **Freeride** | Ride off the track and explore the map without being taken back |
-| **Photo mode** | Freezes the race, clears the screen, and lets you turn the camera around the rider |
+| **Game** | Campaign, single event, tutorials, and the original Freeride under Trials |
+| **Local Multiplayer** | The original LAN mode, with rooms for up to 16 riders on the same Wi-Fi network |
+| **No Limits** | Ride off the track and explore the map without being taken back, with your own rules |
+| **Speedometer** | Speed, current gear, and engine RPM during the race |
+| **Photo mode** | Freezes the race, clears the screen, and lets you turn the camera around the rider and zoom in |
 | **Languages** | App in English or Brazilian Portuguese, with the game in its original English or fully translated |
 | **Touch controls** | Made for this game, with adjustable position, size, and vibration |
 | **Button style** | Xbox, PlayStation, PC, or automatic |
@@ -186,6 +190,7 @@ Photo mode stops the race at any moment you want, even in the middle of a trick.
 - **The race freezes** and the game's own display disappears, for a clean image.
 - **Drag your finger across the screen** to turn the camera around the rider. The
   camera does not go into the ground.
+- **Pinch with two fingers** to zoom in and out.
 - Take a screenshot the way you normally do on your phone.
 - **To leave,** use Android's back gesture or button, or press B (Circle) on the
   controller. The race continues from where it stopped.
@@ -194,29 +199,63 @@ There are two buttons with a camera icon: one in the **bottom left corner of the
 screen**, during the race, and one in the **side menu**, next to the title. With a
 controller, open the menu with Select and press A.
 
-## Freeride: freedom off the track
+## Local Multiplayer
 
-In the original game, Freeride could only be opened in an online lobby. Here it is
-in the **main menu**, works without internet, and gives you extra freedom: **you
-can leave the track and explore every corner of the map without being taken
-back.** The mode's statistics still count.
+The LAN mode of the original game works again, in the **main menu**. Everyone needs
+the app and has to be on the **same Wi-Fi network**. No internet is needed.
 
-This freedom applies **only to Freeride**. In Race, Sprint, and Freestyle events,
-leaving the track still takes the rider back, as in the original.
+- One player creates a room and the others find it in the list. The game accepts up to
+  16 riders.
+- A message on the screen says who left the room or the race. During a race, the
+  computer takes over that rider's ATV, and their results stay as they were.
+- If the host leaves, another player becomes the host.
+- Names above the riders can be turned on or off when you create the room.
 
-The three images below were taken off the track.
+It was tested with **two phones**, a Poco F6 and a Xiaomi Mi 9 Lite. Larger rooms have
+not been tested yet.
+
+## No Limits: freedom off the track
+
+**No Limits** is in the main menu, works without internet, and lets you **leave the
+track and explore every corner of the map without being taken back.** Before you start,
+you choose:
+
+| Option | What it does |
+|---|---|
+| **Duration** | No Limits (no clock), or from 3 to 15 minutes |
+| **Thrill Bar** | Full gives you unlimited boost, with the special trick always ready. Normal works as in the original |
+| **Automatic Reset** | With No, the rider gets up after a crash, walks back to the ATV, and gets on. Accelerate to skip it and return to the track |
+
+The final results appear even if you leave before the end.
+
+The game's original Freeride, which could only be opened in an online lobby, is now
+under **Trials**. There, and in Race, Sprint, and Freestyle events, leaving the track
+still takes the rider back, as in the original.
+
+The three images below were taken off the track, in version 1.2, when this mode was
+still called Freeride.
 
 The beach, next to a stranded ship:
 
-![Freeride: ATV on the beach, next to a stranded ship](docs/img/gallery/19-freeride-beach.jpg)
+![Off the track: ATV on the beach, next to a stranded ship](docs/img/gallery/19-freeride-beach.jpg)
 
 A hill covered in flowers, facing the sea:
 
-![Freeride: ATV on a hill with flowers, facing the sea](docs/img/gallery/20-freeride-hill.jpg)
+![Off the track: ATV on a hill with flowers, facing the sea](docs/img/gallery/20-freeride-hill.jpg)
 
 A steep slope:
 
-![Freeride: ATV going down a steep slope above the sea](docs/img/gallery/21-freeride-slope.jpg)
+![Off the track: ATV going down a steep slope above the sea](docs/img/gallery/21-freeride-slope.jpg)
+
+## Speedometer
+
+It sits next to the Thrill bar and shows your speed, the current gear, and the engine
+RPM. The speed is in mph with the game in English and in km/h with the game in
+Portuguese. Like the rest of the race display, it goes away during special tricks,
+replays, the pause menu, and photo mode.
+
+Each of the three items can be turned off in the game's main menu, under **Options >
+Speedometer**. With all of them off, the speedometer does not appear.
 
 ## Controls
 
@@ -281,12 +320,15 @@ item can be turned on or off separately:
 | **CPU** | Processor usage |
 | **RAM** | Memory in use |
 | **PWR** | Power draw in watts |
-| **CPU °C** | Processor temperature |
-| **BAT °C** | Battery temperature |
+| **CPU °F** | Processor temperature |
+| **BAT °F** | Battery temperature |
 | **FPS** | Frames per second |
 | **1% low** | FPS at the worst moments, which reveals the stutters that the average hides |
 | **Frame Time** | Time of each frame, with a graph |
 | **RES** | Game and screen resolution |
+
+With the app in Portuguese, both temperatures are in Celsius. In versions up to 1.2 they
+were in Celsius in English too, as in the picture above.
 
 The layout can be a **row**, across the top, or a **column**, on the side.
 
@@ -294,11 +336,11 @@ The **temperature emoji** sums up how hot the phone is in one picture:
 
 | Emoji | Temperature |
 |---|---|
-| 🥶 | Below 30 °C |
-| 🙂 | 30 °C to 37 °C |
-| 😥 | 37 °C to 40 °C |
-| 🥵 | 40 °C to 43 °C |
-| 🔥 | Above 43 °C |
+| 🥶 | Below 86 °F (30 °C) |
+| 🙂 | 86 °F to 99 °F (30 °C to 37 °C) |
+| 😥 | 99 °F to 104 °F (37 °C to 40 °C) |
+| 🥵 | 104 °F to 109 °F (40 °C to 43 °C) |
+| 🔥 | Above 109 °F (43 °C) |
 
 It works separately from the overlay and can sit in six positions on the screen, or
 be turned off.
@@ -382,6 +424,10 @@ want, you can **import a custom driver, such as Turnip** for Adreno graphics car
 - If the game closes right after opening with an imported driver, the next time it
   opens the app offers to go back to the system driver.
 
+If the game does not open at all, touch and hold the app icon and choose **Drivers and
+Effects**: there you can import a driver or go back to the system one. The app also
+warns you when the phone's own driver is too old for the game, which needs Vulkan 1.3.
+
 The system driver is not changed: the imported one is used only inside this app.
 Turnip has not been tested in this project yet, so results may vary.
 
@@ -433,7 +479,8 @@ access permission, and then follows these steps:
 2. **Save folder:** where your progress is kept.
 3. **Performance and Stability:** video driver and effects folder, both optional.
 4. **Game folder:** the one that contains `Pure.exe` and the `Data` folder. The app
-   checks whether the files are from the right version.
+   checks whether the files are from the right version, and warns you if some of them
+   are missing or were changed.
 5. **Recompiling the game:** the game code is translated to ARM64 on your phone, only
    once, while tips appear on the screen.
 
@@ -537,7 +584,7 @@ the folder you want, leaving just **`Save`**. The game always reads the folder c
 ### Changing the folders later
 
 Touch and hold the app icon. The shortcuts are **Game folder**, **Save folder**,
-**Logs folder**, and **Effects folder**. When you choose another folder for the save,
+**Logs folder**, and **Drivers and Effects**. When you choose another folder for the save,
 logs, or effects, the existing files are **moved** to it the next time the game opens.
 Each file is copied and checked, and only then is the original erased. If anything
 fails, nothing is erased.
@@ -551,8 +598,9 @@ or clearing its data erases the save too.
 
 ## What is still missing
 
-- **Online and local network play:** they do not work in this version, so they were
-  removed from the main menu. Freeride takes the place of online play.
+- **Online play:** the original servers no longer exist, so it was removed from the main
+  menu. Playing on the same Wi-Fi network works, in
+  [Local Multiplayer](#local-multiplayer).
 - **Rider voices in Portuguese:** only the narrator is dubbed.
 
 ## Reporting a problem
@@ -596,8 +644,8 @@ In short: **a native ARM64 port made through static recompilation.**
    code directly, with no built-in compiler. The APK carries no game code.
 3. **The game's "Windows".** `runtime/` loads the executable into memory, answers the
    Windows calls, and handles files, threads, sound, and controllers. The rewritten
-   functions, such as the photo mode camera and Freeride, are in
-   `runtime/overrides.c`.
+   functions, such as the photo mode camera and No Limits, are in
+   `runtime/overrides.c` and the files next to it.
 4. **Image.** The game's DirectX 9 becomes Vulkan through DXVK.
 5. **Game screens.** The screens that need adjusting, such as the main menu and the
    Portuguese text, are converted in the device's memory. The original files are not

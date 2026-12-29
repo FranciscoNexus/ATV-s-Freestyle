@@ -389,7 +389,7 @@ final class SideMenu {
         switch (key) {
             case "painel": {
                 sub(Lang.s("O que mostrar", "What to show"));
-                String[] n = { "GPU", "CPU", "RAM", "PWR", "CPU °C", "BAT °C", "FPS", "1% low", "Frame Time", "RES" },
+                String[] n = { "GPU", "CPU", "RAM", "PWR", Lang.s("CPU °C", "CPU °F"), Lang.s("BAT °C", "BAT °F"), "FPS", "1% low", "Frame Time", "RES" },
                     d = { Lang.s("uso da placa de vídeo", "graphics card usage"), Lang.s("uso do processador", "processor usage"), Lang.s("memória ocupada", "memory in use"), Lang.s("consumo em watts", "power draw in watts"), Lang.s("calor do processador", "processor temperature"), Lang.s("calor da bateria", "battery temperature"), Lang.s("quadros por segundo", "frames per second"), Lang.s("FPS nos piores momentos", "FPS at the worst moments"), Lang.s("tempo de cada quadro", "time of each frame"), Lang.s("resolução do jogo e da tela", "game and screen resolution") };
                 int[] b = { 0, 1, 2, 3, 4, 5, 6, 9, 7, 8 };   /* bit de cada item em hud_mask */
                 int m = prefs.getInt("hud_mask", 0);
@@ -407,8 +407,8 @@ final class SideMenu {
                 gap(12);
                 sub(Lang.s("Emoji de temperatura", "Temperature emoji"));
                 note(Lang.s("Mostra o quanto o celular está quente.", "Shows how hot your phone is."));
-                note(Lang.s("🥶 menos de 30°   🙂 30° a 37°   😥 37° a 40°", "🥶 below 30°C   🙂 30° to 37°C   😥 37° to 40°C"));
-                note(Lang.s("🥵 40° a 43°   🔥 acima de 43°", "🥵 40° to 43°C   🔥 above 43°C"));
+                note(Lang.s("🥶 menos de 30°   🙂 30° a 37°   😥 37° a 40°", "🥶 below 86°F   🙂 86° to 99°F   😥 99° to 104°F"));
+                note(Lang.s("🥵 40° a 43°   🔥 acima de 43°", "🥵 104° to 109°F   🔥 above 109°F"));
                 int e = prefs.getInt("heat_pos", HeatView.PADRAO);
                 String[] en = { Lang.s("Desligado", "Off"), Lang.s("Topo esquerdo", "Top left"), Lang.s("Topo centro", "Top center"), Lang.s("Topo direito", "Top right"), Lang.s("Baixo esquerdo", "Bottom left"), Lang.s("Baixo centro", "Bottom center"), Lang.s("Baixo direito", "Bottom right") };
                 for (int i = 0; i < en.length; i++) row(choice("heat" + i, en[i], 320, "heat_pos", i, e));
