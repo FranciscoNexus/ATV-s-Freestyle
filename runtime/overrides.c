@@ -792,9 +792,43 @@ void F_3219c30(CPU *c) {
     F_3219c30_gen(c);
     ev_get_log("sistema", name, mode, c->eax, outp);
 }
+/* As batidas do quadriciclo do jogador ("collisions/…/BIKE_*" e "TYRE_*"; os outros são AIBIKE).
+   Quando ele é posto em pé atrás da câmera, depois de uma queda, as que ainda soam param
+   (rt_bike_hush), e nenhuma começa até o piloto montar (rt_bike_mute, andar.h). */
+int rt_bike_mute(void) __attribute__((weak));
+static uint32_t ev_on[128]; static unsigned ev_on_n;   /* os últimos eventos que começaram */
+static int ev_nm(uint32_t h, char *nm) {   /* com ev_mx; 1 = batida do quadriciclo */
+    const uint32_t q = (h * 2654435761u) >> 22;
+    if (!h || ev_h[q].h != h) return -1;
+    memcpy(nm, ev_t[ev_h[q].k].nm, 72);
+    const char *b = strrchr(nm, '/'); b = b ? b + 1 : nm;
+    return !strncmp(b, "BIKE_", 5) || !strncmp(b, "TYRE_", 5);
+}
+static uint32_t ev_call(CPU *c, uint32_t imp, uint32_t h, uint32_t x) {
+    const uint32_t f = RD32(imp), a[2] = { h, x }; CPU keep = *c;
+    const uint32_t r = f ? rt_guest_call(c, f, 2, a) : 1;
+    *c = keep;
+    return r;
+}
+void rt_bike_hush(CPU *c) {
+    static uint32_t st; char l[600]; int at = 0, n = 0;
+    if (!st && !(st = rt_malloc(16))) return;
+    for (int i = 0; i < 128; i++) {
+        char nm[72]; pthread_mutex_lock(&ev_mx); const uint32_t h = ev_on[i]; const int k = ev_nm(h, nm); pthread_mutex_unlock(&ev_mx);
+        if (k < 0) continue;
+        int dup = 0; for (int j = 0; j < i && !dup; j++) dup = ev_on[j] == h;
+        WR32(st, 0);
+        if (dup || ev_call(c, 0x7e6544, h, st) || !(RD32(st) & 0x18)) continue;   /* getState: 8 = tocando, 0x10 = com canais ativos */
+        if (k) { ev_call(c, 0x7e6530, h, 1); n++; }                          /* stop(já) */
+        if (at < (int)sizeof l - 80) at += snprintf(l + at, sizeof l - (size_t)at, "%s%s%s", at ? ", " : "", k ? "*" : "", nm);
+    }
+    diag("som", "quadriciclo em pé: %d som(ns) de batida parado(s) (*); tocando: %s", n, at ? l : "nada");
+}
 void F_3210e40_gen(CPU *c);
 void F_3210e40(CPU *c) {
     uint32_t h = RD32(c->esp + 4), ra = RD32(c->esp);
+    { char b[72]; pthread_mutex_lock(&ev_mx); const int k = ev_nm(h, b); if (h) ev_on[ev_on_n++ & 127] = h; pthread_mutex_unlock(&ev_mx);
+      if (k == 1 && rt_bike_mute && rt_bike_mute()) { c->eax = 0; c->esp += 8; return; } }
     F_3210e40_gen(c);
     if (c->eax != 0 && !getenv("ATV_NO_SOMLOG")) {
         static unsigned n;
@@ -1759,7 +1793,7 @@ void F_63ed90(CPU *c) {
 /* fim da prova: "Tempo esgotado!" vira outro texto quando foi o jogador que saiu */
 void rt_end_text(int quit) {
     pthread_mutex_lock(&pt_mu);
-    if (pr_buf) snprintf((char *)M + pr_buf + 2 * PR_LEN, PR_LEN, "%s", pt_n && rt_texts_on() ? "    Fim do passeio!" : "  Ride over!");   /* os espaços tiram a primeira letra de baixo do relógio */
+    if (pr_buf) snprintf((char *)M + pr_buf + 2 * PR_LEN, PR_LEN, "%s", pt_n && rt_texts_on() ? "  Fim do passeio!" : "  Ride over!");   /* os espaços tiram a primeira letra de baixo do relógio */
     for (int x = 0; pr_buf && x < NDICT; x++) {
         if (!pt_dict[x].d || !pt_alive(x)) continue;
         for (uint32_t i = 0, t = pt_dict[x].t; i < pt_dict[x].n; i++) {

@@ -293,10 +293,16 @@ int rt_fall_color(void) {
     return I && RD32(I + 0x18) < 4 && !walk.cut;
 }
 void F_4e51e0_gen(CPU *c);
+static void me_4e51e0(CPU *c, int on);
 void F_4e51e0(CPU *c) {
+    const int on = sl();
+    if (on) { const uint32_t me = me_info(); if (me && me + 4 != RD32(c->esp + 8)) { F_4e51e0_gen(c); return; } }   /* outro piloto */
+    me_4e51e0(c, on);
+    walk_locks(c);
+}
+static void me_4e51e0(CPU *c, int on) {
     static float ly, t;
-    const int on = sl(); const uint32_t in = RD32(c->esp + 4), out = RD32(c->esp + 8), o = c->ecx;
-    if (on) { const uint32_t me = me_info(); if (me && me + 4 != out) { F_4e51e0_gen(c); return; } }   /* outro piloto */
+    const uint32_t in = RD32(c->esp + 4), out = RD32(c->esp + 8), o = c->ecx;
     if (on) {
         const float h = ldf(in + 4), dt = ldf(in + 0x4c); const uint32_t st = RD32(out + 0x14);
         t = dt > 0 && (ly - h) > 25 * dt && (ly - h) < 200 * dt ? t + dt : 0;

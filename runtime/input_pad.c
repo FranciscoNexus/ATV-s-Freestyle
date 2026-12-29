@@ -81,6 +81,11 @@ int rt_gas_held(void) {
     return (t_btn & B_GAS) || (pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 9800);
 }
 
+/* 1 = o piloto está caído, voltando a pé ou subindo no quadriciclo: o acelerador (também o AUTO) e
+   o nitro não chegam ao jogo (andar.h) */
+int rt_gas_block(void) __attribute__((weak));
+static void gas_block(uint16_t *btn, int *rt) { if (rt_gas_block && rt_gas_block()) { *rt = 0; *btn &= (uint16_t)~0x4000; } }
+
 /* Enter que confirma o texto digitado no teclado do celular (o texto em si
    vai como WM_CHAR, ver nativeType) */
 typedef struct { uint8_t dik, shift; } TKey;
@@ -293,6 +298,7 @@ static void fill_state(uint32_t p) {
       if (t_rt > rt) rt = t_rt; }
     btn = skip_btn(btn);
     if (menu_step()) { btn = 0; lt = rt = 0; lx = ly = rx = ry = 0; }
+    gas_block(&btn, &rt);
     WR32(p, ++packet);
     WR16(p + 4, btn); WR8(p + 6, (uint8_t)lt); WR8(p + 7, (uint8_t)rt);
     WR16(p + 8, (uint16_t)clamp16(lx)); WR16(p + 10, (uint16_t)clamp16(ly));
@@ -493,6 +499,7 @@ void pad_joy_state(int32_t *axes, int32_t *pov, uint8_t *btn) {
     if (t_rt > rt) rt = t_rt;
     b = skip_btn(b);
     if (menu_step()) { b = 0; lx = ly = rx = ry = lt = rt = 0; }
+    gas_block(&b, &rt);
     axes[0] = lx + 32768 > 65535 ? 65535 : lx + 32768;
     axes[1] = ly + 32768 > 65535 ? 65535 : ly + 32768;
     axes[3] = rx + 32768 > 65535 ? 65535 : rx + 32768;
