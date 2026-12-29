@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include "voz.h"
 #include "rt.h"
+static void som_resumo(void);   /* sons que não tocaram; ver ev_get_log */
 
 void F_300aa45(CPU *c);
 void F_300a970(CPU *c);
@@ -221,6 +222,7 @@ int android_quit_task(void) __attribute__((weak));
 void F_4ca5a0_gen(CPU *c);
 void F_4ca5a0(CPU *c) {
     if (RD32(c->esp + 4) == 1 && !getenv("ATV_QUIT_NORMAL")) {
+        som_resumo();
         diag("estado", "Quit confirmado no menu do jogo: saindo");
         fflush(NULL);
         /* Android: o Java tira o app dos recentes e mata o processo; se não
@@ -401,7 +403,7 @@ void F_4e17b0(CPU *c) {
     if (!self) return;
     int st = (int)RD32(self + 8);
     int mudou = st != g_race_st;
-    if (mudou) diag("corrida", "estado da corrida: %d", st);
+    if (mudou) { diag("corrida", "estado da corrida: %d", st); som_resumo(); }
     if (st < 5) g_pause_obj = 0;   /* corrida nova: o objeto da pausa anterior pode já não existir */
     g_race_st = st;
     g_race_t = mono();
@@ -458,7 +460,7 @@ int rt_race_state(void) {
 
 /* ---------- modo foto ----------
    O botão de câmera do app congela a corrida, apaga o HUD do jogo e deixa o dedo
-   girar a câmera em volta do piloto. Tudo acontece na thread do jogo:
+   girar a câmera em volta do piloto; a pinça de dois dedos aproxima e afasta. Tudo acontece na thread do jogo:
    0x411970 (thiscall, corrida; 2 args) roda uma vez por quadro, com a corrida
    andando ou pausada; 0x422460 (thiscall, corrida+8) monta a vista do quadro a
    partir da câmera final, em [this+8]+0x100: posição (3 floats) e, em +0x10, as
@@ -470,22 +472,25 @@ int rt_race_state(void) {
 #include <math.h>
 #define PAUSE_PTR 0x8f70b0u
 #define HUD_HIDE  0x91f0d4u
-static volatile int g_ph_want, g_ph_on, g_ph_dx, g_ph_dy;   /* pedido do app; em uso; arrasto pendente em 1/10000 da altura da tela */
+static volatile int g_ph_want, g_ph_on, g_ph_dx, g_ph_dy, g_ph_dz;   /* pedido do app; em uso; arrasto pendente em 1/10000 da altura da tela; pinça em 1/10000 de ln(razão) */
 static volatile double g_ph_t;
 static struct {
     uint32_t cam, race; int froze, moved;
     float t[3], rel[3], row[3][3];   /* piloto, câmera em relação a ele e linhas da câmera ao entrar */
     float az, el, el0, side;         /* giro acumulado, elevação atual e a do começo, sentido do giro */
+    float dist, z;                   /* distância ao piloto ao entrar e quanto dela vale agora (1 = a do começo) */
 } ph;
 static float gf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
 static void pf(uint32_t a, float f) { uint32_t v; memcpy(&v, &f, 4); WR32(a, v); }
 static uint32_t fbits(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
 
-void rt_photo_set(int on) { if (on) g_ph_dx = g_ph_dy = 0; g_ph_want = on != 0; }
+void rt_photo_set(int on) { if (on) g_ph_dx = g_ph_dy = g_ph_dz = 0; g_ph_want = on != 0; }
 void rt_photo_drag(float dx, float dy) {
     __atomic_fetch_add(&g_ph_dx, (int)lrintf(dx * 10000), __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_ph_dy, (int)lrintf(dy * 10000), __ATOMIC_RELAXED);
 }
+/* lnk = ln(abertura nova dos dedos / abertura antiga): positivo aproxima */
+void rt_photo_zoom(float lnk) { __atomic_fetch_add(&g_ph_dz, (int)lrintf(lnk * 10000), __ATOMIC_RELAXED); }
 /* 0 = fora; 1 = pedido, ainda sem quadro; 2 = na tela. Sem quadros de corrida por 1,5 s o modo acabou */
 int rt_photo_state(void) {
     if (!g_ph_want && !g_ph_on) return 0;
@@ -526,17 +531,20 @@ static void ph_tilt(const float v[3], float kx, float kz, float a, float o[3]) {
     o[2] = v[2] * k + kx * v[1] * s + kz * d;
 }
 /* câmera (posição e linhas) para o giro az e a elevação el; o conjunto gira inteiro,
-   então o enquadramento do começo é mantido */
+   então o enquadramento do começo é mantido. O zoom anda na reta até o piloto, que
+   por isso fica no mesmo ponto da tela */
 static void ph_pose(float az, float el, float pos[3], float row[3][3]) {
     float r[3], q[3];
     ph_yaw(ph.rel, az, r);
     float h = hypotf(r[0], r[2]), kx = h > 1e-4f ? -r[2] / h : 1, kz = h > 1e-4f ? r[0] / h : 0;
     ph_tilt(r, kx, kz, el - ph.el0, q);
-    for (int i = 0; i < 3; i++) pos[i] = ph.t[i] + q[i];
+    for (int i = 0; i < 3; i++) pos[i] = ph.t[i] + q[i] * ph.z;
     if (row) for (int i = 0; i < 3; i++) { ph_yaw(ph.row[i], az, r); ph_tilt(r, kx, kz, el - ph.el0, row[i]); }
 }
 #define PH_CLEAR 0.4f    /* folga até o chão */
 #define PH_TOP   1.48f   /* ~85 graus */
+#define PH_NEAR  1.6f    /* zoom: mais perto e mais longe do piloto, em metros */
+#define PH_FAR   16.0f
 static int ph_clear(CPU *c, uint32_t game, float el) {
     float p[3], y;
     ph_pose(ph.az, el, p, NULL);
@@ -544,7 +552,12 @@ static int ph_clear(CPU *c, uint32_t game, float el) {
 }
 static void ph_turn(CPU *c, uint32_t game) {
     int dx = __atomic_exchange_n(&g_ph_dx, 0, __ATOMIC_RELAXED), dy = __atomic_exchange_n(&g_ph_dy, 0, __ATOMIC_RELAXED);
-    if (!dx && !dy) return;
+    int dz = __atomic_exchange_n(&g_ph_dz, 0, __ATOMIC_RELAXED);
+    if (!dx && !dy && !dz) return;
+    if (dz && ph.dist > 0.01f) {   /* quem já entrou mais perto ou mais longe que os limites não leva um pulo */
+        float a = fminf(1, PH_NEAR / ph.dist), b = fmaxf(1, PH_FAR / ph.dist);
+        ph.z = fmaxf(a, fminf(b, ph.z * expf(-dz * 1e-4f)));
+    }
     ph.moved = 1;
     ph.az = remainderf(ph.az + ph.side * dx * 1e-4f * 3.0f, 6.2831853f);   /* a altura da tela = ~170 graus */
     float lo = ph.el, el = fmaxf(-1.2f, fminf(PH_TOP, ph.el + dy * 1e-4f * 2.2f));
@@ -568,6 +581,7 @@ static void ph_begin(CPU *c, uint32_t race) {
         for (int j = 0; j < 3; j++) ph.row[i][j] = gf(ph.cam + 0x10 + 0x10 * i + 4 * j);
     }
     ph.el = ph.el0 = atan2f(ph.rel[1], hypotf(ph.rel[0], ph.rel[2]));
+    ph.dist = sqrtf(ph.rel[0] * ph.rel[0] + ph.rel[1] * ph.rel[1] + ph.rel[2] * ph.rel[2]); ph.z = 1;
     /* arrastar para a direita leva a câmera para a esquerda dela, como nos jogos de celular */
     ph.side = ph.rel[2] * ph.row[0][0] - ph.rel[0] * ph.row[0][2] > 0 ? -1.0f : 1.0f;
     int online = net >= 0x10000 && (RD32(net + 8) == 2 || RD32(net + 8) == 3);
@@ -581,14 +595,14 @@ static void ph_begin(CPU *c, uint32_t race) {
     WR8(HUD_HIDE, 1);
     g_ph_on = 1;
     diag("foto", "modo foto ligado (%s); câmera a %.1f do piloto, elevação %.0f graus", online ? "online, a corrida continua" : "corrida congelada",
-         sqrtf(ph.rel[0] * ph.rel[0] + ph.rel[1] * ph.rel[1] + ph.rel[2] * ph.rel[2]), ph.el0 * 57.29578f);
+         ph.dist, ph.el0 * 57.29578f);
 }
 static void ph_end(CPU *c) {
     uint32_t P = RD32(PAUSE_PTR);
     WR8(HUD_HIDE, 0);
     g_ph_on = 0;
     if (ph.froze && P >= 0x10000 && RD32(P + 0xc) == 1) { c->ecx = P; rt_guest_call(c, 0x4232a0, 0, NULL); }
-    diag("foto", "modo foto desligado; giro %.0f graus, elevação %.0f graus", ph.az * 57.29578f, ph.el * 57.29578f);
+    diag("foto", "modo foto desligado; giro %.0f graus, elevação %.0f graus, câmera a %.1f do piloto", ph.az * 57.29578f, ph.el * 57.29578f, ph.dist * ph.z);
 }
 void F_411970_gen(CPU *c);
 void F_411970(CPU *c) {
@@ -734,13 +748,80 @@ static void ev_name(uint32_t a, char *out, size_t n) {
     if (a >= 0x10000) for (; i + 1 < n; i++) { char ch = (char)RD8(a + i); if (!ch) break; out[i] = (ch >= 32 && ch < 127) ? ch : '?'; }
     out[i] = 0;
 }
+/* Sons que não tocaram: conta por nome e resume, só com o que é novo, a cada
+   mudança de estado da corrida e ao sair (som_resumo). O jogo procura primeiro no
+   grupo, só com o nome, e depois no sistema, com o caminho inteiro: a falha do
+   grupo só vale se o sistema não foi consultado para o mesmo nome. */
+#define EV_N 4096
+typedef struct { uint32_t h, base; char nm[72]; uint8_t path; uint32_t res; unsigned ok, info, play, start, seen; } EvS;
+static EvS ev_t[EV_N];
+static struct { uint32_t h; int k; } ev_h[1024];   /* handle -> nome, para as falhas de Event::start */
+static unsigned ev_full;
+static pthread_mutex_t ev_mx = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t ev_hash(const char *s) { uint32_t h = 2166136261u; while (*s) h = (h ^ (uint8_t)*s++) * 16777619u; return h ? h : 1; }
+static int ev_find(const char *nm) {
+    uint32_t h = ev_hash(nm);
+    for (uint32_t i = 0; i < EV_N; i++) {
+        EvS *e = &ev_t[(h + i) & (EV_N - 1)];
+        if (e->h == h) return (int)(e - ev_t);
+        if (!e->h) {
+            if (ev_full >= EV_N * 3 / 4) return -1;
+            ev_full++;
+            const char *b = strrchr(nm, '/');
+            snprintf(e->nm, sizeof e->nm, "%s", nm);
+            e->path = b != NULL; e->base = ev_hash(b ? b + 1 : nm); e->h = h;
+            return (int)(e - ev_t);
+        }
+    }
+    return -1;
+}
+static const char *ev_why(uint32_t r) {
+    switch (r) {
+        case 36: return "o som já tinha acabado";
+        case 37: return "pedido inválido do jogo";
+        case 87: return "não existe nos arquivos de som do jogo";
+    }
+    return "recusado pelo FMOD";
+}
+static void som_resumo(void) {
+    int n = 0;
+    pthread_mutex_lock(&ev_mx);
+    for (int i = 0; i < EV_N; i++) {
+        EvS *e = &ev_t[i];
+        unsigned f = e->info + e->play + e->start;
+        if (!e->h || !f || e->seen) continue;
+        if (!e->start) {
+            if (e->ok) continue;
+            int dup = 0;
+            for (int j = 0; !e->path && !dup && j < EV_N; j++) dup = ev_t[j].h && ev_t[j].path && ev_t[j].base == e->base;
+            if (dup) { e->seen = 1; continue; }
+        }
+        e->seen = 1;
+        if (!n++) diag("som", "sons que não tocaram (só os novos desde o último resumo):");
+        diag("som", "  \"%s\": %s (FMOD_RESULT %u) | %u ao consultar, %u ao pedir, %u ao tocar", e->nm, ev_why(e->res), e->res, e->info, e->play, e->start);
+    }
+    if (n) diag("som", "total do resumo: %d som(ns)%s", n, ev_full >= EV_N * 3 / 4 ? "; tabela cheia, pode faltar nome" : "");
+    pthread_mutex_unlock(&ev_mx);
+}
 static void ev_get_log(const char *who, uint32_t name, uint32_t mode, uint32_t res, uint32_t outp) {
     if (getenv("ATV_NO_SOMLOG")) return;
     char nm[96]; ev_name(name, nm, sizeof nm);
     char k[128]; snprintf(k, sizeof k, "ev:%s:%s", who, nm);
     static unsigned fails;
+    pthread_mutex_lock(&ev_mx);
+    int t = ev_find(nm);
+    if (t >= 0) {
+        EvS *e = &ev_t[t];
+        if (res) { e->res = res; if (mode & 4) e->info++; else e->play++; }   /* 4 = FMOD_EVENT_INFOONLY */
+        else {
+            e->ok++;
+            uint32_t h = outp >= 0x10000 && !(mode & 4) ? RD32(outp) : 0;
+            if (h) { uint32_t q = (h * 2654435761u) >> 22; ev_h[q].h = h; ev_h[q].k = t; }
+        }
+    }
+    pthread_mutex_unlock(&ev_mx);
     if (res != 0) {
-        if (fails < 40 || (fails & (fails - 1)) == 0)
+        if (fails < 10)
             diag("som", "%s getEvent(\"%s\", modo 0x%x) falhou: FMOD_RESULT %u (vez %u)", who, nm, mode, res, fails + 1);
         fails++;
     } else if (diag_once(k)) {
@@ -765,8 +846,13 @@ void F_3210e40(CPU *c) {
     F_3210e40_gen(c);
     if (c->eax != 0 && !getenv("ATV_NO_SOMLOG")) {
         static unsigned n;
+        char nm[72] = "?";
+        uint32_t q = (h * 2654435761u) >> 22;
+        pthread_mutex_lock(&ev_mx);
+        if (ev_h[q].h == h && h) { EvS *e = &ev_t[ev_h[q].k]; e->res = c->eax; e->start++; memcpy(nm, e->nm, sizeof nm); }
+        pthread_mutex_unlock(&ev_mx);
         if (n < 40 || (n & (n - 1)) == 0)
-            diag("som", "Event::start(handle 0x%08x) falhou: FMOD_RESULT %u, chamado de 0x%08x (vez %u)", h, c->eax, ra, n + 1);
+            diag("som", "Event::start(\"%s\", handle 0x%08x) falhou: FMOD_RESULT %u, chamado de 0x%08x (vez %u)", nm, h, c->eax, ra, n + 1);
         n++;
     }
 }

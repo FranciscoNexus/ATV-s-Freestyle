@@ -171,9 +171,11 @@ JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_LanView_nativeOverlay(JNIEnv *e
 /* modo foto (overrides.c): dx e dy em alturas de tela */
 void rt_photo_set(int on);
 void rt_photo_drag(float dx, float dy);
+void rt_photo_zoom(float lnk);
 int rt_photo_state(void);
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhoto(JNIEnv *e, jclass c, jboolean on) { (void)e; (void)c; rt_photo_set(on); }
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoDrag(JNIEnv *e, jclass c, jfloat dx, jfloat dy) { (void)e; (void)c; rt_photo_drag(dx, dy); }
+JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoZoom(JNIEnv *e, jclass c, jfloat k) { (void)e; (void)c; rt_photo_zoom(k); }
 JNIEXPORT jint JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoState(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_photo_state(); }
 int rt_skip_prompt(void);
 int rt_video_now(void);
