@@ -146,8 +146,7 @@ public class LauncherActivity extends Activity {
         root.addView(foot, new android.widget.FrameLayout.LayoutParams(1, 1));
         setContentView(root);
         fullScreen();
-        /* 0.43: procura a Release mais nova em segundo plano (1 tentativa, sem aviso) */
-        Updater.checkOnce(this);
+        Updater.start(this);   /* procura a versão mais nova em segundo plano */
     }
 
     /* Silhueta do passo (fotos de paisagem CC0 dentro; nada do jogo) de um lado

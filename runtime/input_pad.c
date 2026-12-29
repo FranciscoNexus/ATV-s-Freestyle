@@ -172,6 +172,8 @@ JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_LanView_nativeOverlay(JNIEnv *e
 void rt_photo_set(int on);
 void rt_photo_drag(float dx, float dy);
 void rt_photo_zoom(float lnk);
+int rt_ui_screen(void);
+JNIEXPORT jint JNICALL Java_com_atvsfreestyle_UpdateView_nativeScreen(JNIEnv *e, jclass c) { (void)e; (void)c; return rt_ui_screen(); }
 int rt_photo_state(void);
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhoto(JNIEnv *e, jclass c, jboolean on) { (void)e; (void)c; rt_photo_set(on); }
 JNIEXPORT void JNICALL Java_com_atvsfreestyle_PhotoMode_nativePhotoDrag(JNIEnv *e, jclass c, jfloat dx, jfloat dy) { (void)e; (void)c; rt_photo_drag(dx, dy); }

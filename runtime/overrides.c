@@ -1158,7 +1158,34 @@ void F_497df0(CPU *c) {
    (1 = A, 2 = B, 4 = X, 8 = Y), calculada pelos textos da tela e zerada quando a
    barra some. Chamada a cada quadro, na thread que desenha. */
 static volatile int g_menu_btn = -1;
+/* Tela do logo e menu principal: o gerenciador de telas ([0x8f313c]) guarda em +0xc
+   os ponteiros das telas pelo número (0x38 lugares, 0x404c26). Cada uma é reconhecida pela vtable:
+   0x8140bc = cTitleScreenLayer, 0x8139dc = cMainMenu; +0x70 = 0 fora, 1 entrando, 2 na tela,
+   3 saindo. Só lê. 0 = outra coisa, 1 = tela do logo, 2 = menu principal. */
+static volatile int g_ui_screen;
+static int ui_layer_on(uint32_t list, uint32_t vt, int *at) {
+    uint32_t p = *at >= 0 ? RD32(list + 4 * (uint32_t)*at) : 0;
+    if (p < 0x10000 || p >= 0xF0000000u || RD32(p) != vt) {
+        *at = -1;
+        for (int i = 0; i < 0x38 && *at < 0; i++) {
+            p = RD32(list + 4 * (uint32_t)i);
+            if (p >= 0x10000 && p < 0xF0000000u && !(p & 3) && RD32(p) == vt) *at = i;
+        }
+        if (*at < 0) return 0;
+    }
+    uint32_t s = RD32(p + 0x70);
+    return s == 1 || s == 2;
+}
+static void ui_screen_tick(void) {
+    static int title = -1, menu = -1; static unsigned n;
+    if (n++ & 3) return;   /* a cada 4 quadros */
+    uint32_t mg = RD32(0x8f313c), list = mg >= 0x10000 && mg < 0xF0000000u ? RD32(mg + 0xc) : 0;
+    int s = list < 0x10000 || list >= 0xF0000000u ? 0 : ui_layer_on(list, 0x8139dc, &menu) ? 2 : ui_layer_on(list, 0x8140bc, &title) ? 1 : 0;
+    if (s != g_ui_screen) { g_ui_screen = s; if (s) diag("estado", "%s na tela", s == 1 ? "tela do logo" : "menu principal"); }
+}
+int rt_ui_screen(void) { return g_ui_screen; }
 void rt_bars_tick(void) {
+    ui_screen_tick();
     static double t0; static int last = -1; static unsigned n;
     int live = 0, m = 0;
     for (int i = 0; i < 8; i++) if (g_bars[i]) { live = 1; m |= (int)(RD32(g_bars[i] + 0x1ac) & 15); }

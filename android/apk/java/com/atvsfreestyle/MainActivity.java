@@ -153,6 +153,10 @@ public class MainActivity extends SDLActivity {
             lan = new LanView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
             addContentView(lan, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ui.postDelayed(lanPoll, 1000);
+            updView = new UpdateView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
+            addContentView(updView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            Updater.start(this);
+            ui.postDelayed(updPoll, 300);
             hud = new HudOverlay(this);
             hud.heat = heat::setTemp;
             hud.setMask(hudMask());
@@ -662,6 +666,55 @@ public class MainActivity extends SDLActivity {
         }
     };
 
+    /* ---------- atualização ----------
+       Pergunta assim que a procura acha uma versão nova, em qualquer tela antes da
+       corrida; na tela do logo mostra a linha com a versão. A procura para no menu principal. */
+    private UpdateView updView;
+    private boolean updAsked, updWaitPerm;
+    private final Runnable updPoll = new Runnable() {
+        @Override public void run() {
+            try {
+                int scr = UpdateView.nativeScreen();
+                boolean race = racing();
+                if ((scr == 2 || race) && !Updater.stopped()) Updater.stop();
+                if (Updater.state == Updater.FOUND && !updAsked && !race && !menuOpen && !photoOn && dialog == null && textBox == null
+                    && (touch == null || !touch.isEditing()) && hasWindowFocus()) askUpdate();
+                updView.update(scr == 1 && !menuOpen, scr == 1 ? Updater.message(MainActivity.this) : "");
+            } catch (Throwable e) { }
+            ui.postDelayed(this, 250);
+        }
+    };
+    private void askUpdate() {
+        updAsked = true;
+        final String v = Updater.found;
+        /* o Android não deixa o app de teste virar o oficial: só a linha da tela do logo avisa */
+        if (!Updater.official(this)) { jlog("atualização: app de teste, sem pergunta"); return; }
+        jlog("atualização: perguntando se quer a versão " + v);
+        final boolean[] ok = { false };
+        dialog = new DirtDialog(this, side != null ? side.px(1000) / 1000f : screenH() / 1080f,
+            Lang.s("Atualização disponível", "Update available"),
+            Lang.s("A versão " + v + " já saiu e você está na " + Updater.installedVersion(this) + ". Quer atualizar agora?",
+                   "Version " + v + " is out and you are on " + Updater.installedVersion(this) + ". Do you want to update now?"),
+            Lang.s("Atualizar", "Update"), Lang.s("Agora não", "Not now"),
+            () -> {
+                ok[0] = true;
+                jlog("atualização: aceita");
+                toast(Lang.s("Baixando a versão ", "Downloading version ") + v);
+                Updater.accept(this, (code, ver) -> updReady(code, ver));
+            }, () -> { dialog = null; ui.post(() -> { if (!ok[0]) jlog("atualização: agora não"); }); }).guard(800);
+    }
+    private void updReady(int code, String v) {
+        if (isFinishing() || isDestroyed()) return;
+        if (code != 1) { toast(Lang.s("Não deu para baixar a versão " + v + ". Tente de novo em Extras, no menu lateral.", "Could not download version " + v + ". Try again under Extras, in the side menu.")); return; }
+        /* em corrida não interrompe: o quit() instala ao sair */
+        if (racing() || photoOn) { toast(Lang.s("Versão " + v + " baixada. Ela será instalada ao sair do jogo.", "Version " + v + " downloaded. It will be installed when you quit the game.")); return; }
+        updInstall();
+    }
+    private void updInstall() {
+        updWaitPerm = android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls();
+        Updater.install(this, true);
+    }
+
     /* caixa de texto do jogo; a troca corrida/menus é do TouchControls */
     private int lastText;
     private final Runnable textPoll = new Runnable() {
@@ -807,7 +860,16 @@ public class MainActivity extends SDLActivity {
         super.onResume();
         /* a superfície é recriada ao voltar ao app: pede a taxa da tela de novo */
         ui.postDelayed(() -> { if (prefs != null) applyFps(); }, 1500);
+        Updater.asleep = false;
+        /* voltou da tela do Android que libera a instalação de apps */
+        if (updWaitPerm) {
+            updWaitPerm = false;
+            if (getPackageManager().canRequestPackageInstalls()) ui.postDelayed(() -> Updater.install(this, true), 500);
+            else jlog("atualização: instalação de apps não liberada");
+        }
     }
+    @Override
+    protected void onPause() { Updater.asleep = true; super.onPause(); }
     private void reportPanelHz() {
         try {
             android.view.Display d = getWindowManager().getDefaultDisplay();
@@ -964,13 +1026,17 @@ public class MainActivity extends SDLActivity {
 
     /* registro do lado Java (logs/java.log): teclas do menu, teclado, saída */
     private static java.io.Writer jl;
+    private static final java.util.ArrayList<String> jlCedo = new java.util.ArrayList<>();   /* antes de a pasta dos logs ser conhecida */
     static synchronized void jlog(String m) {
         try {
+            String l = String.format(java.util.Locale.ROOT, "%9.2f %s%n", android.os.SystemClock.uptimeMillis() / 1000.0, m);
             if (jl == null) {
-                if (HudOverlay.logDir == null) return;
+                if (HudOverlay.logDir == null) { if (jlCedo.size() < 100) jlCedo.add(l); return; }
                 jl = new java.io.FileWriter(new java.io.File(HudOverlay.logDir, "java.log"), false);
+                for (String x : jlCedo) jl.write(x);
+                jlCedo.clear();
             }
-            jl.write(String.format(java.util.Locale.ROOT, "%9.2f %s%n", android.os.SystemClock.uptimeMillis() / 1000.0, m));
+            jl.write(l);
             jl.flush();
         } catch (Throwable e) { }
     }
@@ -1027,7 +1093,7 @@ public class MainActivity extends SDLActivity {
     private void nav() { if (dialog != null) dialog.step(navDx); else side.step(navDx, navDy); }
     private final Runnable navRepeat = new Runnable() {
         @Override public void run() {
-            if (!menuOpen || navDx == 0 && navDy == 0) { navDx = navDy = 0; return; }
+            if (!menuOpen && dialog == null || navDx == 0 && navDy == 0) { navDx = navDy = 0; return; }
             /* segurar só repete para cima e para baixo: ◀ ▶ abre e fecha seções */
             if (navDy != 0) nav();
             ui.postDelayed(this, 130);
@@ -1038,7 +1104,7 @@ public class MainActivity extends SDLActivity {
         if (Math.abs(e.getAxisValue(MotionEvent.AXIS_X)) > 0.3f || Math.abs(e.getAxisValue(MotionEvent.AXIS_Y)) > 0.3f
             || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_X)) > 0.5f || Math.abs(e.getAxisValue(MotionEvent.AXIS_HAT_Y)) > 0.5f
             || e.getAxisValue(MotionEvent.AXIS_RTRIGGER) > 0.3f || e.getAxisValue(MotionEvent.AXIS_LTRIGGER) > 0.3f) padUsed(e);
-        if (!menuOpen) return super.dispatchGenericMotionEvent(e);
+        if (!menuOpen && dialog == null) return super.dispatchGenericMotionEvent(e);
         /* a SDL acompanha os eixos mesmo assim: um gatilho solto no menu não pode ficar apertado no jogo */
         if (e.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK))
             try { org.libsdl.app.SDLControllerManager.handleJoystickMotionEvent(e); } catch (Throwable t) { }
