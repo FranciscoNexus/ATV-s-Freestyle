@@ -570,6 +570,11 @@ void F_422460(CPU *c) {
             pf(ph.cam + 4 * i, p[i]);
             for (int j = 0; j < 3; j++) pf(ph.cam + 0x10 + 0x10 * i + 4 * j, r[i][j]);
         }
+    } else if (rt_race_obj && RD32(c->ecx + 8) == RD32(RD32(rt_race_obj + 4) + 0x9c)) {   /* queda no Sem Limites (andar.h) */
+        void rt_walk_cam(CPU *c, uint32_t m);
+        CPU keep = *c;
+        rt_walk_cam(c, RD32(c->ecx + 8) + 0x100);
+        *c = keep;
     }
     F_422460_gen(c);
 }

@@ -277,6 +277,7 @@ void F_4e51e0_gen(CPU *c);
 void F_4e51e0(CPU *c) {
     static float ly, t;
     const int on = sl(); const uint32_t in = RD32(c->esp + 4), out = RD32(c->esp + 8), o = c->ecx;
+    if (on) { const uint32_t me = me_info(); if (me && me + 4 != out) { F_4e51e0_gen(c); return; } }   /* outro piloto */
     if (on) {
         const float h = ldf(in + 4), dt = ldf(in + 0x4c); const uint32_t st = RD32(out + 0x14);
         t = dt > 0 && (ly - h) > 25 * dt && (ly - h) < 200 * dt ? t + dt : 0;
@@ -286,7 +287,14 @@ void F_4e51e0(CPU *c) {
         WR8(in + 0xa3, 0);
         stf(in + 0xc0, 0); stf(in + 0xc4, 0);
         if (st == 2 || st == 3) stf(o + 8, 0);
-        walk_bail(in, out, o, dt);
+        for (int i = 0; i < 3; i++) ride_pos[i] = ldf(in + 4 * i);
+        if (walk_bail(c, in, out, o, dt)) {   /* subiu no quadriciclo: volta a dirigir dali mesmo, sem a tela da volta */
+            WR32(out + 0x14, 0); stf(out + 0xc, 0); stf(o, 0); stf(o + 8, 0); stf(o + 0xc, 0);
+            memset(&walk, 0, sizeof walk); mnt.conv = 0; mnt.w = 1; rt_walk_on = same_place = 0;
+            diag("corrida", "piloto montou: segue sem a tela da volta");
+            c->esp += 4 + 8;
+            return;
+        }
         if (st == 0) {
             const float x = ldf(in + 0x30), z = ldf(in + 0x38), n = sqrtf(x * x + z * z);
             if (ldf(in + 0x24) > 0.3f && n > 0.3f) { ride_dir[0] = x / n; ride_dir[2] = z / n; }
