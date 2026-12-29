@@ -157,6 +157,14 @@ public class TouchControls extends ViewGroup {
             if (prefs.getInt("tc_ver", 0) < 47) ed.remove("tc_alpha");
             ed.putInt("tc_ver", 48).apply();
         }
+        /* o botão do teclado subiu para não cobrir o nome: quem tinha salvo o lugar
+           antigo (1050, 160) passa para o novo; quem o mudou de lugar fica como está */
+        if (prefs.getInt("tc_ver", 0) < 49) {
+            SharedPreferences.Editor ed = prefs.edit();
+            if (Math.abs(prefs.getFloat("tc2_teclado_x", 0) - 1050 / 1356f) < 0.005f && Math.abs(prefs.getFloat("tc2_teclado_y", 0) - 160 / 610f) < 0.005f)
+                ed.remove("tc2_teclado_x").remove("tc2_teclado_y");
+            ed.putInt("tc_ver", 49).apply();
+        }
         alpha = prefs.getFloat("tc_alpha", 0.75f);
         sizeAll = prefs.getFloat("tc2_todos", 1f);
         haptic = prefs.getBoolean("tc_haptic", true);

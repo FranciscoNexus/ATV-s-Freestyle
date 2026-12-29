@@ -303,7 +303,7 @@ static int list_actions(const uint8_t *b, size_t p, size_t end, Act **out) {
     }
     *out = a; return n;
 }
-static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
+static int patch_actions_mainmenu(uint8_t *b, size_t len, int pt, Buf *out) {
     Act *a; int n = list_actions(b, 0, len, &a);
     char *pool[512]; int np = 0;
     for (int i = 0; i < n; i++) if (a[i].op == 0x88) {
@@ -334,6 +334,7 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
             const char *s = pool[k];
             if (!strcmp(s, "TEXT_ONLINE_PLAY")) { s = "TEXT_FREERIDE"; txt++; }
             else if (!strcmp(s, "TEXT_HELP_ONLINE_PLAY")) { s = "TEXT_HELP_FREERIDE"; txt++; }
+            else if (!pt && !strcmp(s, "TEXT_LAN_PLAY")) s = "$Local Multiplayer";   /* em português o nome vem de textos/pt.tsv */
             bput(&cp, s, strlen(s) + 1);
         }
     }
@@ -348,7 +349,7 @@ static int patch_actions_mainmenu(uint8_t *b, size_t len, Buf *out) {
     free(a);
     return 1;
 }
-static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
+static int patch_main_menu(const uint8_t *in, size_t n, int pt, Buf *out) {
     if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
     int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
     bput(out, in, hdr);
@@ -357,7 +358,7 @@ static int patch_main_menu(const uint8_t *in, size_t n, Buf *out) {
         if (t.code == 12 && !done && memmem(in + t.body, t.len, "TEXT_ONLINE_PLAY", 16)) {
             uint8_t *cp = malloc(t.len); memcpy(cp, in + t.body, t.len);
             Buf body = {0};
-            if (patch_actions_mainmenu(cp, t.len, &body)) { btag(out, 12, &body); done = 1; free(body.b); free(cp); continue; }
+            if (patch_actions_mainmenu(cp, t.len, pt, &body)) { btag(out, 12, &body); done = 1; free(body.b); free(cp); continue; }
             free(body.b); free(cp);
         }
         bput(out, in + t.hdr, t.pos - t.hdr);
@@ -998,7 +999,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v13_%d%s_%s%s", cache_dir, which, (which == 2 || which >= 8) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v14_%d%s_%s%s", cache_dir, which, (which == 2 || which >= 8) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
@@ -1013,7 +1014,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     Buf o = {0}; int ok = 0;
     if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
     if (got == (size_t)ss.st_size && which == 2) {
-        ok = patch_main_menu(in, got, &o);
+        ok = patch_main_menu(in, got, pt, &o);
         if (ok && pt) {
             Buf q = {0}; int h = main_menu_pt(o.b, o.n, &q);
             diag("textos", "menu principal: %d textos do menu de testes trocados", h);
