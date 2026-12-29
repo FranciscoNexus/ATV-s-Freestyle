@@ -19,6 +19,8 @@ mkdir -p "$W/assets"; python3 "$HERE/../tools/textos.py" "$HERE/textos/pt.tsv" "
 if [ -n "${VOZ:-}" ]; then cp "$VOZ" "$W/assets/narrador.voz"; fi
 # arquivos.txt: nomes dos arquivos do jogo, para avisar o que falta na pasta (Arquivos.java)
 cp "$HERE/arquivos.txt" "$W/assets/"
+# ORIGINAIS=<lista "sha256 caminho">: arquivos do jogo que têm o conteúdo conferido (Arquivos.java); não fica no repositório. Sem ela, só os nomes são conferidos
+if [ -n "${ORIGINAIS:-}" ]; then cp "$ORIGINAIS" "$W/assets/originais.txt"; else echo "aviso: sem ORIGINAIS, o app não confere o conteúdo de rider_01 a rider_07"; fi
 if [ -n "${XL_AN:-}" ]; then mkdir -p "$W/assets/xl"; cp "$XL_AN"/*_an.txt "$W/assets/xl/"; fi
 "$BT/aapt2" link -o "$W/base.apk" -I "$PLAT" --manifest "$HERE/apk/AndroidManifest.xml" "$W/res.zip" --auto-add-overlay -0 .voz -A "$W/assets"
 javac -nowarn -source 8 -target 8 -bootclasspath "$PLAT:$BT/core-lambda-stubs.jar" -cp "$PLAT:$BT/core-lambda-stubs.jar" -d "$W/classes" \

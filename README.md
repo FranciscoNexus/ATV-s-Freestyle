@@ -491,6 +491,11 @@ When you choose the game folder, the app checks these four files. If any of them
 missing or different, it warns you and lets you choose another folder or continue
 anyway.
 
+While recompiling, the app also checks the contents of the seven rider animation
+files used on the loading screen (`rider_01` to `rider_07`). If any of them was
+altered, it warns you that the game may close while loading an event. You can still
+continue.
+
 The app needs the **installed folder** (the one with `Pure.exe` and the `Data`
 folder). An ISO or the installation DVD does not work directly: they contain the
 Windows installer with compressed files. Install the game on a PC and copy the

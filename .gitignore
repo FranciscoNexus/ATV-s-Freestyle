@@ -4,4 +4,5 @@ Pure/
 *.dll
 build/
 userdata/
+originais.txt
 __pycache__/

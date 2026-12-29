@@ -792,8 +792,17 @@ public class LauncherActivity extends Activity {
         foot.addView(row, new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, Math.round(FOOT_H * u)));
     }
     /* faltam arquivos, mas dá para jogar: aviso fixo no lugar das dicas */
-    private void missingNote(LinearLayout into, int n) {
+    private void missingNote(LinearLayout into, int n, int bad) {
         warnSign(into, 170);
+        if (bad > 0) {   /* arquivos alterados: pode seguir, mas o jogo deve fechar ao carregar uma prova */
+            text(into, n > 0 ? Lang.s("A pasta do jogo tem problemas", "The game folder has problems") : Lang.s("Há arquivos alterados na pasta do jogo", "Some game files have been altered"), 16, C_WARN, true);
+            text(into, (n == 0 ? "" : n == 1 ? Lang.s("Falta 1 arquivo. ", "1 file is missing. ") : Lang.s("Faltam " + n + " arquivos. ", n + " files are missing. "))
+                + (bad == 1 ? Lang.s("1 arquivo de animação dos pilotos está diferente do original.", "1 rider animation file differs from the original.")
+                            : Lang.s(bad + " arquivos de animação dos pilotos estão diferentes dos originais.", bad + " rider animation files differ from the originals."))
+                + Lang.s(" Você pode prosseguir, mas o jogo pode fechar ao carregar uma prova.", " You can continue, but the game may close while loading an event."), 14, Color.WHITE, false);
+            text(into, Lang.s("Para corrigir, reinstale o jogo no PC e copie a pasta completa para o celular dentro de um .zip.", "To fix it, reinstall the game on a PC and copy the complete folder to your phone inside a .zip."), 12, C_GRAY, false).setPadding(0, Math.round(16 * u), 0, 0);
+            return;
+        }
         text(into, Lang.s("Faltam arquivos na pasta do jogo", "Files are missing from the game folder"), 16, C_WARN, true);
         text(into, (n == 1 ? Lang.s("Falta 1 arquivo.", "1 file is missing.") : Lang.s("Faltam " + n + " arquivos.", n + " files are missing."))
             + Lang.s(" Você pode prosseguir, mas o jogo pode ficar instável ou sem alguns elementos gráficos.", " You can continue, but the game may be unstable or some graphics may not appear."), 14, Color.WHITE, false);
@@ -935,8 +944,8 @@ public class LauncherActivity extends Activity {
             Arquivos a0 = null;
             if (m0 == null) try { a0 = Arquivos.check(this, new File(prefs.getString(KEY_DIR, ""))); } catch (Exception e) { }   /* sem a lista, segue sem conferir */
             final Arquivos miss = a0;
-            final int nMiss = miss != null ? miss.count() : 0;
-            if (nMiss > 0) h.post(() -> {
+            final int nMiss = miss != null ? miss.count() : 0, nBad = miss != null ? miss.altered.size() : 0;
+            if (nMiss > 0 || nBad > 0) h.post(() -> {
                 if (gen != prepGen || step != ST_PREP) return;
                 if (!miss.essential.isEmpty()) {
                     lost = new ArrayList<>(miss.essential); lost.addAll(miss.other);
@@ -950,7 +959,7 @@ public class LauncherActivity extends Activity {
                 box.addView(note);
                 for (fs = 1; ; fs -= 0.04f) {   /* diminui até caber, como no show() */
                     note.removeAllViews();
-                    missingNote(note, nMiss);
+                    missingNote(note, nMiss, nBad);
                     box.measure(View.MeasureSpec.makeMeasureSpec(Math.round(scrW * 0.42f), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
                     if (box.getMeasuredHeight() <= BODY_H * u || fs < 0.65f) break;
                 }
@@ -959,6 +968,7 @@ public class LauncherActivity extends Activity {
             /* uma tradução por vez: quem voltou e avançou de novo espera a que está em andamento */
             if (m0 == null && xl) synchronized (PREP_LOCK) { m0 = gen == prepGen ? translate(h, pb, status) : ""; }
             if (nMiss > 0) Relatorio.compile(this, false, "faltam " + nMiss + " arquivos na pasta do jogo, nenhum essencial: " + miss.other);
+            if (nBad > 0) Relatorio.compile(this, false, nBad + " arquivos de animação dos pilotos com conteúdo diferente do original: " + miss.altered);
             final String msg = m0;
             h.post(() -> {
                 /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */
