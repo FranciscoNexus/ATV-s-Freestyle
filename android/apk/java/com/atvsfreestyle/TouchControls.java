@@ -241,6 +241,7 @@ public class TouchControls extends ViewGroup {
         if (sp != special) { special = sp; ch = true; }
         if (mb != menuBtns) { if (menuBtns == 0 && !touching) wake(); menuBtns = mb; ch = true; }
         if (n != cur) { dropAll(); cur = n; ch = true; if (video == 0) wake(); }
+        swapB();
         if (ch) invalidate();
         send();
         if (!away && !touching && SystemClock.uptimeMillis() - lastTouch > IDLE_MS) hide();
@@ -273,6 +274,15 @@ public class TouchControls extends ViewGroup {
             ui.postDelayed(this, getVisibility() == VISIBLE ? 50 : 200);
         }
     };
+
+    /* tela de menu só com o B no rodapé (Ranking): ele fica no lugar do A, como no rodapé */
+    private boolean onlyB;
+    private void swapB() {
+        boolean on = video == 0 && cur == MENUS && menuBtns == B_B && !editing;
+        if (on == onlyB || mFace[0].down || mFace[1].down) return;   /* não troca com o dedo no botão */
+        onlyB = on;
+        arrange();
+    }
 
     private int shownScreen() { return editing ? tab : preview >= 0 ? preview : cur; }
     private boolean shown(Btn b) { return b.kind != KB || textActive || editing; }
@@ -329,6 +339,10 @@ public class TouchControls extends ViewGroup {
             }
             float sx = l < 0 ? -l : r > getWidth() ? Math.max(getWidth() - r, -l) : 0, sy = t < 0 ? -t : d > getHeight() ? Math.max(getHeight() - d, -t) : 0;
             for (Btn b : g) { b.cx += sx; b.cy += sy; clamp(b); }
+        }
+        if (onlyB && !editing) {
+            Btn a = mFace[0], b = mFace[1];
+            float x = a.cx, y = a.cy; a.cx = b.cx; a.cy = b.cy; b.cx = x; b.cy = y;
         }
         invalidate();
     }
@@ -1006,6 +1020,7 @@ public class TouchControls extends ViewGroup {
         tab = cur;
         frozen = false; preview = -1;
         editing = true;
+        if (onlyB) { onlyB = false; arrange(); }
         chosen = null; dragB = null; slider = -1;
         if (dirt == null) { dirt = bmp("painel_terra"); strip = bmp("menu_strip"); }
         invalidate();

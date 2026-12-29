@@ -48,6 +48,7 @@ static int next_tag(Tag *t) {
     if (t->pos + 2 > t->end) return 0;
     unsigned h = t->b[t->pos] | (t->b[t->pos + 1] << 8);
     t->code = h >> 6; t->len = h & 63; t->hdr = t->pos; t->body = t->pos + 2;
+    if (t->len == 63 && t->body + 4 > t->end) return 0;
     if (t->len == 63) { const uint8_t *q = t->b + t->body; t->len = q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24; t->body += 4; }
     if (t->body + t->len > t->end) return 0;
     t->pos = t->body + t->len;
@@ -598,6 +599,76 @@ static int patch_options(const uint8_t *in, size_t n, int pt, int create, Buf *o
     return 1;
 }
 
+/* ---------- RecordsTable.gfx: tabela do Ranking ----------
+   As setas ao lado do título trocavam entre recordes do mundo, de amigos e locais, no
+   servidor online: no PC nenhuma tecla faz isso, e saem da tela (ShowArrows passa a
+   esconder sempre). O rodapé vinha da tela anterior, com um A que não faz nada: ao
+   entrar, a tela agora pede só o B. Ao sair ela já devolvia A e B (TransitionOut). */
+static int patch_records(const uint8_t *in, size_t n, Buf *out) {
+    static const char ON[] = "FSCommand:PB_BarOn", BT[] = "FSCommand:PB_Buttons\0" "2", TX[] = "FSCommand:PB_ButtonText\0;TEXT_BACK;;;";
+    const size_t add = 3 + sizeof BT + 3 + sizeof TX;
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int bar = 0, arrows = 0;
+    while (next_tag(&t)) {
+        if (t.code != 59 || !memmem(in + t.body, t.len, "ShowArrows", 11) || !memmem(in + t.body, t.len, ON, sizeof ON)) {
+            bput(out, in + t.hdr, t.pos - t.hdr);
+            if (!t.code) break;
+            continue;
+        }
+        uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+        char *pool[256]; int np = 0; const char *nm = ""; size_t at = 0, cs_at = 0;   /* at: onde entram os comandos novos */
+        for (size_t p = 2; p < t.len; ) {
+            size_t cs, body, l = b[p] >= 0x80 ? p + 3 <= t.len ? 3 + (b[p + 1] | b[p + 2] << 8) : t.len : 1;
+            if (p + l > t.len) break;
+            if (b[p] == 0x88 && !np && l > 5) {
+                int c = b[p + 3] | b[p + 4] << 8; size_t q = p + 5;
+                for (int k = 0; k < c && np < 256 && q < p + l; k++) { pool[np++] = (char *)b + q; q += strnlen((char *)b + q, p + l - q) + 1; }
+            }
+            if (!fn_head(b, p, t.len, &cs, &body)) { nm = push_last(b, p, pool, np); p += l; continue; }
+            size_t e = body + (b[cs] | b[cs + 1] << 8);
+            if (!strcmp(nm, "ShowArrows")) {      /* _visible = zShow vira _visible = false */
+                for (size_t q = body; q < e; q += b[q] >= 0x80 ? 3 + (b[q + 1] | b[q + 2] << 8) : 1) {
+                    size_t z = q + 3 + (b[q + 1] | b[q + 2] << 8);
+                    if (b[q] == 0x96 && z <= e && z - q > 6 && b[z - 2] == 4 && b[z - 1] == 2 && b[z] == 0x4f) { b[z - 2] = 5; b[z - 1] = 0; arrows++; }
+                }
+            }
+            if (!strcmp(nm, "TransitionIn")) {
+                for (size_t q = body; q < e; ) {
+                    size_t z = q + (b[q] >= 0x80 ? 3 + (b[q + 1] | b[q + 2] << 8) : 1);
+                    if (z > e) break;
+                    if (b[q] == 0x83 && !memcmp(b + q + 3, ON, sizeof ON)) { at = z; cs_at = cs; bar++; }
+                    else if (b[q] == 0x99 || b[q] == 0x9d) { bar = 9; }   /* um desvio aqui contaria bytes */
+                    q = z;
+                }
+            }
+            p = e; nm = "";
+        }
+        if (bar == 1 && arrows == 2) {
+            int v = (b[cs_at] | b[cs_at + 1] << 8) + (int)add; b[cs_at] = v; b[cs_at + 1] = v >> 8;
+            for (size_t p = 2; p < at; ) {        /* desvios de fora da função que passam por cima dela */
+                size_t cs, body, l = b[p] >= 0x80 ? 3 + (b[p + 1] | b[p + 2] << 8) : 1;
+                if (fn_head(b, p, t.len, &cs, &body)) { p = body + (b[cs] | b[cs + 1] << 8); continue; }
+                if ((b[p] == 0x99 || b[p] == 0x9d) && l == 5) {
+                    int j = (int16_t)(b[p + 3] | b[p + 4] << 8);
+                    if ((long)(p + l) + j >= (long)at) { j += (int)add; if (j > 32767) { free(b); return 0; } b[p + 3] = j; b[p + 4] = j >> 8; }
+                }
+                p += l;
+            }
+            Buf s = {0}; bput(&s, b, at);
+            b8(&s, 0x83); b16(&s, sizeof BT); bput(&s, BT, sizeof BT);
+            b8(&s, 0x83); b16(&s, sizeof TX); bput(&s, TX, sizeof TX);
+            bput(&s, b + at, t.len - at); btag(out, 59, &s); free(s.b);
+        }
+        free(b);
+        if (bar != 1 || arrows != 2) return 0;
+    }
+    if (bar != 1) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
 /* Menu principal em português: o item "QA Menu" e a dica dele também ficam fora do
    dicionário. Na tabela de constantes o texto pode crescer; solto numa ação, tem
    de caber no mesmo espaço, porque os desvios do código contam bytes. */
@@ -977,6 +1048,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (!strcasecmp(base, "Lobby.gfx")) which = 7;
     if (!strcasecmp(base, "LobbyOptions.gfx")) which = 8;
     if (!strcasecmp(base, "CreateMatch.gfx")) which = 9;
+    if (!strcasecmp(base, "RecordsTable.gfx")) which = 10;
     size_t bl = strlen(base);
     if (!strcasecmp(base, "ENGLISH_WIN32.dct")) g_skip_gap = 1;
     int rt_texts_on(void);
@@ -999,7 +1071,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v14_%d%s_%s%s", cache_dir, which, (which == 2 || which >= 8) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v14_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
@@ -1026,7 +1098,8 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (got == (size_t)ss.st_size && which == 5) ok = leg_strip(in, got, &o);
     if (got == (size_t)ss.st_size && which == 6) ok = leg_add(in, got, vid, &o);
     if (got == (size_t)ss.st_size && which == 7) ok = patch_lobby(in, got, &o);
-    if (got == (size_t)ss.st_size && which >= 8) ok = patch_options(in, got, pt, which == 9, &o);
+    if (got == (size_t)ss.st_size && (which == 8 || which == 9)) ok = patch_options(in, got, pt, which == 9, &o);
+    if (got == (size_t)ss.st_size && which == 10) ok = patch_records(in, got, &o);
     if (which >= 7) diag("telas", "%s: %s", base, ok ? "ajustada" : "arquivo diferente do esperado, fica o original");
     free(in);
     if (ok) {
