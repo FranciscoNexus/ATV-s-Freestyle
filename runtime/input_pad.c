@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <SDL2/SDL.h>
+#include "velocimetro.h"
 #include "rt.h"
 #include "lan.h"
 #include "diag.h"
@@ -167,6 +168,13 @@ JNIEXPORT jint JNICALL Java_com_atvsfreestyle_TouchControls_nativeRaceState(JNIE
 JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_LanView_nativeOverlay(JNIEnv *e, jclass c, jboolean names, jboolean msg) {
     (void)c; char b[1024];
     return lan_overlay(b, sizeof b, names, msg) ? (*e)->NewStringUTF(e, b) : NULL;
+}
+/* velocímetro (velocimetro.c; desenho em SpeedView.java) */
+JNIEXPORT jboolean JNICALL Java_com_atvsfreestyle_SpeedView_nativeSpeed(JNIEnv *e, jclass c, jfloatArray out) {
+    (void)c; float v[4];
+    if (!rt_speed_read(v)) return 0;
+    (*e)->SetFloatArrayRegion(e, out, 0, 4, v);
+    return 1;
 }
 /* modo foto (overrides.c): dx e dy em alturas de tela */
 void rt_photo_set(int on);

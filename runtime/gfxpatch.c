@@ -654,6 +654,65 @@ static int patch_options(const uint8_t *in, size_t n, int pt, int create, Buf *o
     return 1;
 }
 
+/* ---------- OptionsScreen.gfx: "Velocímetro: Ligado/Desligado", antes dos Créditos ----------
+   A linha entra na posição 4 e os Créditos passam para a 5. O valor vai e volta por
+   F_4f9600 (semlimites.c) e F_4cb920 (velocimetro.c). */
+int g_speed_row;    /* 1 = a tela de opções em uso tem a linha */
+static void speed_item(Buf *o, int pt) {
+    Buf a = {0};
+    push_str(&a, pt ? "$Ligado" : "$On"); push_str(&a, pt ? "$Desligado" : "$Off"); push_int(&a, 2);
+    push_str(&a, "SpeedSet"); act_push(o, &a); b8(o, 0x1c);
+    b8(&a, 2); push_str(&a, "SelectCallback"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "B"); act_push(o, &a); b8(o, 0x4e);
+    push_str(&a, pt ? "$Mostra a velocidade, a marcha e a rotação do motor durante a corrida." : "$Shows speed, gear and engine RPM while you ride.");
+    push_str(&a, pt ? "$Velocímetro" : "$Speedometer");
+    push_str(&a, "EnumBar"); push_int(&a, 10); act_push(o, &a); b8(o, 0x42);
+    free(a.b);
+}
+static int patch_optscreen(const uint8_t *in, size_t n, int pt, Buf *out) {
+    if (n < 30 || in[0] != 'G' || memcmp(in + 1, "FX", 2)) return 0;
+    int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
+    bput(out, in, hdr);
+    Tag t = { in, hdr, n }; int cred = 0, row = 0, size = 0, use = 0;
+    while (next_tag(&t)) {
+        if (t.code != 12 || !memmem(in + t.body, t.len, "OptionInfo", 11)) {
+            bput(out, in + t.hdr, t.pos - t.hdr);
+            if (!t.code) break;
+            continue;
+        }
+        uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
+        Act *a; int na = list_actions(b, 0, t.len, &a), open = 0; char *pool[512]; int np = 0; Buf body = {0}; size_t end = 0;
+        for (int i = 0; i < na; i++) {
+            size_t p = a[i].off, e = p + a[i].len; end = e;
+            if (a[i].op == 0x88 && !np) {
+                size_t q = p + 5; int c = b[p + 3] | b[p + 4] << 8;
+                for (int k = 0; k < c && np < 512 && q < e; k++) { pool[np++] = (char *)b + q; q += strnlen((char *)b + q, e - q) + 1; }
+            }
+            if (a[i].op == 0x96) {
+                const char *s; size_t q = p + 3, l = push_val(b, q, e, pool, np, &s), q2 = q + l;
+                if (s && !strcmp(s, "OptionInfo") && q2 < e && !open) {   /* começo da lista: antes, a função que aceita ◀ ▶ */
+                    Buf f = {0}, v = {0}; b8(&v, 5); b8(&v, 1); act_push(&f, &v); b8(&f, 0x3e);
+                    func(&body, "SpeedSet", "zLeft", &f); free(f.b); free(v.b);
+                    open = 1;
+                }
+                if (b[q] == 4 && q2 + 5 == e && b[q2] == 7 && b[q2 + 1] == 4 && !open && i + 1 < na && a[i + 1].op == 0x66) { b[q2 + 1] = 5; cred++; }
+                if (b[q] == 7 && b[q + 1] == 5 && open) {
+                    const char *s2 = NULL; if (q2 < e) push_val(b, q2, e, pool, np, &s2);
+                    if (q2 == e && i + 1 < na && a[i + 1].op == 0x42) { b[q + 1] = 6; size++; }
+                    else if (s2 && !strcmp(s2, "OptionInfo")) { b[q + 1] = 6; use++; }
+                }
+            }
+            bput(&body, b + p, e - p);
+            if (a[i].op == 0x42 && open == 1) { speed_item(&body, pt); row++; open = 2; }   /* os Créditos entram primeiro: são o fim da lista */
+        }
+        if (end < t.len) bput(&body, b + end, t.len - end);
+        btag(out, 12, &body); free(body.b); free(a); free(b);
+    }
+    if (cred != 1 || row != 1 || size != 1 || use != 1) return 0;
+    uint32_t L = out->n; memcpy(out->b + 4, &L, 4);
+    return 1;
+}
+
 static size_t swf_hdr(const uint8_t *in, size_t n);
 /* ---------- EventSelect.gfx: a explicação do 4o cartão (Freeride) ----------
    O texto do rodapé era fixo, o das salas. Passa a vir da variável frHlp, que
@@ -1196,6 +1255,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     int rt_solo_results(void);   /* semlimites.c */
     if (!strcasecmp(base, "FreerideResults.gfx") && rt_solo_results()) which = 11;   /* na sala fica o original */
     if (!strcasecmp(base, "EventSelect.gfx")) which = 12;
+    if (!strcasecmp(base, "OptionsScreen.gfx")) which = 13;
     size_t bl = strlen(base);
     if (!strcasecmp(base, "ENGLISH_WIN32.dct")) g_skip_gap = 1;
     int rt_texts_on(void);
@@ -1218,7 +1278,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v15_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v15_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
@@ -1226,6 +1286,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
         if (which == 8) g_names_row = 1;
         if (which == 9) g_create_row = 1;
         if (which == 12) g_event_help = 1;
+        if (which == 13) g_speed_row = 1;
         snprintf(out, n, "%s", dst); return 1;
     }
     FILE *f = fopen(src, "rb"); if (!f) return 0;
@@ -1250,6 +1311,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (got == (size_t)ss.st_size && which == 10) ok = patch_records(in, got, &o);
     if (got == (size_t)ss.st_size && which == 11) ok = patch_results(in, got, &o);
     if (got == (size_t)ss.st_size && which == 12) ok = patch_event(in, got, &o);
+    if (got == (size_t)ss.st_size && which == 13) ok = patch_optscreen(in, got, pt, &o);
     if (which >= 7) diag("telas", "%s: %s", base, ok ? "ajustada" : "arquivo diferente do esperado, fica o original");
     free(in);
     if (ok) {
@@ -1263,6 +1325,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (which == 8) g_names_row = ok;
     if (which == 9) g_create_row = ok;
     if (which == 12) g_event_help = ok;
+    if (which == 13) g_speed_row = ok;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
     return ok;
 }

@@ -153,6 +153,9 @@ public class MainActivity extends SDLActivity {
             lan = new LanView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
             addContentView(lan, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             ui.postDelayed(lanPoll, 1000);
+            speed = new SpeedView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
+            addContentView(speed, new FrameLayout.LayoutParams(1, 1));
+            ui.postDelayed(speedPoll, 1000);
             updView = new UpdateView(this, prefs.getString(LauncherActivity.KEY_DIR, ""));
             addContentView(updView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             Updater.start(this);
@@ -663,6 +666,15 @@ public class MainActivity extends SDLActivity {
         @Override public void run() {
             try { lan.update(!menuOpen && !photoOn, racing()); } catch (Throwable e) { }
             ui.postDelayed(this, 200);
+        }
+    };
+
+    private SpeedView speed;
+    private final Runnable speedPoll = new Runnable() {
+        @Override public void run() {
+            boolean on = false;
+            try { on = speed.update(!menuOpen && !photoOn && racing()); } catch (Throwable e) { }
+            ui.postDelayed(this, on ? 50 : 150);
         }
     };
 

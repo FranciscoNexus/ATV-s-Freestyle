@@ -3,6 +3,7 @@
    em recomp/gen.py) e todas as chamadas passam a vir para cá. */
 #include <stdio.h>
 #include <string.h>
+#include "velocimetro.h"
 #include "cpu.h"
 #include "x86ops.h"
 #include "diag.h"
@@ -547,6 +548,7 @@ void F_411970_gen(CPU *c);
 uint32_t rt_race_obj;   /* a corrida em andamento, a cada quadro; +4 = o objeto com a pista e os pilotos */
 void F_411970(CPU *c) {
     uint32_t race = rt_race_obj = c->ecx;
+    rt_speed_tick(race);
     if (g_ph_want || g_ph_on) {
         if (g_ph_on && race != ph.race) { WR8(HUD_HIDE, 0); g_ph_on = g_ph_want = 0; }   /* outra corrida */
         else if (g_ph_on && !g_ph_want) ph_end(c);

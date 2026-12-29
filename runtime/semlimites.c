@@ -20,6 +20,7 @@
 #include "diag.h"
 #include "lan.h"
 #include "telas.h"
+#include "velocimetro.h"
 
 #define FR_G    0x91bbb8u
 #define LAYERS  0x8f313cu   /* gerente de telas; +0xc = vetor delas pelo número */
@@ -125,6 +126,7 @@ void F_4f9600(CPU *c) {
         *c = keep;
     }
     F_4f9600_gen(c);
+    rt_speed_open(c, o);
 }
 /* a tela de criar sala (F_4d4de0 e F_4d5040, em lan.c), quando é a do Sem Limites */
 int sl_open(CPU *c) {
