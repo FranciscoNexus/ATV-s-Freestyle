@@ -739,6 +739,13 @@ static int patch_event(const uint8_t *in, size_t n, Buf *out) {
     uint8_t *q = n > 30 && !memcmp(in, "GFX", 3) && o.n == sizeof OLD ? memmem(out->b, n, OLD, sizeof OLD) : NULL;
     int ok = q && !memmem(q + 1, out->b + n - q - 1, OLD, sizeof OLD);
     if (ok) memcpy(q, o.b, o.n);   /* mesmo tamanho: nenhum salto muda */
+    /* "Nível da IA / None" no cartão do Freeride: são os textos de rascunho dos campos. Nos
+       outros três cartões o jogo escreve por cima deles; no quarto, no Treino, ninguém escreve. */
+    size_t hdr = ok ? swf_hdr(in, n) : 0;
+    if (hdr && hdr < n) for (Tag t = { in, hdr, n }; next_tag(&t); ) {
+        static const char *const W[] = { "TEXT_Ai_DIFFICULTY", "None" };
+        if (t.code == 37) for (int i = 0; i < 2; i++) { size_t w = strlen(W[i]); if (t.len > w + 1 && !memcmp(in + t.body + t.len - w - 1, W[i], w + 1)) memset(out->b + t.body + t.len - w - 1, ' ', w); }
+    }
     free(a.b); free(o.b);
     return ok;
 }
@@ -1306,7 +1313,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v18_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v19_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {

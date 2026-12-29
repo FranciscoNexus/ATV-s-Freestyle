@@ -16,14 +16,9 @@ own copy, and all the work on it is done on your device.
 > [Releases](../../releases/latest) page. You need your own copy of PURE for PC, and
 > the steps are in [How to install](#how-to-install).
 >
-> **New in 1.3:**
->
-> - **[Local Multiplayer](#local-multiplayer).** The original LAN mode of the game, for
->   phones on the same Wi-Fi network.
-> - **[No Limits](#no-limits-freedom-off-the-track).** Freeride with your own rules: how
->   long it lasts, unlimited boost, and a rider who walks back to the ATV after a crash.
-> - **[Speedometer](#speedometer)** with speed, gear, and engine RPM.
-> - **Pinch to zoom** in [photo mode](#photo-mode).
+> **New in 1.3:** [Local Multiplayer](#local-multiplayer) over Wi-Fi,
+> [No Limits](#no-limits-freedom-off-the-track) mode, a speedometer, and zoom in photo
+> mode. Everything that changed is in the [1.3 release notes](docs/releases/v1.3.md).
 
 ## Contents
 
@@ -35,7 +30,6 @@ own copy, and all the work on it is done on your device.
 - [Photo mode](#photo-mode)
 - [Local Multiplayer](#local-multiplayer)
 - [No Limits: freedom off the track](#no-limits-freedom-off-the-track)
-- [Speedometer](#speedometer)
 - [Controls](#controls)
 - [Performance overlay and temperature emoji](#performance-overlay-and-temperature-emoji)
 - [Graphics and SGSR 1](#graphics-and-sgsr-1)
@@ -55,7 +49,7 @@ own copy, and all the work on it is done on your device.
 
 | Area | What you get |
 |---|---|
-| **Game** | Campaign, single event, tutorials, and the original Freeride under Trials |
+| **Game** | Campaign, single event, tutorials, and the original Freeride in Trial Mode |
 | **Local Multiplayer** | The original LAN mode, with rooms for up to 16 riders on the same Wi-Fi network |
 | **No Limits** | Ride off the track and explore the map without being taken back, with your own rules |
 | **Speedometer** | Speed, current gear, and engine RPM during the race |
@@ -201,36 +195,20 @@ controller, open the menu with Select and press A.
 
 ## Local Multiplayer
 
-The LAN mode of the original game works again, in the **main menu**. Everyone needs
-the app and has to be on the **same Wi-Fi network**. No internet is needed.
+The LAN mode of the original game is back in the main menu: up to 16 riders on the
+**same Wi-Fi network**, with no internet needed. One player creates the room and the
+others find it in the list. It was tested with two phones. More in the
+[1.3 release notes](docs/releases/v1.3.md#local-multiplayer).
 
-- One player creates a room and the others find it in the list. The game accepts up to
-  16 riders.
-- A message on the screen says who left the room or the race. During a race, the
-  computer takes over that rider's ATV, and their results stay as they were.
-- If the host leaves, another player becomes the host.
-- Names above the riders can be turned on or off when you create the room.
-
-It was tested with **two phones**, a Poco F6 and a Xiaomi Mi 9 Lite. Larger rooms have
-not been tested yet.
+![Race between two phones, with the name of each player at the bottom of the screen](docs/img/gallery/28-local-multiplayer-race.jpg)
 
 ## No Limits: freedom off the track
 
-**No Limits** is in the main menu, works without internet, and lets you **leave the
-track and explore every corner of the map without being taken back.** Before you start,
-you choose:
-
-| Option | What it does |
-|---|---|
-| **Duration** | No Limits (no clock), or from 3 to 15 minutes |
-| **Thrill Bar** | Full gives you unlimited boost, with the special trick always ready. Normal works as in the original |
-| **Automatic Reset** | With No, the rider gets up after a crash, walks back to the ATV, and gets on. Accelerate to skip it and return to the track |
-
-The final results appear even if you leave before the end.
-
-The game's original Freeride, which could only be opened in an online lobby, is now
-under **Trials**. There, and in Race, Sprint, and Freestyle events, leaving the track
-still takes the rider back, as in the original.
+**No Limits** is in the main menu. You can **leave the track and explore every corner
+of the map without being taken back**, and you choose how long it lasts, whether boost
+is unlimited, and whether the rider walks back to the ATV after a crash. The original
+Freeride is now in **Trial Mode**. More in the
+[1.3 release notes](docs/releases/v1.3.md#no-limits).
 
 The three images below were taken off the track, in version 1.2, when this mode was
 still called Freeride.
@@ -246,16 +224,6 @@ A hill covered in flowers, facing the sea:
 A steep slope:
 
 ![Off the track: ATV going down a steep slope above the sea](docs/img/gallery/21-freeride-slope.jpg)
-
-## Speedometer
-
-It sits next to the Thrill bar and shows your speed, the current gear, and the engine
-RPM. The speed is in mph with the game in English and in km/h with the game in
-Portuguese. Like the rest of the race display, it goes away during special tricks,
-replays, the pause menu, and photo mode.
-
-Each of the three items can be turned off in the game's main menu, under **Options >
-Speedometer**. With all of them off, the speedometer does not appear.
 
 ## Controls
 
@@ -711,7 +679,8 @@ the APK.
 
 ## About the images on this page
 
-The photo mode and Freeride pictures are real captures, taken on a Poco F6. The end of
+The photo mode, Freeride, and Local Multiplayer pictures are real captures, taken on a
+Poco F6. The end of
 race screen is also real. The setup, controls, overlay, and menu screens were generated
 on a computer with the app's own code (version 1.1, and version 1.2 for the Controls
 and Graphics options), the last three over one of those captures. The image color
