@@ -385,6 +385,7 @@ void F_44e0c0(CPU *c) {
    Moto: +0xa6c posição, +0xacc velocidade (m/s). */
 typedef struct { float p[3], v, vmax; double dist, move, still, frz, frz_max; int seen, jumps, frz_n; float jump_max; } Bk;
 static Bk bk[16];
+static uint32_t bk_obj[16];   /* a moto de cada posição da lista */
 static struct { double t0, last, game, fmax; int n, frames, slow; double near_min; int near_n; } rc;
 static double w_t, w_game; static int w_fr;   /* janela do último resumo */
 static float r_fps, r_speed;
@@ -409,6 +410,7 @@ static void race_step(uint32_t bikes, int n, double dt) {
     if (real > 0.1) rc.slow++;
     for (int i = 0; i < n; i++) {
         uint32_t o = RD32(bikes + 4 * (uint32_t)i); Bk *b = &bk[i]; float p[3];
+        bk_obj[i] = o;
         if (o < 0x10000) continue;
         for (int k = 0; k < 3; k++) p[k] = gf(o + 0xa6c + 4u * (uint32_t)k);
         b->v = gf(o + 0xacc);
@@ -451,6 +453,7 @@ void F_41ce10(CPU *c) {
    a moto ficava parada na pista. Aqui a IA é permitida. Se a moto não for passada a
    ninguém (o aparelho sumiu da rede), cada um que ficou põe a IA nela por conta própria. */
 static double gone_at[16];
+static uint8_t ia_here[16];   /* a IA deste aparelho pilota a moto? */
 static int upd_lost(CPU *c, int i) {   /* os dados da moto ainda são do aparelho que saiu, ou de ninguém? */
     uint32_t net = RD32(NET_PTR), s = scratch() + 0x70, a[2] = { s, (uint32_t)i };
     c->ecx = RD32(net + 0x80); rt_guest_call(c, 0x44cc30, 2, a);
@@ -482,11 +485,41 @@ void F_52df70(CPU *c) {
         }
     }
     F_52df70_gen(c);
+    if (i < 16) ia_here[i] = other && RD32(b + 4) == 2;
     if (other && RD32(b + 4) != was) {
         static const char *const Q[] = { "ninguém", "uma pessoa", "a IA deste aparelho", "outro aparelho" };
         uint32_t q = RD32(b + 4);
         diag("corrida", "a moto de %s agora é pilotada por: %s", slot_name((int)i), q < 4 ? Q[q] : "?");
     }
+}
+
+/* ---------- o piloto de quem saiu volta para a moto ----------
+   Se o jogador saiu com o piloto caído, a IA assumia a moto e o piloto ficava de pé na
+   pista (teste-lan-3). 0x40b300 (cdecl) monta a cada quadro os dados do piloto: arg 0 =
+   regras da pista (+0x18 fase da queda, 0 = nenhuma; +0x1c caído; +0x58 = 1 manda montar),
+   3 = moto, 15 = física (+0x138 = 1 pede para cair), 18 = piloto (+0x27c = fora da moto).
+   Só mexe em moto de quem saiu, pilotada pela IA deste aparelho. O jogo tem a vez dele:
+   1 s quando já deu a queda por encerrada, 8 s no meio dela. */
+static double fora_t[16];
+void lan_rider(uint32_t bike, uint32_t trk, uint32_t phy, uint32_t rider) {
+    int i = 0;
+    while (i < 16 && bk_obj[i] != bike) i++;
+    if (i == 16 || bike < 0x10000 || trk < 0x10000 || phy < 0x10000 || rider < 0x10000) return;
+    if (!in_room || !slot[i].human || slot[i].me || !ia_here[i] || !slot_gone(i) || !RD32(rider + 0x27c)) { fora_t[i] = 0; return; }
+    double t = diag_now(); uint32_t fase = RD32(trk + 0x18), caido = RD8(trk + 0x1c), pede = RD32(phy + 0x138);
+    if (!fora_t[i]) {
+        fora_t[i] = t;
+        diag("corrida", "o piloto de %s está fora da moto (fase %u, caído %u, física %u)", slot_name(i), fase, caido, pede);
+    }
+    if (t - fora_t[i] < (fase || caido ? 8 : 1)) return;
+    WR32(trk + 0x18, 0); WR8(trk + 0x1c, 0); WR8(trk + 0x57, 0); WR8(trk + 0x58, 1); WR32(phy + 0x138, 0);
+    diag("corrida", "o piloto de %s voltou para a moto (fase %u, caído %u, física %u)", slot_name(i), fase, caido, pede);
+    fora_t[i] = 0;
+}
+void F_40b300_gen(CPU *c);
+void F_40b300(CPU *c) {
+    if (in_room) lan_rider(ARG(3), ARG(0), ARG(15), ARG(18));
+    F_40b300_gen(c);
 }
 
 /* ---------- resultados de quem saiu ----------
@@ -530,7 +563,7 @@ void F_4e95c0(CPU *c) {
             for (int j = 0; j < FZ && L[j]; j++) fz[i].keep[j] = RD32(o + L[j]);
             char x[48] = "";
             if (fz_kind == 1) snprintf(x, sizeof x, ", %d pontos, maior combo %d", (int)RD32(o + 0xdc), (int)RD32(o + 0x5c));
-            diag("corrida", "%s saiu: resultado guardado em %uº, tempo %.2f s, melhor volta %.2f s%s", slot_name((int)i), fz[i].pos + 1, gf(o + 0x1c), gf(o + 0xb0), x);
+            diag("corrida", "%s saiu: resultado guardado em %uº, com %.0f s de corrida, melhor volta %.2f s%s", slot_name((int)i), fz[i].pos + 1, rc.game, gf(o + 0xb0), x);
         }
         fz[i].obj = o; any = 1;
         for (int j = 0; j < FZ && L[j]; j++) { fz[i].bot[j] = RD32(o + L[j]); WR32(o + L[j], fz[i].keep[j]); }
