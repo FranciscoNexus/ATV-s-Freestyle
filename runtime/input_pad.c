@@ -73,6 +73,14 @@ static int menu_step(void) { return (&g_menu_step && g_menu_step) || (rt_photo_o
    e gatilhos 0..255. B_START no toque é o botão de pausa (tecla Esc). */
 static volatile int t_btn, t_lx, t_ly, t_lt, t_rt, t_rx, t_ry;
 
+/* 1 = a pessoa está apertando o acelerador: dedo no pedal da tela (B_GAS, que o AUTO ligado
+   sozinho não liga) ou gatilho do controle */
+#define B_GAS 0x10000
+int rt_gas_held(void) {
+    if (menu_step()) return 0;
+    return (t_btn & B_GAS) || (pad && SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 9800);
+}
+
 /* Enter que confirma o texto digitado no teclado do celular (o texto em si
    vai como WM_CHAR, ver nativeType) */
 typedef struct { uint8_t dik, shift; } TKey;
@@ -171,9 +179,9 @@ JNIEXPORT jstring JNICALL Java_com_atvsfreestyle_LanView_nativeOverlay(JNIEnv *e
 }
 /* velocímetro (velocimetro.c; desenho em SpeedView.java) */
 JNIEXPORT jboolean JNICALL Java_com_atvsfreestyle_SpeedView_nativeSpeed(JNIEnv *e, jclass c, jfloatArray out) {
-    (void)c; float v[4];
+    (void)c; float v[5];
     if (!rt_speed_read(v)) return 0;
-    (*e)->SetFloatArrayRegion(e, out, 0, 4, v);
+    (*e)->SetFloatArrayRegion(e, out, 0, 5, v);
     return 1;
 }
 /* modo foto (overrides.c): dx e dy em alturas de tela */

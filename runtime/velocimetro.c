@@ -1,7 +1,7 @@
 /* Velocímetro: o app desenha (SpeedView.java) o que o jogo já calcula para a moto do
    jogador: velocidade, marcha e rotação do motor. Aparece e some com a barra de adrenalina
-   (da largada até a tela de fim, menos na tela da volta) e na manobra especial. Liga e desliga em Opções, no menu
-   principal do jogo (OptionsScreen.gfx, ajustada em gfxpatch.c). */
+   (da largada até a tela de fim, menos na tela da volta) e na manobra especial. O que ele mostra é escolhido em Opções >
+   Velocímetro, no menu principal do jogo (telas em gfxpatch.c, abertura em semlimites.c). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,22 +10,22 @@
 #include "telas.h"
 #include "velocimetro.h"
 
-#define SPEED_ROW 4
-extern int g_speed_row;
 int rt_texts_on(void);
 
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 static float ldf(uint32_t a) { float f; memcpy(&f, M + a, 4); return f; }
 static int ok_ptr(uint32_t p) { return p >= 0x10000 && p < 0x7f000000; }
 
-static int on = -1;   /* escolha do jogador, guardada em velocimetro.txt; começa ligado */
+enum { V_SPEED = 1, V_RPM = 2, V_GEAR = 4, V_ALL = 7 };
+static volatile int show_what = -1;   /* escolha do jogador (soma de V_), guardada em velocimetro.txt; começa com tudo; 0 = desligado */
 static void speed_file(int save) {
     const char *d = getenv("ATV_USER_DIR"); char f[512]; int v;
-    if (!save) on = 1;
+    if (!save) show_what = V_ALL;
     if (!d) return;
     snprintf(f, sizeof f, "%s/velocimetro.txt", d);
     FILE *h = fopen(f, save ? "w" : "r"); if (!h) return;
-    if (save) fprintf(h, "%d\n", on ? 1 : 2); else if (fscanf(h, "%d", &v) == 1) on = v != 2;   /* o 0 do teste 4 foi gravado sem o jogador pedir */
+    if (save) fprintf(h, "%d\n", 10 + show_what);
+    else if (fscanf(h, "%d", &v) == 1) show_what = v >= 10 && v <= 10 + V_ALL ? v - 10 : v == 2 ? 0 : V_ALL;   /* até o teste 6: 1 = ligado, 2 = desligado */
     fclose(h);
 }
 
@@ -72,11 +72,11 @@ void F_4f8360(CPU *c) {
     special = 0;
     F_4f8360_gen(c);
 }
-int rt_speed_read(float o[4]) {
-    if (on < 0) speed_file(0);
+int rt_speed_read(float o[5]) {
+    if (show_what < 0) speed_file(0);
     static int last = -1, n; static double t0;
     double t = mono();
-    int why = !on ? 1 : special ? 2 : since > 3 || t - hud_t > 0.6 ? 3 : go_t <= 0 || t - go_t < 0.3 ? 4 : 0;
+    int why = !show_what ? 1 : special ? 2 : since > 3 || t - hud_t > 0.6 ? 3 : go_t <= 0 || t - go_t < 0.3 ? 4 : 0;
     if (n < 400 && (why != last || (!why && t - t0 > 10))) {   /* cada vez que some ou volta, e uma amostra a cada 10 s */
         static const char *const W[] = { "na tela", "desligado em Opções", "escondido: manobra especial", "escondido: o jogo não desenha o HUD", "escondido: sem a barra de adrenalina" };
         n++; last = why; t0 = t;
@@ -84,25 +84,23 @@ int rt_speed_read(float o[4]) {
     }
     if (why) return 0;
     int mph = !rt_texts_on();
-    o[0] = v_speed * (mph ? 2.23694f : 3.6f); o[1] = (float)v_gear; o[2] = v_rpm; o[3] = (float)mph;
+    o[0] = v_speed * (mph ? 2.23694f : 3.6f); o[1] = (float)v_gear; o[2] = v_rpm; o[3] = (float)mph; o[4] = (float)show_what;
     return 1;
 }
 
-/* a tela de opções abrindo (F_4f9600, depois do jogo) e fechando (0x4cb920, thiscall com 1 arg) */
-void rt_speed_open(CPU *c, uint32_t o) {
-    if (RD32(o) != 0x813d58 || !g_speed_row) return;
-    if (on < 0) speed_file(0);
-    CPU keep = *c; uint32_t mv = movie_of(RD32(o + 8)), s = scratch();
-    if (mv) { val_num(s + 0x90, SPEED_ROW); val_num(s + 0xa0, on); movie_call(c, mv, "SetItemValue", s + 0x90, 2); }
-    *c = keep;
+/* a tela do velocímetro (sl_open e sl_close, semlimites.c): linhas Velocidade, Rotação por minuto e
+   Marchas; 0 = Sim, 1 = Não */
+void rt_speed_row(CPU *c, uint32_t mv, int i) {
+    const uint32_t s = scratch();
+    if (show_what < 0) speed_file(0);
+    val_num(s + 0x90, i); val_num(s + 0xa0, !(show_what >> i & 1)); movie_call(c, mv, "SetItemValue", s + 0x90, 2);
 }
-void F_4cb920_gen(CPU *c);
-void F_4cb920(CPU *c) {
-    CPU keep = *c; uint32_t mv = movie_of(RD32(c->ecx + 8)), s = scratch();
-    if (mv && g_speed_row) {
-        val_num(s + 0x90, SPEED_ROW); int v = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
-        if ((v == 0 || v == 1) && v != on) { on = v; speed_file(1); diag("estado", "velocímetro: %s", on ? "ligado" : "desligado"); }
+void rt_speed_save(CPU *c, uint32_t mv) {
+    const uint32_t s = scratch(); int w = show_what < 0 ? V_ALL : show_what;
+    for (int i = 0; i < 3; i++) {
+        val_num(s + 0x90, i); const int v = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
+        if (v == 0 || v == 1) w = v ? w & ~(1 << i) : w | 1 << i;
     }
-    *c = keep;
-    F_4cb920_gen(c);
+    if (w != show_what) { show_what = w; speed_file(1); }
+    diag("estado", "velocímetro: velocidade %s, rotação %s, marchas %s", w & V_SPEED ? "sim" : "não", w & V_RPM ? "sim" : "não", w & V_GEAR ? "sim" : "não");
 }

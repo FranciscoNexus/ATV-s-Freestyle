@@ -552,12 +552,21 @@ static void call_ctl(Buf *o, Buf *a, const char *fn) {   /* theController_mc.fn(
     push_str(a, "_root"); act_push(o, a); b8(o, 0x1c); push_str(a, "theController_mc"); act_push(o, a); b8(o, 0x4e);
     push_str(a, fn); act_push(o, a); b8(o, 0x52); b8(o, 0x17);
 }
-static void nl_row(Buf *o, const char *title, const char *help, const char *const *val, int n) {
+static void go_func(Buf *o, const char *name, const char *go, size_t n) {   /* o botão A de uma linha abre outra tela */
+    Buf f = {0}, a = {0};
+    push_str(&a, "zSelect"); act_push(&f, &a); b8(&f, 0x1c); b8(&f, 0x12);       /* if (!zSelect) return false; */
+    b8(&f, 0x9d); b16(&f, 2); b16(&f, 3 + n + 6);
+    b8(&f, 0x83); b16(&f, n); bput(&f, go, n);
+    for (int r = 1; r >= 0; r--) { b8(&a, 5); b8(&a, r); act_push(&f, &a); b8(&f, 0x3e); }
+    func(o, name, "zSelect", &f); free(f.b); free(a.b);
+}
+/* start = a função do botão A; NULL: a linha só tem ◀ ▶ e B */
+static void nl_row(Buf *o, const char *title, const char *help, const char *const *val, int n, const char *start) {
     Buf a = {0};
     for (int i = n - 1; i >= 0; i--) push_str(&a, val[i]);
     push_int(&a, n); push_str(&a, "SetCustomOptions"); act_push(o, &a); b8(o, 0x1c);
-    b8(&a, 2); push_str(&a, "StartNL"); act_push(o, &a); b8(o, 0x1c);
-    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "AB"); act_push(o, &a); b8(o, 0x4e);
+    b8(&a, 2); push_str(&a, start ? start : "SpeedA"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, start ? "AB" : "B"); act_push(o, &a); b8(o, 0x4e);
     push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "LR"); act_push(o, &a); b8(o, 0x4e); b8(o, 0x47);
     push_str(&a, help); push_str(&a, title); push_str(&a, "EnumBar"); push_int(&a, 8 + n); act_push(o, &a); b8(o, 0x42);
     free(a.b);
@@ -568,19 +577,15 @@ static void no_limits(Buf *o, int pt) {
     for (int i = 0; i < 9; i++) { snprintf(mt[i], sizeof mt[i], "$%d min", M[i]); dur[i + 1] = mt[i]; }
     dur[0] = pt ? "$Sem Limites" : "$No Limits";
     Buf f = {0}, a = {0};
-    push_str(&a, "zSelect"); act_push(&f, &a); b8(&f, 0x1c); b8(&f, 0x12);       /* if (!zSelect) return false; */
-    static const char GO[] = "FSCommand:LayerGosub\0trackselect";
-    b8(&f, 0x9d); b16(&f, 2); b16(&f, 3 + sizeof GO + 6);
-    b8(&f, 0x83); b16(&f, sizeof GO); bput(&f, GO, sizeof GO);
     static const char *const RST[2][2] = { { "$No", "$Yes" }, { "$Não", "$Sim" } };
-    for (int r = 1; r >= 0; r--) { b8(&a, 5); b8(&a, r); act_push(&f, &a); b8(&f, 0x3e); }
-    func(o, "StartNL", "zSelect", &f); f.n = 0;
+    static const char GO[] = "FSCommand:LayerGosub\0trackselect";
+    go_func(o, "StartNL", GO, sizeof GO);
     nl_row(&f, pt ? "$Restauração automática" : "$Automatic Reset",
-        pt ? "$Não: depois de uma queda, o piloto volta andando para o ATV. Acelere para voltar à pista." : "$No: after a crash, the rider walks back to the ATV. Accelerate to return to the track.", RST[pt != 0], 2);
+        pt ? "$Não: depois de uma queda, o piloto volta andando para o ATV. Acelere para voltar à pista." : "$No: after a crash, the rider walks back to the ATV. Accelerate to return to the track.", RST[pt != 0], 2, "StartNL");
     nl_row(&f, pt ? "$Barra de Adrenalina" : "$Thrill Bar",
-        pt ? "$Cheio: nitro infinito, com a manobra especial sempre pronta." : "$Full: unlimited boost, with the special trick always ready.", BAR[pt != 0], 2);
+        pt ? "$Cheio: nitro infinito, com a manobra especial sempre pronta." : "$Full: unlimited boost, with the special trick always ready.", BAR[pt != 0], 2, "StartNL");
     nl_row(&f, pt ? "$Duração" : "$Duration",
-        pt ? "$Escolha a duração do evento. Ao sair antes do fim, o placar final também aparece." : "$Choose how long the event lasts. If you leave early, the final results still appear.", dur, 10);
+        pt ? "$Escolha a duração do evento. Ao sair antes do fim, o placar final também aparece." : "$Choose how long the event lasts. If you leave early, the final results still appear.", dur, 10, "StartNL");
     push_int(&a, 3); act_push(&f, &a); b8(&f, 0x42);                              /* [linha, linha, linha] */
     push_str(&a, "nlList"); act_push(&f, &a); b8(&f, 0x4d); b8(&f, 0x1d);         /* nlList = lista */
     push_int(&a, 3); push_str(&a, "nlList"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
@@ -588,7 +593,18 @@ static void no_limits(Buf *o, int pt) {
     func(o, "NoLimits", NULL, &f); f.n = 0;
     push_int(&a, 4); push_str(&a, "OptionSet1"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
     push_str(&a, "TEXT_SESSION_SETUP"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
-    func(o, "LanOptions", NULL, &f);
+    func(o, "LanOptions", NULL, &f); f.n = 0;
+    /* tela do velocímetro, aberta por Opções */
+    static const char *const YES[2][2] = { { "$Yes", "$No" }, { "$Sim", "$Não" } };
+    b8(&a, 5); b8(&a, 0); act_push(&f, &a); b8(&f, 0x3e); func(o, "SpeedA", "zSelect", &f); f.n = 0;   /* return false */
+    nl_row(&f, pt ? "$Marchas" : "$Gears", pt ? "$Mostra a marcha engatada." : "$Shows the current gear.", YES[pt != 0], 2, NULL);
+    nl_row(&f, pt ? "$Rotação por minuto" : "$Engine RPM", pt ? "$Mostra a rotação do motor em uma escala de barras." : "$Shows the engine speed as a row of bars.", YES[pt != 0], 2, NULL);
+    nl_row(&f, pt ? "$Velocidade" : "$Speed", pt ? "$Mostra a velocidade. Com as três opções em Não, o velocímetro fica desligado." : "$Shows your speed. With all three set to No, the speedometer is off.", YES[pt != 0], 2, NULL);
+    push_int(&a, 3); act_push(&f, &a); b8(&f, 0x42);
+    push_str(&a, "spList"); act_push(&f, &a); b8(&f, 0x4d); b8(&f, 0x1d);
+    push_int(&a, 3); push_str(&a, "spList"); act_push(&f, &a); b8(&f, 0x1c); push_int(&a, 2); call_ctl(&f, &a, "SetOptionList");
+    push_str(&a, pt ? "$Velocímetro" : "$Speedometer"); push_int(&a, 1); call_ctl(&f, &a, "SetScreenTitle");
+    func(o, "SpeedOptions", NULL, &f);
     free(f.b); free(a.b);
 }
 /* tamanho de um valor de uma ação "push"; em s, o texto dele, se for texto */
@@ -654,19 +670,16 @@ static int patch_options(const uint8_t *in, size_t n, int pt, int create, Buf *o
     return 1;
 }
 
-/* ---------- OptionsScreen.gfx: "Velocímetro: Ligado/Desligado", antes dos Créditos ----------
-   A linha entra na posição 4 e os Créditos passam para a 5. O valor vai e volta por
-   F_4f9600 (semlimites.c) e F_4cb920 (velocimetro.c). */
-int g_speed_row;    /* 1 = a tela de opções em uso tem a linha */
+/* ---------- OptionsScreen.gfx: "Velocímetro", antes dos Créditos ----------
+   A linha entra na posição 4 e os Créditos passam para a 5. Ela abre a tela 0x2b (criar sala),
+   que F_4d4de0 (sl_open, semlimites.c) monta com SpeedOptions quando vem de Opções. */
 static void speed_item(Buf *o, int pt) {
     Buf a = {0};
-    push_str(&a, pt ? "$Ligado" : "$On"); push_str(&a, pt ? "$Desligado" : "$Off"); push_int(&a, 2);
-    push_str(&a, "SpeedSet"); act_push(o, &a); b8(o, 0x1c);
-    b8(&a, 2); push_str(&a, "SelectCallback"); act_push(o, &a); b8(o, 0x1c);
-    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "B"); act_push(o, &a); b8(o, 0x4e);
-    push_str(&a, pt ? "$Mostra a velocidade, a marcha e a rotação do motor durante a corrida." : "$Shows speed, gear and engine RPM while you ride.");
+    b8(&a, 2); b8(&a, 2); push_str(&a, "SpeedOpen"); act_push(o, &a); b8(o, 0x1c);
+    push_str(&a, "ButtonID"); act_push(o, &a); b8(o, 0x1c); push_str(&a, "AB"); act_push(o, &a); b8(o, 0x4e);
+    push_str(&a, pt ? "$Escolha o que o velocímetro mostra durante a corrida." : "$Choose what the speedometer shows while you ride.");
     push_str(&a, pt ? "$Velocímetro" : "$Speedometer");
-    push_str(&a, "EnumBar"); push_int(&a, 10); act_push(o, &a); b8(o, 0x42);
+    push_str(&a, "Bar"); push_int(&a, 7); act_push(o, &a); b8(o, 0x42);
     free(a.b);
 }
 static int patch_optscreen(const uint8_t *in, size_t n, int pt, Buf *out) {
@@ -690,9 +703,9 @@ static int patch_optscreen(const uint8_t *in, size_t n, int pt, Buf *out) {
             }
             if (a[i].op == 0x96) {
                 const char *s; size_t q = p + 3, l = push_val(b, q, e, pool, np, &s), q2 = q + l;
-                if (s && !strcmp(s, "OptionInfo") && q2 < e && !open) {   /* começo da lista: antes, a função que aceita ◀ ▶ */
-                    Buf f = {0}, v = {0}; b8(&v, 5); b8(&v, 1); act_push(&f, &v); b8(&f, 0x3e);
-                    func(&body, "SpeedSet", "zLeft", &f); free(f.b); free(v.b);
+                if (s && !strcmp(s, "OptionInfo") && q2 < e && !open) {   /* começo da lista: antes, a função que abre a tela do velocímetro */
+                    static const char GO[] = "FSCommand:LayerGosub\0creatematch";
+                    go_func(&body, "SpeedOpen", GO, sizeof GO);
                     open = 1;
                 }
                 if (b[q] == 4 && q2 + 5 == e && b[q2] == 7 && b[q2 + 1] == 4 && !open && i + 1 < na && a[i + 1].op == 0x66) { b[q2 + 1] = 5; cred++; }
@@ -1293,7 +1306,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v17_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v18_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
@@ -1301,7 +1314,6 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
         if (which == 8) g_names_row = 1;
         if (which == 9) g_create_row = 1;
         if (which == 12) g_event_help = 1;
-        if (which == 13) g_speed_row = 1;
         snprintf(out, n, "%s", dst); return 1;
     }
     FILE *f = fopen(src, "rb"); if (!f) return 0;
@@ -1340,7 +1352,6 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (which == 8) g_names_row = ok;
     if (which == 9) g_create_row = ok;
     if (which == 12) g_event_help = ok;
-    if (which == 13) g_speed_row = ok;
     if (getenv("ATV_GFXLOG")) fprintf(stderr, "[gfx] patch %s -> %s\n", src, ok ? dst : "(falhou)");
     return ok;
 }

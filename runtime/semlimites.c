@@ -103,7 +103,9 @@ void F_4c9310(CPU *c) {
     F_4c9310_gen(c);
     es_open = 0;
 }
-static int cm_open;   /* tela de ajustes abrindo: 1 = a de criar sala, 2 = a do Sem Limites */
+static int cm_open;   /* tela de ajustes abrindo: 1 = a de criar sala, 2 = a do Sem Limites, 3 = a do velocímetro */
+static int sp_scr;    /* a tela de ajustes aberta é a do velocímetro */
+static uint32_t last_scr;   /* tipo da última tela aberta; 0x813d58 = Opções */
 void F_4f9600_gen(CPU *c);
 void F_4f9600(CPU *c) {
     const uint32_t o = c->ecx, st = RD32(o + 0x70), h = (es_open || cm_open) && st != 1 && st != 2 ? RD32(o + 8) : 0;   /* 1 e 2: já aberta */
@@ -119,21 +121,23 @@ void F_4f9600(CPU *c) {
                 if (es_pos == 3) WR32(o + 0x6c, 3);
             }
         }
-        if (mv && cm_open && g_create_row) movie_call(c, mv, cm_open == 2 ? "_root.NoLimits" : "_root.LanOptions", s + 0x90, 0);
+        if (mv && cm_open && g_create_row) movie_call(c, mv, cm_open == 3 ? "_root.SpeedOptions" : cm_open == 2 ? "_root.NoLimits" : "_root.LanOptions", s + 0x90, 0);
         es_open = cm_open = 0;
         *c = keep;
     }
+    if (st != 1 && st != 2) last_scr = RD32(o);
     F_4f9600_gen(c);
-    rt_speed_open(c, o);
 }
 /* a tela de criar sala (F_4d4de0 e F_4d5040, em lan.c), quando é a do Sem Limites */
 int sl_open(CPU *c) {
-    cm_open = fr_on == FR_FREE ? 2 : 1;
+    const uint32_t o = c->ecx, st0 = RD32(o + 0x70);
+    if (st0 != 1 && st0 != 2) sp_scr = last_scr == 0x813d58 && g_create_row;
+    cm_open = sp_scr ? 3 : fr_on == FR_FREE ? 2 : 1;
     if (cm_open == 1) return 0;
-    const uint32_t o = c->ecx;
     F_4f9600(c);   /* os mesmos argumentos: a volta ao jogo é a dela */
     CPU keep = *c; uint32_t mv = movie_of(RD32(o + 8)), s = scratch();
     if (mv) for (int i = 0; i < 3; i++) {
+        if (sp_scr) { rt_speed_row(c, mv, i); continue; }
         val_num(s + 0x90, i); val_num(s + 0xa0, i == 0 ? sl_dur : i == 1 ? !sl_bar : !sl_walk);
         movie_call(c, mv, "SetItemValue", s + 0x90, 2);
     }
@@ -141,10 +145,11 @@ int sl_open(CPU *c) {
     return 1;
 }
 int sl_close(CPU *c) {   /* thiscall(tela + 8, x) */
-    if (fr_on != FR_FREE) return 0;
+    if (fr_on != FR_FREE && !sp_scr) return 0;
     const uint32_t o = c->ecx, x = RD32(c->esp + 4), mv = movie_of(RD32(o + 8)), s = scratch();
     CPU keep = *c;
-    if (mv) {
+    if (sp_scr) { if (mv) rt_speed_save(c, mv); }
+    else if (mv) {
         val_num(s + 0x90, 0); int d = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
         val_num(s + 0x90, 1); int b = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
         val_num(s + 0x90, 2); int w = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);

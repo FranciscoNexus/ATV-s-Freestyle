@@ -994,6 +994,7 @@ public class TouchControls extends ViewGroup {
                 if (variation[i]) mask |= B_LB;
                 if (zone[i] == Z_BRAKE) lt = 255;
                 if (!autoOn && (zone[i] == Z_GAS || zone[i] == Z_NITRO)) rt = 255;
+                if (zone[i] == Z_GAS || zone[i] == Z_NITRO) mask |= 0x10000;   /* o dedo está no acelerador (B_GAS, input_pad.c) */
             }
             if (latchMask != 0 && SystemClock.uptimeMillis() < latchEnd) mask |= latchMask;
             if (autoOn && cur != MENUS && lt == 0) rt = 255;

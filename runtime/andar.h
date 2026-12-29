@@ -6,7 +6,10 @@
    a volta à pista vem antes. Aqui a volta espera (walk_bail). Enquanto isso o quadriciclo segue
    capotando, e a câmera mostra os dois (rt_walk_cam). Quando a animação termina, no mesmo quadro em
    que ele começa a andar, o quadriciclo é posto em pé atrás da câmera (walk_place).
-   Só o acelerador, apertado de novo depois da queda, corta tudo isso: tela da volta, e na pista.
+   Só o acelerador corta tudo isso (apertado de novo depois da queda, ou 2 s sem soltar desde ela):
+   tela da volta, e na pista.
+   Quando a animação de levantar acaba, o jogo larga o boneco e para de chamar 0x540270: daí em
+   diante quem anda com ele é F_5397f0, que o jogo chama em todo quadro.
    Não existe animação de andar: os passos são feitos em cima da pose em pé
    (rt_walk_pose), girando coxa, canela, pé e braços em volta do eixo do quadril, e o
    boneco é levado até o lado do quadriciclo (F_540270). Para subir vale a animação do próprio
@@ -27,6 +30,7 @@ static struct {
     float rg[3], cdt; int seen;          /* o corpo na queda; tempo para a câmera */
     uint32_t clip;                       /* uma animação do piloto, para achar a de subir do mesmo personagem */
     int put; float pp[3], pd[3];         /* pedido: pôr o quadriciclo em pp, virado para pd */
+    float tgas, tlog; int gone, still, freed;   /* acelerador apertado sem soltar desde a queda; para o relato; o jogo já largou o boneco; quadros sem pose; já recolocado no quadriciclo pela tela da volta */
 } walk;
 
 /* ---------- contas ---------- */
@@ -77,9 +81,10 @@ static float walk_amp(float run) { return .38f + .20f * run; }      /* até onde
 static float walk_duty(float run) { return .60f - .12f * run; }     /* parte do ciclo com o pé no chão */
 int rt_walk_on;   /* 1 = o piloto está caído, levantando ou andando */
 static int pose_up, pose_mute;   /* a última pose vista estava em pé; não mexer na próxima */
+static struct { int on; float p[B_MAX][4], q[B_MAX][4]; } stand;   /* a última pose em pé, antes dos passos */
 void rt_walk_pose(uint32_t pose) {
     Fk f;
-    if (pose_mute || !full_pose(pose)) return;
+    if (pose_mute || walk.freed || !full_pose(pose)) return;
     const uint32_t r = RD32(pose + 0x10);
     f.p = RD32(r); f.q = RD32(r + 4);
     fk_all(&f);
@@ -89,6 +94,10 @@ void rt_walk_pose(uint32_t pose) {
     float ax[3] = { hx / n2, 0, hz / n2 };          /* eixo do quadril, da direita para a esquerda */
     walk.face[0] = ax[2]; walk.face[1] = -ax[0];    /* (0,1,0) x eixo = para a frente */
     for (int i = 0; i < 3; i++) walk.root[i] = f.T[B_ROOT][i];
+    if (!walk.busy && walk.k <= 0) {
+        for (int b = 0; b < B_MAX; b++) for (int i = 0; i < 4; i++) { stand.p[b][i] = ldf(f.p + 16 * b + 4 * i); stand.q[b][i] = ldf(f.q + 16 * b + 4 * i); }
+        stand.on = 1;
+    }
     if (walk.k <= 0) return;
     /* ângulo total de cada osso em volta do eixo; positivo leva a ponta para a frente */
     const float k = walk.k, run = walk_run(walk.v), A = walk_amp(run) * k, D = walk_duty(run), lean = -(.05f + .10f * run) * k;
@@ -196,9 +205,14 @@ void F_7228d0(CPU *c) {
         const float at = ldf(E + 8), len = ldf(clip + 4);      /* as de levantar são as únicas compridas nessa hora: 4,5 a 5,2 s */
         if (len > 4 && len < 6 && at > 0 && at < len - .12f) walk.busy = 1;
     }
-    pose_up = 0;
+    pose_up = 0; int n1 = 0;
     F_7228d0_gen(c);
-    if (!n && rt_walk_on) rt_walk_pose(pose);   /* sem lista de ossos (todos, como em pé), o jogo usa 0x72cee0 e não passa por 0x72cd90 */
+    if (rt_walk_on && walk.moved && stand.on && !pose_mute && !pose_up && full_pose(pose)) {   /* a pé, mas o jogo já passou para outra animação: vale a pose em pé guardada */
+        const uint32_t r = RD32(pose + 0x10), p = RD32(r), q = RD32(r + 4);
+        for (int b = 1; b < B_MAX; b++) for (int i = 0; i < 4; i++) { stf(p + 16 * b + 4 * i, stand.p[b][i]); stf(q + 16 * b + 4 * i, stand.q[b][i]); }
+        rt_walk_pose(pose); n1 = 1;
+    }
+    if (!n && !n1 && rt_walk_on) rt_walk_pose(pose);   /* sem lista de ossos (todos, como em pé), o jogo usa 0x72cee0 e não passa por 0x72cd90 */
     if (!mnt.on || pose_mute || mnt.w <= 0 || !full_pose(pose) || (mnt.conv && !pose_up) || llabs((int64_t)clip - mnt.clip) > 16 << 20) return;
     if (mnt.conv) pose_to_bike(pose);
     float P[B_MAX][3]; Qt Q[B_MAX];
@@ -279,6 +293,7 @@ static int walk_place(CPU *c, float d) {
     walk.put = 1;
     return 1;
 }
+int rt_gas_held(void) __attribute__((weak));   /* input_pad.c */
 static float cam_far;   /* a que distância do piloto a câmera está, na horizontal */
 /* a cada quadro do piloto, antes de o jogo decidir (F_4e51e0). 1 = ele já está montado: acabou a queda */
 static int walk_bail(CPU *c, uint32_t in, uint32_t out, uint32_t o, float dt) {
@@ -300,9 +315,14 @@ static int walk_bail(CPU *c, uint32_t in, uint32_t out, uint32_t o, float dt) {
             diag("corrida", "piloto em pé depois de %.1f s; quadriciclo em pé a %.1f m dele; animação de subir: %d", walk.t, hypotf(walk.pp[0] - walk.rg[0], walk.pp[2] - walk.rg[2]), mnt.e + 1);
         } else { walk.st = W_DONE; walk.cut = 1; diag("corrida", "sem lugar plano para o quadriciclo: volta à pista"); }
     }
-    const float gas = ldf(in + 0x94);                                    /* na queda ele costuma estar apertado: vale o aperto seguinte */
-    if (gas < .1f) walk.gas = 1; else if (walk.gas && gas > .3f && walk.st < W_MOUNT && !walk.cut) {
-        walk.cut = 1; walk.st = W_DONE; diag("corrida", "acelerador depois de %.1f s de queda: volta à pista", walk.t);
+    /* o dedo no acelerador da tela ou o gatilho do controle, direto (o valor do jogo, +0x94, não chega
+       nessa hora, e com AUTO ligado estaria sempre apertado). Aperto novo vale na hora; quem
+       caiu acelerando e não soltou, depois de 2 s */
+    const int gas = rt_gas_held ? rt_gas_held() : ldf(in + 0x94) > .3f;
+    if (!gas && !walk.gas) { walk.gas = 1; diag("corrida", "acelerador solto %.1f s depois da queda", walk.t); }
+    walk.tgas = gas ? walk.tgas + dt : 0;
+    if (gas && walk.st < W_MOUNT && !walk.cut && (walk.gas || walk.tgas >= 2)) {
+        walk.cut = 1; walk.st = W_DONE; diag("corrida", "acelerador %s, %.1f s depois da queda: volta à pista", walk.gas ? "apertado" : "sem soltar", walk.t);
     }
     const int skip = RD8(in + 0xa1) != 0;                                /* "Voltar à pista", no menu de pausa */
     if (walk.st < W_MOUNT && (skip || walk.lost || walk.t > (walk.st == W_DOWN ? 25 : 70))) {
@@ -326,22 +346,69 @@ static float turn_to(float ux, float uz, float mx) {   /* gira o piloto até `mx
    boneco+0x4c4c = onde está o corpo; +0x4dc8 > 0 = já está se levantando, com a matriz
    parada. A matriz do quadriciclo fica em +0x1e0. */
 void F_540270_gen(CPU *c);
+static int doll_ran;               /* 0x540270 cuidou do piloto do aparelho neste quadro */
+static uint32_t doll_own;          /* boneco que andou com F_5397f0: é preciso soltá-lo depois */
+static int me_bike(uint32_t bk) { const uint32_t g = rt_race_obj ? RD32(rt_race_obj + 4) : 0; return !g || bk == RD32(RD32(g + 0xbc) + 0x20 + 4 * me_idx(g)); }
+static void walk_step(CPU *c, uint32_t o, uint32_t bk, uint32_t m);
 void F_540270(CPU *c) {
-    const uint32_t o = c->ecx, bk = RD32(c->esp + 4), m = RD32(c->esp + 8) + 0x18, game = rt_race_obj ? RD32(rt_race_obj + 4) : 0;
+    const uint32_t o = c->ecx, bk = RD32(c->esp + 4), m = RD32(c->esp + 8) + 0x18;
     F_540270_gen(c);
-    if (mnt.on && !mnt.conv && RD8(o) && RD32(o + 0x4cc0) && (!game || bk == RD32(RD32(game + 0xbc) + 0x20 + 4 * me_idx(game)))) {
-        for (int i = 0; i < 0x40; i += 4) WR32(m + i, RD32(bk + 0x1e0 + i));   /* acabou de montar, e o jogo ainda não soltou o boneco */
+    if (!(rt_walk_on || mnt.on || doll_own) || !RD32(o + 0x4cc0) || !me_bike(bk)) return;
+    doll_ran = 1;
+    if (mnt.on && !mnt.conv) {
+        if (RD8(o)) for (int i = 0; i < 0x40; i += 4) WR32(m + i, RD32(bk + 0x1e0 + i));   /* acabou de montar, e o jogo ainda não soltou o boneco */
         return;
     }
-    if (!rt_walk_on || walk.st == W_NONE || !RD32(o + 0x4cc0)) return;
-    if (game && bk != RD32(RD32(game + 0xbc) + 0x20 + 4 * me_idx(game))) return;   /* outro piloto */
-    for (int i = 0; i < 4; i++) for (int j = 0; j < 3; j++) bikeM[i][j] = ldf(bk + 0x1e0 + 16 * i + 4 * j);
+    if (!rt_walk_on || walk.freed || walk.st == W_NONE) return;
     float g[3]; for (int i = 0; i < 3; i++) g[i] = ldf(o + 0x4c4c + 4 * i);
     if (isfinite(g[0]) && isfinite(g[1]) && isfinite(g[2]) && fabsf(g[0]) + fabsf(g[2]) > .01f) { if (!walk.gu) memcpy(walk.rg, g, 12); walk.seen = 1; }
-    if (!RD8(o) || !RD16(o + 0x4dc8)) return;
-    walk.gu = 1;
+    if (!walk.gu) {
+        if (!RD8(o) || !RD16(o + 0x4dc8)) return;
+        walk.gu = 1; diag("corrida", "piloto começou a se levantar, %.1f s depois da queda", walk.t);
+    }
+    walk_step(c, o, bk, m);
+}
+/* 0x5397f0 (thiscall(animação do piloto); quadriciclo, saída, dt; ret 0xc): o fim do quadro do
+   piloto, chamado sempre, esteja ele no quadriciclo, caindo ou em pé. +4 = o boneco. Na saída,
+   +0x58 = 1 manda usar a matriz de +0x18; 0, a do quadriciclo. Nenhum dos dois muda
+   sozinho depois que o jogo larga o boneco: por isso o piloto congelava no meio do passo. */
+void F_5397f0_gen(CPU *c);
+void F_5397f0(CPU *c) {
+    const uint32_t o = RD32(c->ecx + 4), bk = RD32(c->esp + 4), out = RD32(c->esp + 8);
+    if ((rt_walk_on || doll_own) && RD32(o + 0x4cc0) && me_bike(bk)) {
+        /* tela da volta: o jogo já pôs o quadriciclo no lugar (+0x27c = 0), e o piloto vai junto */
+        if (rt_walk_on && walk.gu && walk.st == W_DONE && !RD32(bk + 0x27c)) { walk.freed = 1; walk.moved = 0; walk.k = 0; }
+        const int foot = rt_walk_on && !walk.freed;
+        if (foot && walk.gu) {
+            if (!doll_ran) {
+                if (!walk.gone) { walk.gone = 1; diag("corrida", "o jogo largou o boneco %.1f s depois da queda; o app continua com ele (passo %d)", walk.t, walk.st); }
+                walk_step(c, o, bk, out + 0x18);
+                doll_own = o;
+            }
+            if (walk.moved || walk.gone) WR32(out + 0x58, 1);
+        } else if (!foot && doll_own) {   /* montou, ou voltou à pista: solta o boneco, como o jogo faz no fim de 0x540270 */
+            if (!doll_ran && doll_own == o) {
+                const uint32_t ecx = c->ecx, esp = c->esp;
+                c->ecx = o; rt_guest_call(c, 0x53eb80, 0, NULL); c->ecx = ecx; c->esp = esp;
+                WR32(out + 0x138, 0); WR32(out + 0x58, 0);
+                for (int i = 0; i < 0x40; i += 4) WR32(out + 0x18 + i, RD32(bk + 0x1e0 + i));
+                diag("corrida", "piloto de volta ao quadriciclo");
+            }
+            doll_own = 0;
+        }
+        doll_ran = 0;
+    }
+    F_5397f0_gen(c);
+}
+/* um quadro do piloto depois da queda; m = a matriz dele no mundo */
+static void walk_step(CPU *c, uint32_t o, uint32_t bk, uint32_t m) {
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 3; j++) bikeM[i][j] = ldf(bk + 0x1e0 + 16 * i + 4 * j);
     const float dt = walk.dt; walk.dt = 0;      /* pode ser chamada mais de uma vez por quadro */
-    if (dt > 0) { walk.tup = walk.up && !walk.busy ? walk.tup + dt : 0; walk.tot += dt; walk.up = walk.busy = 0; }
+    if (dt > 0) {
+        walk.still = walk.up || walk.busy ? 0 : walk.still + 1;
+        walk.tup = walk.up && !walk.busy ? walk.tup + dt : 0; walk.tot += dt; walk.up = walk.busy = 0;
+        if (walk.still == 60) diag("corrida", "piloto a pé há 60 quadros sem pose em pé (passo %d)", walk.st);
+    }
     if (walk.st == W_DOWN) {
         if (walk.ready || (walk.tup < .15f && walk.tot < 9)) return;
         float fx, fz;
@@ -360,6 +427,7 @@ void F_540270(CPU *c) {
     float to[3]; memcpy(to, walk.bike, 12);
     if (ride) for (int i = 0; i < 3; i++) to[i] = bikeM[3][i] + MNT[e].x * bikeM[0][i] + MNT[e].z * bikeM[2][i];
     const float dx = to[0] - walk.p[0], dz = to[2] - walk.p[2], d = sqrtf(dx * dx + dz * dz);
+    if (walk.st == W_WALK && (walk.tlog -= dt) <= 0) { walk.tlog = 2; diag("corrida", "piloto andando: faltam %.1f m, %.1f m/s, posição %.1f %.1f, %s", d, walk.v, walk.p[0], walk.p[2], ride ? "vai subir" : "sem animação de subir"); }
     if (walk.st == W_WALK && d < (ride ? .12f : 1.1f)) { walk.st = ride ? W_TURN : W_DONE; diag("corrida", "piloto chegou ao quadriciclo depois de %.1f s", walk.t); }
     if (walk.st == W_WALK && dt > 0) {
         /* vira devagar para o quadriciclo; anda quando já está quase de frente */
@@ -399,7 +467,7 @@ void F_540270(CPU *c) {
     for (int i = 0; i < 3; i++) stf(m + 0x30 + 4 * i, walk.p[i] - (i == 1 ? 0 : walk.root[0] * R[0][i] + walk.root[2] * R[2][i]));
     if (walk.st == W_TURN && walk.k <= 0 && left < .2f) {   /* a partir do próximo quadro a pose vem no eixo do quadriciclo */
         for (int i = 0; i < 4; i++) for (int j = 0; j < 3; j++) mnt.M[i][j] = ldf(m + 16 * i + 4 * j);
-        mnt.on = mnt.conv = 1; mnt.t = MNT[e].t0; mnt.w = .01f; walk.st = W_MOUNT;
+        mnt.on = mnt.conv = 1; mnt.t = MNT[e].t0; mnt.w = .01f; walk.st = W_MOUNT; diag("corrida", "piloto subindo no quadriciclo");
     }
 }
 
