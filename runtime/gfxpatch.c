@@ -563,10 +563,10 @@ static void nl_row(Buf *o, const char *title, const char *help, const char *cons
     free(a.b);
 }
 static void no_limits(Buf *o, int pt) {
-    static const char *const BAR[2][2] = { { "$Normal", "$Full" }, { "$Normal", "$Cheio" } };
+    static const char *const BAR[2][2] = { { "$Full", "$Normal" }, { "$Cheio", "$Normal" } };   /* a primeira de cada linha é o padrão */
     const char *dur[10]; char mt[9][12]; static const int M[9] = { 3, 4, 5, 6, 7, 8, 9, 10, 15 };
-    for (int i = 0; i < 9; i++) { snprintf(mt[i], sizeof mt[i], "$%d min", M[i]); dur[i] = mt[i]; }
-    dur[9] = pt ? "$Sem Limites" : "$No Limits";
+    for (int i = 0; i < 9; i++) { snprintf(mt[i], sizeof mt[i], "$%d min", M[i]); dur[i + 1] = mt[i]; }
+    dur[0] = pt ? "$Sem Limites" : "$No Limits";
     Buf f = {0}, a = {0};
     push_str(&a, "zSelect"); act_push(&f, &a); b8(&f, 0x1c); b8(&f, 0x12);       /* if (!zSelect) return false; */
     static const char GO[] = "FSCommand:LayerGosub\0trackselect";
@@ -872,56 +872,65 @@ static int patch_records(const uint8_t *in, size_t n, Buf *out) {
     return 1;
 }
 
-/* Menu principal em português: o item "QA Menu" e a dica dele também ficam fora do
-   dicionário. Na tabela de constantes o texto pode crescer; solto numa ação, tem
-   de caber no mesmo espaço, porque os desvios do código contam bytes. */
-static int main_menu_pt(const uint8_t *in, size_t n, Buf *out) {
-    static const char *const T[][3] = {   /* original, português, português que cabe no original */
-        {"QA Menu", "Menu de testes", "Testes "},
-        {"Go to the QA debug menu", "Abre o menu de testes", "Abre o menu de testes  "},
-    };
+/* Menu principal sem o "QA Menu" (menu dos testadores). Tira a linha dos três
+   conjuntos de opções e acerta quantas linhas a tela mostra ("push 9, AllowQAMenu;
+   add": o 9 vira o número de linhas que sobrou, e a chave fica desligada). Roda
+   depois de patch_main_menu e não depende de a linha da rede local ter saído. */
+static int main_menu_sem_qa(const uint8_t *in, size_t n, Buf *out) {
     int nb = in[8] >> 3; size_t hdr = 8 + (5 + 4 * nb + 7) / 8 + 4;
     bput(out, in, hdr);
-    Tag t = { in, hdr, n }; int hits = 0;
+    Tag t = { in, hdr, n }; int ok = 0;
     while (next_tag(&t)) {
-        int has = 0;
-        if (t.code == 12) for (int i = 0; i < 2; i++) if (memmem(in + t.body, t.len, T[i][0], strlen(T[i][0]) + 1)) has = 1;
-        if (has) {
+        if (t.code == 12 && !ok && memmem(in + t.body, t.len, "$QA Menu", 9)) {
             uint8_t *b = malloc(t.len); memcpy(b, in + t.body, t.len);
-            Act *a; int na = list_actions(b, 0, t.len, &a); Buf body = {0}; size_t end = 0;
-            for (int i = 0; i < na; i++) {
-                size_t p = a[i].off, e = a[i].off + a[i].len; end = e;
-                if (a[i].op == 0x88 && !i && a[i].len >= 5) {
-                    Buf pool = {0}; int cnt = b[p + 3] | b[p + 4] << 8, k = 0, h = 0; size_t q = p + 5;
-                    for (; k < cnt && q < e; k++) {
-                        const char *s = (const char *)b + q; size_t l = strnlen(s, e - q), pre = l && *s == '$';
-                        if (q + l >= e) break;
-                        int r = -1;
-                        for (int j = 0; j < 2; j++) if (!strcmp(s + pre, T[j][0])) r = j;
-                        if (r >= 0) { bput(&pool, "$", pre); bput(&pool, T[r][1], strlen(T[r][1]) + 1); h++; } else bput(&pool, s, l + 1);
-                        q += l + 1;
-                    }
-                    if (k == cnt && q == e && h && pool.n < 65000) {
-                        b8(&body, 0x88); b16(&body, pool.n + 2); b16(&body, cnt); bput(&body, pool.b, pool.n);
-                        hits += h; free(pool.b); continue;
-                    }
-                    free(pool.b);
-                } else if (a[i].op == 0x96) {
-                    for (int j = 0; j < 2; j++) {
-                        uint8_t *q = memmem(b + p, e - p, T[j][0], strlen(T[j][0]) + 1);
-                        if (q && q > b + p + 3 && (q[-1] == 0 || q[-1] == '$')) { memcpy(q, T[j][2], strlen(T[j][0])); hits++; }
-                    }
+            Act *a; int na = list_actions(b, 0, t.len, &a), qa = -1, chave = -1;
+            uint8_t *keep = malloc(na + 1); memset(keep, 1, na + 1);
+            if (na && a[0].op == 0x88) {
+                size_t q = 5, e = a[0].len; int c = b[3] | b[4] << 8;
+                for (int k = 0; k < c && q < e; k++) {
+                    const char *s = (const char *)b + q;
+                    if (!strcmp(s, "$QA Menu")) qa = k;
+                    if (!strcmp(s, "AllowQAMenu")) chave = k;
+                    q += strlen(s) + 1;
                 }
-                bput(&body, b + p, e - p);
             }
-            if (end < t.len) bput(&body, b + end, t.len - end);
-            btag(out, 12, &body); free(body.b); free(a); free(b); continue;
+            int itens = 0, tirou = 0, linhas = 0, conjuntos = 0, telas = 0, desl = 0;
+            for (int i = 0; i + 1 < na && qa >= 0 && chave >= 0; i++) {
+                uint8_t *p = b + a[i].off;
+                if (a[i].op != 0x96) continue;
+                if (a[i + 1].op == 0x42 && a[i].len == 14 && p[3] == 8 && p[5] == 8 && p[7] == 8 && p[9] == 7) {
+                    itens++;                                         /* dica, nome, "Bar", 7; initArray */
+                    if (p[6] != qa) continue;
+                    /* a linha começa no "push" depois do initArray anterior; na
+                       primeira de cada conjunto esse push traz também o nome do
+                       conjunto ("OptionSet0"), que tem de ficar */
+                    int j = i; while (j > 0 && a[j - 1].op != 0x42 && a[j - 1].op != 0x3c && a[j - 1].op != 0x1d) j--;
+                    uint8_t *f = b + a[j].off;
+                    if (a[j].op != 0x96 || f[3] != 8) { itens = -999; break; }
+                    f[1] = 2; f[2] = 0; a[j].len = 5;
+                    for (int k = j + 1; k <= i + 1; k++) keep[k] = 0;
+                    itens--; tirou++;
+                } else if (a[i + 1].op == 0x42 && a[i].len == 8 && p[3] == 7 && itens > 1) {
+                    if (linhas && linhas != itens) { linhas = -1; break; }
+                    linhas = itens; itens = 0; conjuntos++;
+                    p[4] = linhas; p[5] = p[6] = p[7] = 0;
+                } else if (a[i].len == 10 && p[3] == 7 && p[8] == 8 && p[9] == chave && p[4] == 9) { p[4] = linhas; telas++; }
+                else if (a[i].len == 14 && p[3] == 8 && p[4] == chave && p[5] == 6) { memset(p + 6, 0, 8); desl++; }
+            }
+            if (tirou == 3 && conjuntos == 3 && telas == 3 && desl == 1 && linhas > 0) {
+                Buf body = {0}; size_t end = 0;
+                for (int i = 0; i < na; i++) if (keep[i]) bput(&body, b + a[i].off, a[i].len);
+                if (na) { end = a[na - 1].off + a[na - 1].len; if (end < t.len) bput(&body, b + end, t.len - end); }
+                btag(out, 12, &body); free(body.b); ok = linhas;
+            }
+            free(keep); free(a); free(b);
+            if (ok) continue;
         }
         bput(out, in + t.hdr, t.pos - t.hdr);
         if (!t.code) break;
     }
-    if (hits) { uint32_t L = out->n; memcpy(out->b + 4, &L, 4); }
-    return hits;
+    if (ok) { uint32_t L = out->n; memcpy(out->b + 4, &L, 4); }
+    return ok;
 }
 
 /* QA_Menu.gfx: os textos do menu de testes ficam na tabela de constantes do
@@ -1278,7 +1287,7 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     }
     char dst[4096];
     snprintf(dst, sizeof dst, "%s/gfxcache", cache_dir); mkdir(dst, 0755);
-    snprintf(dst, sizeof dst, "%s/gfxcache/v15_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
+    snprintf(dst, sizeof dst, "%s/gfxcache/v16_%d%s_%s%s", cache_dir, which, (which == 2 || which == 8 || which == 9 || which == 13) && pt ? "pt" : "", tag, base);
     struct stat ss, sd;
     if (stat(src, &ss)) return 0;
     if (!stat(dst, &sd) && sd.st_mtime >= ss.st_mtime && sd.st_size > 0) {
@@ -1296,10 +1305,10 @@ int rt_gfx_patch(const char *src, const char *cache_dir, int style, char *out, s
     if (got == (size_t)ss.st_size && which == 1) ok = patch_prompt_bar(in, got, &o);
     if (got == (size_t)ss.st_size && which == 2) {
         ok = patch_main_menu(in, got, pt, &o);
-        if (ok && pt) {
-            Buf q = {0}; int h = main_menu_pt(o.b, o.n, &q);
-            diag("textos", "menu principal: %d textos do menu de testes trocados", h);
-            if (h) { free(o.b); o = q; } else free(q.b);
+        if (ok) {
+            Buf q = {0}; int h = main_menu_sem_qa(o.b, o.n, &q);
+            if (h) { free(o.b); o = q; diag("menu", "QA Menu fora do menu principal: %d linhas", h); }
+            else { free(q.b); diag("menu", "QA Menu: não achei a linha no menu principal"); }
         }
     }
     if (got == (size_t)ss.st_size && which == 3) ok = patch_dict(in, got, &o);

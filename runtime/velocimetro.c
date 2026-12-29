@@ -25,7 +25,7 @@ static void speed_file(int save) {
     if (!d) return;
     snprintf(f, sizeof f, "%s/velocimetro.txt", d);
     FILE *h = fopen(f, save ? "w" : "r"); if (!h) return;
-    if (save) fprintf(h, "%d\n", on); else if (fscanf(h, "%d", &v) == 1) on = v != 0;
+    if (save) fprintf(h, "%d\n", on ? 1 : 2); else if (fscanf(h, "%d", &v) == 1) on = v != 2;   /* o 0 do teste 4 foi gravado sem o jogador pedir */
     fclose(h);
 }
 
@@ -71,7 +71,7 @@ int rt_speed_read(float o[4]) {
     static int last = -1, n; static double t0;
     double t = mono();
     int why = !on ? 1 : special ? 2 : since > 3 || t - hud_t > 0.6 ? 3 : 0;
-    if (n < 400 && (why != last || !why && t - t0 > 10)) {   /* cada vez que some ou volta, e uma amostra a cada 10 s */
+    if (n < 400 && (why != last || (!why && t - t0 > 10))) {   /* cada vez que some ou volta, e uma amostra a cada 10 s */
         static const char *const W[] = { "na tela", "desligado em Opções", "escondido: manobra especial", "escondido: o jogo não desenha o HUD" };
         n++; last = why; t0 = t;
         diag("estado", "velocímetro %s; %.0f km/h, marcha %d, %.0f rpm", W[why], v_speed * 3.6f, v_gear, v_rpm);

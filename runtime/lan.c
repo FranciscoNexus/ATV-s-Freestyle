@@ -259,6 +259,7 @@ static void names_choose(int on) {
     names_file(1);
     diag("sala", "mostrar nomes na corrida: %s", on ? "ligado" : "desligado");
 }
+static void names_got(double v) { if (v == 0 || v == 1) names_choose(v == 1); }   /* o que a tela respondeu */
 void F_4d9530_gen(CPU *c);
 void F_4d9530(CPU *c) {
     uint32_t o = c->ecx;
@@ -274,7 +275,7 @@ void F_4d96a0(CPU *c) {
     uint32_t o = c->ecx, row = RD32(c->esp + 16);
     if (!RD32(c->esp + 8) && row >= 0x10000 && atoi((const char *)M + row) == NAMES_ROW) {
         uint32_t h = RD32(o + 0x10), mv = h ? RD32(h + 4) : 0, s = scratch();
-        if (mv) { val_num(s + 0x90, NAMES_ROW); names_choose(movie_call(c, mv, "GetItemValue", s + 0x90, 1) != 0); }
+        if (mv) { val_num(s + 0x90, NAMES_ROW); names_got(movie_call(c, mv, "GetItemValue", s + 0x90, 1)); }
         c->esp += 4 + 0x10; return;
     }
     F_4d96a0_gen(c);
@@ -300,7 +301,7 @@ void F_4d5040_gen(CPU *c);
 void F_4d5040(CPU *c) {
     if (sl_close(c)) return;
     CPU keep = *c; uint32_t h = RD32(c->ecx + 8), mv = h ? RD32(h + 4) : 0, s = scratch();
-    if (mv && g_create_row) { val_num(s + 0x90, CREATE_ROW); names_choose(movie_call(c, mv, "GetItemValue", s + 0x90, 1) != 0); }
+    if (mv && g_create_row) { val_num(s + 0x90, CREATE_ROW); names_got(movie_call(c, mv, "GetItemValue", s + 0x90, 1)); }
     *c = keep;
     F_4d5040_gen(c);
 }

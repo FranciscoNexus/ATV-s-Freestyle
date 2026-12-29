@@ -37,8 +37,9 @@ static void stf(uint32_t a, float f) { memcpy(M + a, &f, 4); }
 
 enum { FR_NO, FR_FREE, FR_TRIAL };   /* FR_FREE = Sem Limites */
 static int fr_on, fr_menu;           /* escolhido no menu; dentro do comando do menu */
-static const int MINUTES[10] = { 3, 4, 5, 6, 7, 8, 9, 10, 15, 0 };   /* 0 = sem limite */
-static int sl_dur = 7, sl_bar, sl_walk;   /* escolhas da tela: posição em MINUTES; 1 = barra cheia; 1 = sem restauração automática */
+static const int MINUTES[10] = { 0, 3, 4, 5, 6, 7, 8, 9, 10, 15 };   /* 0 = sem limite */
+static int sl_dur, sl_bar = 1, sl_walk;   /* escolhas da tela: posição em MINUTES; 1 = barra cheia; 1 = sem restauração automática.
+   As duas primeiras voltam ao padrão (sem limite, barra cheia) a cada entrada no modo; só a última fica guardada. */
 
 static int fr_event(void) { return fr_on && RD32(FR_G) == 2 && !RD32(FR_G + 0x80); }
 static int sl(void) { return fr_on == FR_FREE && fr_event(); }
@@ -49,7 +50,7 @@ static void sl_file(int save) {
     snprintf(f, sizeof f, "%s/sem-limites.txt", d);
     FILE *h = fopen(f, save ? "w" : "r"); int w = 0; if (!h) return;
     if (save) fprintf(h, "%d %d %d\n", sl_dur, sl_bar, sl_walk);
-    else if (fscanf(h, "%d %d %d", &a, &b, &w) >= 2) { if (a >= 0 && a < 10) sl_dur = a; sl_bar = b != 0; sl_walk = w != 0; }
+    else if (fscanf(h, "%d %d %d", &a, &b, &w) == 3) sl_walk = w != 0;
     fclose(h);
 }
 static uint32_t text_mem(int k, const char *s) {   /* textos passados ao jogo: 4 de 128 bytes */
@@ -72,7 +73,7 @@ void F_4ca730(CPU *c) {   /* thiscall(?, comando, ?, argumento) do menu principa
     fr_on = !strcmp((const char *)M + arg, "FreerideMode") ? FR_FREE : FR_NO;
     if (!fr_on) { F_4ca730_gen(c); return; }
     WR32(E + 16, 0x82ce08);   /* "SinglePlayer" */
-    fr_menu = 1;
+    fr_menu = 1; sl_dur = 0; sl_bar = 1;
     F_4ca730_gen(c);
     fr_menu = 0;
     WR32(FR_G, 2); WR32(FR_G + 4, 0); WR32(FR_G + 0x84, 2); WR32(FR_G + 0x88, 1);
@@ -101,6 +102,11 @@ void F_4f9f30(CPU *c) {   /* thiscall(tela): abre uma tela do menu, ou volta a e
 static int es_open, es_pos;
 void F_4c9310_gen(CPU *c);
 void F_4c9310(CPU *c) {
+    const uint32_t st = RD32(c->ecx + 0x70);
+    if (fr_on == FR_TRIAL && st != 1 && st != 2) {   /* voltou das pistas pelo B: o jogo reabre a tela sem passar por F_4f9f30 */
+        fr_on = FR_NO; WR32(FR_G, 0); WR32(FR_G + 0x80, 2);
+        diag("estado", "volta ao Treino, com o cartão do Freeride");
+    }
     es_open = 1; es_pos = (int)RD32(c->ecx + 0x6c);
     F_4c9310_gen(c);
     es_open = 0;
@@ -137,7 +143,7 @@ int sl_open(CPU *c) {
     F_4f9600(c);   /* os mesmos argumentos: a volta ao jogo é a dela */
     CPU keep = *c; uint32_t mv = movie_of(RD32(o + 8)), s = scratch();
     if (mv) for (int i = 0; i < 3; i++) {
-        val_num(s + 0x90, i); val_num(s + 0xa0, i == 0 ? sl_dur : i == 1 ? sl_bar : sl_walk);
+        val_num(s + 0x90, i); val_num(s + 0xa0, i == 0 ? sl_dur : i == 1 ? !sl_bar : sl_walk);
         movie_call(c, mv, "SetItemValue", s + 0x90, 2);
     }
     *c = keep;
@@ -152,7 +158,8 @@ int sl_close(CPU *c) {   /* thiscall(tela + 8, x) */
         val_num(s + 0x90, 1); int b = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
         val_num(s + 0x90, 2); int w = (int)movie_call(c, mv, "GetItemValue", s + 0x90, 1);
         if (d >= 0 && d < 10) sl_dur = d;
-        sl_bar = b == 1; sl_walk = w == 1;
+        if (b == 0 || b == 1) sl_bar = !b;   /* 0 = Cheio, 1 = Normal */
+        if (w == 0 || w == 1) sl_walk = w;
         sl_file(1);
         diag("estado", "Sem Limites: %d min (0 = sem limite), barra de adrenalina %s, restauração automática %s", MINUTES[sl_dur], sl_bar ? "cheia" : "normal", sl_walk ? "não" : "sim");
     }
