@@ -3,5 +3,5 @@
     <string name="trocar_pasta">Game folder</string>
     <string name="trocar_save">Save folder</string>
     <string name="trocar_logs">Logs folder</string>
-    <string name="trocar_efeitos">Effects folder</string>
+    <string name="trocar_efeitos">Drivers and Effects</string>
 </resources>

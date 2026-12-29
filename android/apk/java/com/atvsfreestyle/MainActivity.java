@@ -104,9 +104,9 @@ public class MainActivity extends SDLActivity {
                 android.system.Os.setenv("ATV_DRIVER_DIR", new File(Drivers.root(this), drv.id).getAbsolutePath(), true);
                 android.system.Os.setenv("ATV_DRIVER_NAME", drv.lib, true);
                 android.system.Os.setenv("ATV_DRIVER_LABEL", Drivers.label(drv), true);
-                android.system.Os.setenv("ATV_DRIVER_OKFILE", Drivers.okFile(this).getAbsolutePath(), true);
-                Drivers.markTry(this, drv);
             } else { android.system.Os.unsetenv("ATV_DRIVER_DIR"); android.system.Os.unsetenv("ATV_DRIVER_NAME"); }
+            android.system.Os.setenv("ATV_DRIVER_OKFILE", Drivers.okFile(this).getAbsolutePath(), true);
+            Drivers.markTry(this, drv);
             android.system.Os.setenv("ATV_PAD_STYLE", padStyleEffective(), true);
             int tier = Hardware.tier(this, prefs);
             android.system.Os.setenv("ATV_DEF_TIER", Integer.toString(tier), true);
@@ -290,10 +290,7 @@ public class MainActivity extends SDLActivity {
     /* ---------- Extras (0.43) ---------- */
     static final String REPO = "https://github.com/FranciscoNexus/ATV-s-Freestyle";
     private void toast(String t) { android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_LONG).show(); }
-    private void openUrl(String u) {
-        try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-        catch (Exception e) { toast(Lang.s("Não achei um navegador para abrir a página", "Could not find a browser to open the page")); }
-    }
+    private void openUrl(String u) { Relatorio.openUrl(this, u); }
     private void extraAction(String what) {
         jlog("menu: extras " + what);
         if (what.equals("update")) {
@@ -305,16 +302,7 @@ public class MainActivity extends SDLActivity {
                 else toast(Lang.s("Não deu para procurar agora. Confira a internet e tente de novo.", "Could not check right now. Check your internet connection and try again."));
             });
         } else if (what.equals("bug")) {
-            String zip = zipLogs();
-            String body = Lang.s("**O que aconteceu:**\n\n\n**Como repetir:**\n\n\n---\n", "**What happened:**\n\n\n**How to reproduce it:**\n\n\n---\n")
-                + Lang.s("Versão: ", "Version: ") + Updater.installedVersion(this) + Lang.s("\nAparelho: ", "\nDevice: ") + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                + "\nAndroid: " + android.os.Build.VERSION.RELEASE + "\n\n"
-                + (zip != null ? Lang.s("Logs: anexe o arquivo **", "Logs: attach the file **") + zip + Lang.s("** (pasta Download do celular) arrastando ou tocando em \"Paste, drop, or click to add files\".", "** (in your phone's Download folder) by dragging it or tapping \"Paste, drop, or click to add files\".") : Lang.s("Logs: anexe os arquivos da pasta Logs do app.", "Logs: attach the files from the app Logs folder."));
-            try {
-                openUrl(REPO + "/issues/new?title=" + java.net.URLEncoder.encode(Lang.s("Problema: ", "Problem: "), "UTF-8")
-                    + "&body=" + java.net.URLEncoder.encode(body, "UTF-8"));
-            } catch (Exception e) { openUrl(REPO + "/issues/new"); }
-            if (zip != null) toast(Lang.s("Logs juntados em Download/", "Logs packed into Download/") + zip + Lang.s(" para anexar", ", ready to attach"));
+            Relatorio.report(this);
         } else if (what.equals("credits")) {
             openUrl(REPO + "#readme");
         } else if (what.equals("driver_import")) {
@@ -327,31 +315,6 @@ public class MainActivity extends SDLActivity {
         super.onActivityResult(req, res, data);
         if (req == REQ_DRIVER && res == RESULT_OK && data != null && data.getData() != null)
             LauncherActivity.importDriver(this, data.getData(), () -> { if (side != null) side.refresh(); toast(Lang.s("Driver importado. Ele vale quando o jogo reabrir", "Driver imported. It applies when the game reopens")); });
-    }
-    /* junta a pasta Logs (atual e anteriores) num .zip em Download */
-    private String zipLogs() {
-        try {
-            File logs = LauncherActivity.logsDir(this);
-            String name = "ATVsFreestyle-logs-" + new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm", java.util.Locale.ROOT).format(new java.util.Date()) + ".zip";
-            File out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name);
-            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
-                addZip(z, logs, "");
-            }
-            return name;
-        } catch (Throwable e) { jlog("logs: zip falhou " + e); return null; }
-    }
-    private static void addZip(java.util.zip.ZipOutputStream z, File dir, String pre) throws java.io.IOException {
-        File[] fs = dir.listFiles();
-        if (fs == null) return;
-        for (File f : fs) {
-            if (f.isDirectory()) { addZip(z, f, pre + f.getName() + "/"); continue; }
-            z.putNextEntry(new java.util.zip.ZipEntry(pre + f.getName()));
-            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
-                byte[] b = new byte[65536]; int n;
-                while ((n = in.read(b)) > 0) z.write(b, 0, n);
-            }
-            z.closeEntry();
-        }
     }
 
     private void optionChanged(String key) {
@@ -1014,12 +977,18 @@ public class MainActivity extends SDLActivity {
     private boolean updating;
     private void quit() {
         jlog("saindo: removendo da lista de recentes");
+        Drivers.clearTry(this);
         /* 0.43: atualização baixada em segundo plano instala ao sair do jogo */
         boolean upd = false;
         try { upd = Updater.ready(this) != null && Updater.install(this, false); } catch (Throwable e) { }
         updating = upd;
         try { finishAndRemoveTask(); } catch (Throwable e) { }
         ui.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), upd ? 2500 : 400);
+    }
+    @Override
+    protected void onPause() {
+        Drivers.left(this);
+        super.onPause();
     }
     /* App fechado pela lista de recentes: o SDL encerraria o processo com as
        threads do jogo ainda rodando, e elas usavam travas já destruídas (sinal 6

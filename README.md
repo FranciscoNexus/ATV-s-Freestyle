@@ -1,5 +1,7 @@
 # ATV's Freestyle
 
+![Cover art: a rider on a red ATV throwing up dirt, with a large helmet and the PURE logo behind](docs/img/gallery/25-cover.jpg)
+
 **Native ARM64 Android port of the game PURE (PC, 2008), made through static
 recompilation.** The ATV racing game runs directly on your phone's processor, with
 no emulator, and adds touch controls, its own menu, a photo mode, Freeride in the
@@ -488,6 +490,11 @@ needed. The files must be exactly these (SHA-256):
 When you choose the game folder, the app checks these four files. If any of them is
 missing or different, it warns you and lets you choose another folder or continue
 anyway.
+
+While recompiling, the app also checks the contents of the seven rider animation
+files used on the loading screen (`rider_01` to `rider_07`). If any of them was
+altered, it warns you that the game may close while loading an event. You can still
+continue.
 
 The app needs the **installed folder** (the one with `Pure.exe` and the `Data`
 folder). An ISO or the installation DVD does not work directly: they contain the

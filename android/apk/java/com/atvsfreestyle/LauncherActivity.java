@@ -24,6 +24,8 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /* Tela de entrada. Na primeira abertura, a escolha do idioma e um passo a passo:
      1. permissão de acesso aos arquivos
@@ -34,14 +36,16 @@ import java.io.InputStream;
      4. pasta do jogo (a que tem o Pure.exe)
      5. preparação, com dicas na tela
    Depois disso abre o jogo direto. Os atalhos do ícone (tocar e segurar)
-   refazem um passo só: trocar pasta do jogo, do save, dos logs ou dos efeitos. */
+   refazem um passo só: trocar pasta do jogo, do save ou dos logs, e a tela Drivers e Efeitos. */
 public class LauncherActivity extends Activity {
     static final String PREFS = "atv", KEY_DIR = "pasta_jogo", KEY_SAVE = "pasta_save", KEY_LOGS = "pasta_logs",
                         KEY_SETUP = "passo_a_passo_feito";
     static final int REQ_GAME = 1, REQ_SAVE = 2, REQ_LOGS = 3, REQ_FX = 4, REQ_DRV = 5;
     static final int ST_PERM = 0, ST_LOGS = 1, ST_SAVE = 2, ST_PERF = 3, ST_GAME = 4, ST_PREP = 5, ST_TRAD = 6, ST_DUB = 7, N_STEPS = 7,
-                     ST_FX = 8,   /* só a pasta de efeitos, pelo atalho do ícone */
-                     ST_LANG = 9; /* idioma do app, antes de tudo, só numa instalação nova */
+                     ST_FX = 8,   /* Drivers e Efeitos, pelo atalho do ícone */
+                     ST_LANG = 9, /* idioma do app, antes de tudo, só numa instalação nova */
+                     ST_OLD = 10,   /* o driver do sistema só tem Vulkan antigo */
+                     ST_CRASH = 11; /* o jogo fechou logo ao abrir na última vez */
 
     private SharedPreferences prefs;
     private int step = -1;
@@ -158,7 +162,7 @@ public class LauncherActivity extends Activity {
         getWindowManager().getDefaultDisplay().getRealSize(sz);
         scrW = Math.max(sz.x, sz.y); scrH = Math.min(sz.x, sz.y);
         /* idioma e armazenamento usam as imagens dos passos 4 e 7, longe delas, para não repetir em sequência */
-        int k = Math.max(1, Math.min(N_STEPS, s == ST_LANG ? ST_GAME : s == ST_PERM ? ST_DUB : s == ST_FX ? ST_PERF : s));
+        int k = Math.max(1, Math.min(N_STEPS, s == ST_LANG ? ST_GAME : s == ST_PERM ? ST_DUB : s == ST_FX ? ST_PERF : s > ST_LANG ? ST_SAVE : s));
         boolean artRight = (k % 2) == 1;
         android.graphics.drawable.Drawable d = getResources().getDrawable(getResources().getIdentifier("wz" + k, "drawable", getPackageName()), null);
         float sc = Math.min(scrW / 2712f, scrH / 1220f);
@@ -391,20 +395,22 @@ public class LauncherActivity extends Activity {
         box.addView(row, lp);
     }
     private static String hold() { return Lang.s("Para trocar esta pasta depois, toque e segure no ícone do jogo.", "To change this folder later, touch and hold the game icon."); }
-    private String stepLabel(int s) { return single || s == ST_PERM || s == ST_LANG ? "" : Lang.s("Passo ", "Step ") + s + Lang.s(" de ", " of ") + lastStep(); }
+    private String stepLabel(int s) { return single || s == ST_PERM || s > ST_DUB ? "" : Lang.s("Passo ", "Step ") + s + Lang.s(" de ", " of ") + lastStep(); }
     /* em inglês o jogo fica no original: sem os passos de tradução e dublagem */
     private static int lastStep() { return Lang.en ? ST_PREP : ST_DUB; }
 
     private void show(int s) {
         step = s;
+        if (s != ST_PREP) lost = null;
         walking = !single && s >= ST_LOGS && s <= ST_DUB;
         layoutFor(s);
         /* o texto diminui só o necessário para caber entre o cabeçalho e o rodapé */
         for (fs = 1; ; fs -= 0.04f) {
             box.removeAllViews();
+            box.setGravity(Gravity.CENTER);
             build(s);
             box.measure(View.MeasureSpec.makeMeasureSpec(Math.round(scrW * 0.42f), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            if (s == ST_PREP || box.getMeasuredHeight() <= BODY_H * u || fs < 0.65f) break;
+            if (s == ST_PREP && lost == null || box.getMeasuredHeight() <= BODY_H * u || fs < 0.65f) break;
         }
         col.post(() -> col.scrollTo(0, 0));
     }
@@ -450,14 +456,19 @@ public class LauncherActivity extends Activity {
             break;
         }
         case ST_FX:
-            header(Lang.s("Pasta de efeitos", "Effects folder"));
-            fxPart();
+            driversScreen();
+            break;
+        case ST_OLD:
+            oldDriver();
+            break;
+        case ST_CRASH:
+            crashed();
             break;
         case ST_PERF:
             perfStep();
             break;
         case ST_PREP:
-            prepare();
+            if (lost != null) blocked(); else prepare();
             break;
         case ST_TRAD:   /* este e o próximo passo só existem em português */
             question("Tradução", "Deseja traduzir todos os textos do jogo para português do Brasil?",
@@ -543,6 +554,259 @@ public class LauncherActivity extends Activity {
         } else plus(v -> pick(REQ_FX));
         footer(single ? Lang.s("Concluir", "Done") : Lang.s("Próximo passo", "Next step"), true, v -> next());
     }
+    /* ---------- Drivers e Efeitos (atalho do ícone e avisos de driver) ---------- */
+    private void driversScreen() {
+        header(Lang.s("Drivers e Efeitos", "Drivers and Effects"));
+        text(Lang.s("Se o jogo não abrir ou tiver falhas na imagem, teste outro driver.", "If the game does not open or has glitches, try another driver."), 13, C_GRAY, false);
+        Drivers.Info on = Drivers.active(this);
+        driverRow(Lang.s("Driver do sistema", "System driver"), Lang.s("O que vem no celular", "The one that comes with the phone"), on == null, () -> useDriver(null), null);
+        for (Drivers.Info d : Drivers.list(this)) {
+            boolean me = on != null && on.id.equals(d.id);
+            driverRow(d.name == null || d.name.isEmpty() ? d.lib : d.name, (d.version == null ? "" : d.version.trim()) + (me ? Lang.s("  ·  em uso", "  ·  in use") : ""), me, () -> useDriver(d.id),
+                () -> { if (me) changed = true; Drivers.remove(this, d.id); show(step); });
+        }
+        plus(v -> pickDriver(this, REQ_DRV));
+        text(Lang.s("Importar driver (.zip)", "Import driver (.zip)"), 12, C_GRAY, false);
+        gap(4);
+        text(Lang.s("Pasta de efeitos", "Effects folder"), 15, Color.WHITE, true);
+        File fx = Drivers.fxDir(this);
+        if (fx == null) text(Lang.s("Guarda os efeitos visuais já montados, para o jogo engasgar menos.", "Keeps the visual effects already built, so the game stutters less."), 12, C_GRAY, false);
+        if (fx != null) removableRow(fx.getAbsolutePath(), () -> { Mover.unlinkFx(this, prefs); changed = true; show(step); });
+        linkRow(fx != null ? Lang.s("Trocar pasta de efeitos", "Change effects folder") : Lang.s("Escolher pasta de efeitos", "Choose effects folder"), v -> pick(REQ_FX));
+        footer(Lang.s("Concluir", "Done"), true, v -> next());
+    }
+    private void useDriver(String id) {
+        Drivers.Info on = Drivers.active(this);
+        if (id == null ? on == null : on != null && id.equals(on.id)) return;
+        Drivers.setActive(this, id);
+        changed = true;
+        show(step);
+    }
+    /* driver com bolinha de escolha; onRemove null = sem o X */
+    private void driverRow(String label, String sub, boolean on, Runnable pick, Runnable onRemove) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(9 * dp); g.setColor(on ? Color.rgb(20, 38, 54) : Color.rgb(24, 27, 34)); g.setStroke(Math.max(1, Math.round((on ? 5 : 3) * u)), on ? C_BLUE : Color.rgb(60, 66, 80));
+        row.setBackground(g);
+        row.setPadding(Math.round(30 * u), Math.round(12 * u * fs), Math.round(16 * u), Math.round(12 * u * fs));
+        View dot = new View(this) {
+            final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                float r = getWidth() / 2f;
+                p.setColor(on ? C_BLUE : Color.rgb(130, 136, 148));
+                p.setStyle(android.graphics.Paint.Style.STROKE); p.setStrokeWidth(r * 0.2f);
+                c.drawCircle(r, r, r * 0.86f, p);
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                if (on) c.drawCircle(r, r, r * 0.5f, p);
+            }
+        };
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(Math.round(48 * u), Math.round(48 * u));
+        dl.rightMargin = Math.round(28 * u);
+        row.addView(dot, dl);
+        LinearLayout tx = new LinearLayout(this);
+        tx.setOrientation(LinearLayout.VERTICAL);
+        TextView a = text(tx, label, 13, Color.rgb(235, 238, 245), false);
+        a.setGravity(Gravity.START); a.setPadding(0, 0, 0, 0); a.setSingleLine(true); a.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (!sub.isEmpty()) { TextView b = text(tx, sub, 10, C_GRAY, false); b.setGravity(Gravity.START); b.setPadding(0, 0, 0, 0); }
+        row.addView(tx, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (onRemove != null) removeX(row, onRemove);
+        row.setClickable(true); row.setFocusable(true);
+        row.setContentDescription(label);
+        row.setOnClickListener(v -> pick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = lp.rightMargin = Math.round(24 * u); lp.topMargin = Math.round(14 * u * fs);
+        box.addView(row, lp);
+    }
+    /* ação em azul, sem fundo de botão */
+    private void linkRow(String s, View.OnClickListener l) {
+        TextView t = text("+  " + s, 14, C_BLUE, true);
+        t.setPadding(0, Math.round(16 * u * fs), 0, Math.round(16 * u * fs));
+        t.setClickable(true); t.setFocusable(true);
+        t.setOnClickListener(l);
+    }
+
+    /* ---------- avisos: o driver ou a pasta do jogo podem impedir o jogo de abrir ---------- */
+    private static final int C_WARN = Color.rgb(255, 214, 90), C_RED = Color.rgb(255, 138, 128);
+    private boolean tryOld;   /* "Tentar assim mesmo" vale para esta abertura */
+    /* triângulo amarelo com "!" */
+    private View warnSign() {
+        return new View(this) {
+            final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                float h = getHeight(), m = h * 0.09f, cx = getWidth() / 2f, hw = h * 0.53f;
+                android.graphics.Path t = new android.graphics.Path();
+                t.moveTo(cx, m); t.lineTo(cx + hw - m, h - m); t.lineTo(cx - hw + m, h - m); t.close();
+                p.setColor(Color.rgb(255, 202, 40));
+                p.setStyle(android.graphics.Paint.Style.FILL_AND_STROKE); p.setStrokeWidth(m * 1.7f); p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                c.drawPath(t, p);
+                p.setStyle(android.graphics.Paint.Style.FILL); p.setColor(Color.rgb(33, 28, 10));
+                c.drawRoundRect(cx - h * 0.052f, h * 0.34f, cx + h * 0.052f, h * 0.68f, h * 0.05f, h * 0.05f, p);
+                c.drawCircle(cx, h * 0.79f, h * 0.06f, p);
+            }
+        };
+    }
+    private void warnSign(LinearLayout into, int size) {
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(Math.round(size * 1.15f * u * fs), Math.round(size * u * fs));
+        l.gravity = Gravity.CENTER_HORIZONTAL; l.topMargin = Math.round(14 * u); l.bottomMargin = Math.round(12 * u);
+        into.addView(warnSign(), l);
+    }
+    private String gpu() { Hardware.tier(this, prefs); return prefs.getString("gpu", "").replace("(TM) ", ""); }
+    /* os drivers em .zip (Turnip) e o libadrenotools só servem para placas Adreno */
+    private boolean adreno() { return gpu().toLowerCase(java.util.Locale.ROOT).contains("adreno"); }
+    private void openDrivers() {
+        Drivers.clearTry(this);
+        single = true;
+        setIntent(new Intent("com.atvsfreestyle.TROCAR_EFEITOS"));
+        show(ST_FX);
+    }
+    private void oldDriver() {
+        String gpu = gpu().isEmpty() ? "" : " (" + gpu() + ")", vk = Drivers.vulkanText(Drivers.systemVulkan(this));
+        View.OnClickListener go = v -> { tryOld = true; Drivers.clearTry(this); startGame(); };
+        if (!adreno()) {
+            header(Lang.s("Driver de vídeo antigo", "Outdated video driver"));
+            warnSign(box, 170);
+            text(Lang.s("O jogo pode não abrir neste celular", "The game may not open on this phone"), 16, C_WARN, true);
+            text(Lang.s("O driver de vídeo oferece Vulkan ", "The video driver offers Vulkan ") + vk + Lang.s(", e o jogo precisa de Vulkan 1.3 ou mais novo. Veja se há uma atualização do sistema do celular. Drivers importados, como o Turnip, só servem para placas de vídeo Adreno, e a deste celular é outra", ", and the game needs Vulkan 1.3 or newer. Check for a system update on your phone. Imported drivers, such as Turnip, only work with Adreno graphics, and this phone uses a different one") + gpu + ".", 13, C_GRAY, false);
+            footer(Lang.s("Tentar assim mesmo", "Try anyway"), true, go);
+            return;
+        }
+        header(Lang.s("Falta um driver de vídeo", "A video driver is missing"));
+        warnSign(box, 170);
+        text(Lang.s("O jogo não abre com o driver de vídeo deste celular", "The game does not open with this phone's video driver"), 16, C_WARN, true);
+        text(Lang.s("Ele oferece Vulkan ", "It offers Vulkan ") + vk + Lang.s(", e o jogo precisa de Vulkan 1.3 ou mais novo. Baixe um driver compatível com a sua placa de vídeo", ", and the game needs Vulkan 1.3 or newer. Download a driver that supports your graphics card") + gpu
+            + Lang.s(", como o Turnip, e importe o arquivo .zip aqui. Seu save e suas opções não mudam.", ", such as Turnip, and import the .zip file here. Your save and settings stay the same."), 13, C_GRAY, false);
+        text(Lang.s("Depois, para trocar de driver, toque e segure no ícone do jogo e escolha Drivers e Efeitos.", "To change drivers later, touch and hold the game icon and choose Drivers and Effects."), 12, C_TIP, false);
+        button(Lang.s("Tentar assim mesmo", "Try anyway"), false, go);
+        footer(Lang.s("Importar driver", "Import driver"), true, v -> pickDriver(this, REQ_DRV));
+    }
+    private void crashed() {
+        header(Lang.s("O jogo fechou ao abrir", "The game closed while opening"));
+        warnSign(box, 170);
+        View.OnClickListener again = v -> { tryOld = true; Drivers.clearTry(this); startGame(); }, logs = v -> Relatorio.report(this);
+        String send = Lang.s("Enviar logs", "Send logs"), retry = Lang.s("Tentar de novo", "Try again");
+        /* sem placa Adreno não há outro driver para indicar, a não ser voltar ao do sistema */
+        if (adreno() || Drivers.active(this) != null) {
+            text(Lang.s("O driver de vídeo pode ser a causa", "The video driver may be the cause"), 16, C_WARN, true);
+            text(Lang.s("Na última vez, o jogo fechou logo ao abrir. Teste outro driver de vídeo. Se continuar fechando, confira se a pasta do jogo está completa e envie os logs em uma Issue no GitHub.", "Last time, the game closed right after opening. Try another video driver. If it keeps closing, check that the game folder is complete and send the logs in an Issue on GitHub."), 13, C_GRAY, false);
+            buttons2(retry, false, true, again, send, false, true, logs, 36);
+            footer(Lang.s("Abrir Drivers", "Open Drivers"), true, v -> openDrivers());
+        } else {
+            text(Lang.s("Na última vez, o jogo fechou logo ao abrir", "Last time, the game closed right after opening"), 16, C_WARN, true);
+            text(Lang.s("Se continuar fechando, confira se a pasta do jogo está completa e se há uma atualização do sistema do celular. Depois, envie os logs em uma Issue no GitHub.", "If it keeps closing, check that the game folder is complete and look for a system update on your phone. Then send the logs in an Issue on GitHub."), 13, C_GRAY, false);
+            button(send, false, logs);
+            footer(retry, true, again);
+        }
+    }
+    /* a tela de aviso que cabe antes de abrir o jogo, ou 0 */
+    private int warning() {
+        boolean crash = Drivers.crashedId(this) != null;
+        if (!crash) Drivers.clearTry(this);
+        if (Drivers.active(this) == null) {
+            int v = Drivers.systemVulkan(this);
+            if (!tryOld && v > 0 && v < Drivers.VK_1_3 && !prefs.getBoolean("vulkan_ok", false)) return ST_OLD;
+        }
+        return crash ? ST_CRASH : 0;
+    }
+
+    /* ---------- faltam arquivos essenciais: a recompilação não começa ---------- */
+    private List<String> lost;
+    private void blocked() {
+        header(Lang.s("Recompilação interrompida", "Recompiling stopped"));
+        warnSign(box, 120);
+        text(Lang.s("Faltam arquivos essenciais na pasta do jogo", "Essential files are missing from the game folder"), 16, C_RED, true);
+        text(Lang.s("O jogo não abre sem eles. Copie os arquivos da lista para a pasta do jogo e toque em Conferir de novo.", "The game does not open without them. Copy the listed files to the game folder and tap Check again."), 13, Color.WHITE, false);
+        text(Lang.s("Arquivos que faltam: ", "Missing files: ") + lost.size(), 12, C_GRAY, true);
+        box.addView(fileList(lost), listSize());
+        foot2(Lang.s("Escolher outra pasta", "Choose another folder"), v -> pick(REQ_GAME), Lang.s("Conferir de novo", "Check again"), v -> { lost = null; show(ST_PREP); });
+    }
+    private LinearLayout.LayoutParams listSize() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(390 * u));
+        lp.leftMargin = lp.rightMargin = Math.round(24 * u); lp.topMargin = Math.round(6 * u);
+        return lp;
+    }
+    /* lista que rola dentro do quadro, com a barrinha do lado. Pode ter milhares de nomes: só as linhas à vista são criadas */
+    private View fileList(List<String> files) {
+        android.widget.FrameLayout fr = new android.widget.FrameLayout(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(9 * dp); g.setColor(Color.rgb(24, 27, 34)); g.setStroke(Math.max(1, Math.round(3 * u)), Color.rgb(60, 66, 80));
+        fr.setBackground(g);
+        final int rowH = Math.round(64 * u);
+        android.widget.ListView lv = new android.widget.ListView(this) {
+            /* a coluna inteira também rola: dentro do quadro, o dedo é da lista */
+            @Override public boolean onInterceptTouchEvent(android.view.MotionEvent e) { getParent().requestDisallowInterceptTouchEvent(true); return super.onInterceptTouchEvent(e); }
+        };
+        lv.setDivider(null); lv.setVerticalScrollBarEnabled(false); lv.setSelector(new android.graphics.drawable.ColorDrawable(Color.argb(40, 122, 200, 255)));
+        lv.setAdapter(new android.widget.BaseAdapter() {
+            @Override public int getCount() { return files.size(); }
+            @Override public Object getItem(int i) { return files.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View old, android.view.ViewGroup p) {
+                TextView t = old != null ? (TextView) old : new TextView(LauncherActivity.this);
+                t.setText(files.get(i)); t.setTextColor(Color.rgb(235, 238, 245)); t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 41 * u);
+                t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.START);
+                t.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                t.setPadding(Math.round(26 * u), 0, Math.round(40 * u), 0);
+                t.setLayoutParams(new android.widget.AbsListView.LayoutParams(android.widget.AbsListView.LayoutParams.MATCH_PARENT, rowH));
+                return t;
+            }
+        });
+        android.widget.FrameLayout.LayoutParams ll = new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
+        ll.topMargin = ll.bottomMargin = Math.round(6 * u);
+        fr.addView(lv, ll);
+        final View bar = new View(this) {
+            final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                float w = getWidth(), h = getHeight(), all = (float) files.size() * rowH, see = lv.getHeight();
+                if (all <= see) return;
+                View first = lv.getChildAt(0);
+                float y = first != null ? lv.getFirstVisiblePosition() * (float) rowH - first.getTop() : 0;
+                p.setColor(Color.rgb(44, 49, 60)); c.drawRoundRect(0, 0, w, h, w / 2, w / 2, p);
+                float t = Math.max(6 * w, h * see / all), at = (h - t) * Math.min(1, y / (all - see));
+                p.setColor(C_BLUE); c.drawRoundRect(0, at, w, at + t, w / 2, w / 2, p);
+            }
+        };
+        lv.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(android.widget.AbsListView v, int s) { }
+            @Override public void onScroll(android.widget.AbsListView v, int a, int b, int n) { bar.invalidate(); }
+        });
+        android.widget.FrameLayout.LayoutParams bl = new android.widget.FrameLayout.LayoutParams(Math.round(10 * u), android.widget.FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END);
+        bl.topMargin = bl.bottomMargin = Math.round(18 * u); bl.rightMargin = Math.round(16 * u);
+        fr.addView(bar, bl);
+        return fr;
+    }
+    /* dois botões no rodapé; o da direita é o principal */
+    private void foot2(String a, View.OnClickListener la, String b, View.OnClickListener lb) {
+        foot.removeAllViews();
+        LinearLayout row = new LinearLayout(this);
+        for (int i = 0; i < 2; i++) {
+            Button x = pill(i == 0 ? a : b, i == 1, true, i == 0 ? la : lb);
+            x.setPadding(0, 0, 0, 0); x.setMaxLines(1); x.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 50 * u);
+            ((GradientDrawable) x.getBackground()).setCornerRadius(FOOT_H * u / 2);
+            LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            if (i == 1) l.leftMargin = Math.round(28 * u);
+            row.addView(x, l);
+            if (i == 1) x.requestFocus();
+        }
+        foot.addView(row, new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, Math.round(FOOT_H * u)));
+    }
+    /* faltam arquivos, mas dá para jogar: aviso fixo no lugar das dicas */
+    private void missingNote(LinearLayout into, int n, int bad) {
+        warnSign(into, 170);
+        if (bad > 0) {   /* arquivos alterados: pode seguir, mas o jogo deve fechar ao carregar uma prova */
+            text(into, n > 0 ? Lang.s("A pasta do jogo tem problemas", "The game folder has problems") : Lang.s("Há arquivos alterados na pasta do jogo", "Some game files have been altered"), 16, C_WARN, true);
+            text(into, (n == 0 ? "" : n == 1 ? Lang.s("Falta 1 arquivo. ", "1 file is missing. ") : Lang.s("Faltam " + n + " arquivos. ", n + " files are missing. "))
+                + (bad == 1 ? Lang.s("1 arquivo de animação dos pilotos está diferente do original.", "1 rider animation file differs from the original.")
+                            : Lang.s(bad + " arquivos de animação dos pilotos estão diferentes dos originais.", bad + " rider animation files differ from the originals."))
+                + Lang.s(" Você pode prosseguir, mas o jogo pode fechar ao carregar uma prova.", " You can continue, but the game may close while loading an event."), 14, Color.WHITE, false);
+            text(into, Lang.s("Para corrigir, reinstale o jogo no PC e copie a pasta completa para o celular dentro de um .zip.", "To fix it, reinstall the game on a PC and copy the complete folder to your phone inside a .zip."), 12, C_GRAY, false).setPadding(0, Math.round(16 * u), 0, 0);
+            return;
+        }
+        text(into, Lang.s("Faltam arquivos na pasta do jogo", "Files are missing from the game folder"), 16, C_WARN, true);
+        text(into, (n == 1 ? Lang.s("Falta 1 arquivo.", "1 file is missing.") : Lang.s("Faltam " + n + " arquivos.", n + " files are missing."))
+            + Lang.s(" Você pode prosseguir, mas o jogo pode ficar instável ou sem alguns elementos gráficos.", " You can continue, but the game may be unstable or some graphics may not appear."), 14, Color.WHITE, false);
+        text(into, Lang.s("Para corrigir, copie de novo a pasta completa do jogo para o celular.", "To fix it, copy the complete game folder to your phone again."), 12, C_GRAY, false).setPadding(0, Math.round(16 * u), 0, 0);
+    }
     private void question2(String q) {
         TextView t = text(q + Lang.s("  (Opcional)", "  (Optional)"), 16, Color.WHITE, true);
         android.text.SpannableString sp = new android.text.SpannableString(t.getText());
@@ -565,17 +829,21 @@ public class LauncherActivity extends Activity {
         t.setText(label); t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(13) * fs); t.setTextColor(Color.rgb(235, 238, 245));
         t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE); t.setMarqueeRepeatLimit(-1); t.setSelected(true);
         row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        removeX(row, onRemove);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = lp.rightMargin = (int) (8 * dp);
+        lp.topMargin = (int) (5 * dp);
+        box.addView(row, lp);
+    }
+    private void removeX(LinearLayout row, Runnable onRemove) {
         TextView x = new TextView(this);
         x.setText("✕"); x.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, tpx(16) * fs); x.setTextColor(Color.rgb(255, 138, 128)); x.setGravity(Gravity.CENTER);
         GradientDrawable xg = new GradientDrawable(); xg.setShape(GradientDrawable.OVAL); xg.setColor(Color.rgb(42, 45, 53));
         x.setBackground(xg);
         x.setFocusable(true); x.setClickable(true);
         x.setOnClickListener(v -> onRemove.run());
+        x.setContentDescription(Lang.s("Remover", "Remove"));
         row.addView(x, new LinearLayout.LayoutParams(Math.round(80 * u * fs), Math.round(80 * u * fs)));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = lp.rightMargin = (int) (8 * dp);
-        lp.topMargin = (int) (5 * dp);
-        box.addView(row, lp);
     }
     /* botão redondo "+" */
     private void plus(View.OnClickListener l) {
@@ -639,7 +907,7 @@ public class LauncherActivity extends Activity {
         Lang.s("Seu save nunca é apagado. Se a pasta escolhida já tiver um Save, o app pergunta se você quer continuar com ele ou começar um jogo novo; no jogo novo o antigo vira Save_Old (depois Save_Old2, Save_Old3...). Para voltar a um save antigo, com o jogo fechado, renomeie a pasta atual e deixe só \"Save\" no nome da que você quer.", "Your save is never erased. If the chosen folder already has a Save, the app asks whether you want to continue with it or start a new game; with a new game, the old one becomes Save_Old (then Save_Old2, Save_Old3...). To go back to an old save, close the game, rename the current folder and give the name \"Save\" to the one you want."),
         Lang.s("Para fazer backup do seu progresso, é só copiar a pasta Save para outro lugar.", "To back up your progress, just copy the Save folder somewhere else."),
         Lang.s("Atualizar, reinstalar ou apagar os dados do app não apaga o save, porque ele fica na pasta que você escolheu.", "Updating, reinstalling or clearing the app data does not erase the save, because it stays in the folder you chose."),
-        Lang.s("Para trocar a pasta do jogo, do save, dos logs ou dos efeitos depois, toque e segure no ícone do jogo.", "To change the game, save, logs or effects folder later, touch and hold the game icon."),
+        Lang.s("Para trocar depois a pasta do jogo, do save ou dos logs, o driver de vídeo ou a pasta de efeitos, toque e segure no ícone do jogo.", "To change the game, save or logs folder, the video driver or the effects folder later, touch and hold the game icon."),
         Lang.s("Não apague a pasta do jogo: o app recompila só o executável e as DLLs, e fases, músicas e vídeos são lidos dela sempre que você joga.", "Do not delete the game folder: the app only recompiles the executable and the DLLs, and tracks, music and videos are read from it every time you play."),
         Lang.s("O menu lateral abre com o Select do controle ou tocando na borda esquerda da tela.", "The side menu opens with Select on your controller or by touching the left edge of the screen."),
         Lang.s("No menu lateral você liga o painel de desempenho (FPS, CPU, GPU e temperatura) e escolhe linha ou coluna.", "In the side menu you can turn on the performance overlay (FPS, CPU, GPU and temperature) and choose row or column."),
@@ -665,15 +933,42 @@ public class LauncherActivity extends Activity {
         final TipPager tips = new TipPager(this, tips(), 54 * u, C_TIP);
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         box.addView(tips, tl);
-        box.addView(tips.dots(u), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(56 * u)));
+        final View dots = tips.dots(u);
+        box.addView(dots, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.round(56 * u)));
         final boolean last = single || Lang.en;   /* atualização do app ou jogo trocado: daqui vai direto para o jogo */
         footer(last ? Lang.s("Iniciar jogo", "Start game") : "Próximo passo", false, null);
         Handler h = new Handler(Looper.getMainLooper());
         final int gen = ++prepGen;
         new Thread(() -> {
             String m0 = checkGame();
+            Arquivos a0 = null;
+            if (m0 == null) try { a0 = Arquivos.check(this, new File(prefs.getString(KEY_DIR, ""))); } catch (Exception e) { }   /* sem a lista, segue sem conferir */
+            final Arquivos miss = a0;
+            final int nMiss = miss != null ? miss.count() : 0, nBad = miss != null ? miss.altered.size() : 0;
+            if (nMiss > 0 || nBad > 0) h.post(() -> {
+                if (gen != prepGen || step != ST_PREP) return;
+                if (!miss.essential.isEmpty()) {
+                    lost = new ArrayList<>(miss.essential); lost.addAll(miss.other);
+                    show(ST_PREP);
+                    return;
+                }
+                box.removeView(tips); box.removeView(dots);
+                box.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+                LinearLayout note = new LinearLayout(this);
+                note.setOrientation(LinearLayout.VERTICAL);
+                box.addView(note);
+                for (fs = 1; ; fs -= 0.04f) {   /* diminui até caber, como no show() */
+                    note.removeAllViews();
+                    missingNote(note, nMiss, nBad);
+                    box.measure(View.MeasureSpec.makeMeasureSpec(Math.round(scrW * 0.42f), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                    if (box.getMeasuredHeight() <= BODY_H * u || fs < 0.65f) break;
+                }
+            });
+            if (nMiss > 0 && !miss.essential.isEmpty()) return;
             /* uma tradução por vez: quem voltou e avançou de novo espera a que está em andamento */
             if (m0 == null && xl) synchronized (PREP_LOCK) { m0 = gen == prepGen ? translate(h, pb, status) : ""; }
+            if (nMiss > 0) Relatorio.compile(this, false, "faltam " + nMiss + " arquivos na pasta do jogo, nenhum essencial: " + miss.other);
+            if (nBad > 0) Relatorio.compile(this, false, nBad + " arquivos de animação dos pilotos com conteúdo diferente do original: " + miss.altered);
             final String msg = m0;
             h.post(() -> {
                 /* a tela pode ter sido refeita (girar, voltar ao app): só a preparação mais recente responde */
@@ -764,7 +1059,10 @@ public class LauncherActivity extends Activity {
         super.onActivityResult(req, res, data);
         /* "waiting" continua ligado: o onResume que vem logo depois só redesenha o passo atual */
         if (res != RESULT_OK || data == null || data.getData() == null) return; /* fica no mesmo passo */
-        if (req == REQ_DRV) { importDriver(this, data.getData(), () -> show(step)); return; }
+        if (req == REQ_DRV) { importDriver(this, data.getData(), () -> {
+            changed = true;
+            if (step == ST_OLD && Drivers.active(this) != null) openDrivers(); else show(step);
+        }); return; }
         String path = treeToPath(data.getData());
         if (path == null) { Toast.makeText(this, Lang.s("Não consegui usar essa pasta.", "Could not use that folder."), Toast.LENGTH_LONG).show(); return; }
         File dir = new File(path);
@@ -863,6 +1161,7 @@ public class LauncherActivity extends Activity {
        Lang.s("Próximo passo", "Next step"); pelo atalho do ícone (um passo só) segue direto */
     private void picked() {
         if (single) { next(); return; }
+        lost = null;   /* pasta nova: confere de novo */
         show(step);
     }
 
@@ -875,7 +1174,7 @@ public class LauncherActivity extends Activity {
         /* o jogo ainda está aberto com a pasta antiga: abre o app de novo do zero */
         if (MainActivity.used && (changed || Mover.pending(prefs))) {
             box.removeAllViews(); foot.removeAllViews();
-            text(Lang.s("Reabrindo o jogo com a pasta nova", "Reopening the game with the new folder"), 22, Color.WHITE, true);
+            text(Lang.s("Reabrindo o jogo com a mudança", "Reopening the game with the change"), 22, Color.WHITE, true);
             RestartActivity.go(this);
             return;
         }
@@ -907,21 +1206,8 @@ public class LauncherActivity extends Activity {
                 return;
             }
         }
-        /* o jogo fechou cedo na última vez com um driver importado: oferece voltar ao do sistema */
-        String bad = Drivers.crashedId(this);
-        Drivers.Info act = Drivers.active(this);
-        if (bad != null && act != null && bad.equals(act.id)) {
-            Drivers.clearTry(this);
-            new android.app.AlertDialog.Builder(this)
-                .setTitle(Lang.s("O jogo fechou ao abrir", "The game closed while opening"))
-                .setMessage(Lang.s("Na última vez o jogo fechou logo ao abrir com o driver de vídeo ", "Last time the game closed right after opening with the video driver ") + Drivers.label(act)
-                    + Lang.s(". Quer voltar para o driver do sistema?\n\nVocê pode trocar de driver depois em Driver, no menu lateral do jogo.", ". Do you want to go back to the system driver?\n\nYou can change drivers later under Driver, in the in-game side menu."))
-                .setCancelable(false)
-                .setPositiveButton(Lang.s("Voltar ao driver do sistema", "Use the system driver"), (dl, w) -> { Drivers.setActive(this, null); startGame(); })
-                .setNegativeButton(Lang.s("Tentar de novo", "Try again"), (dl, w) -> startGame())
-                .show();
-            return;
-        }
+        int warn = warning();
+        if (warn != 0) { single = false; show(warn); return; }
         Drivers.clearTry(this);
         Intent i = new Intent(this, MainActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);

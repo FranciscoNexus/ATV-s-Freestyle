@@ -588,9 +588,16 @@ public class TouchControls extends ViewGroup {
             if (mask == B_B) c.drawCircle(0, 0, 0.51f, q);
             else {
                 if (mask == B_A) { GSYM.moveTo(-0.45f, -0.45f); GSYM.lineTo(0.45f, 0.45f); GSYM.moveTo(0.45f, -0.45f); GSYM.lineTo(-0.45f, 0.45f); }
-                else if (mask == B_X) GSYM.addRect(-0.44f, -0.44f, 0.44f, 0.44f, Path.Direction.CW);
+                else if (mask == B_X) {
+                    /* dois cantos em L com ponta quadrada, que se fecham num quadrado: no Mi 9 Lite
+                       (Android 11, Adreno 616) o contorno de um retângulo (addRect) não aparecia */
+                    q.setStrokeCap(Paint.Cap.SQUARE);
+                    GSYM.moveTo(-0.44f, -0.44f); GSYM.lineTo(0.44f, -0.44f); GSYM.lineTo(0.44f, 0.44f);
+                    GSYM.moveTo(0.44f, 0.44f); GSYM.lineTo(-0.44f, 0.44f); GSYM.lineTo(-0.44f, -0.44f);
+                }
                 else { GSYM.moveTo(0, -0.5f); GSYM.lineTo(0.49f, 0.34f); GSYM.lineTo(-0.49f, 0.34f); GSYM.close(); }
                 c.drawPath(GSYM, q);
+                q.setStrokeCap(Paint.Cap.BUTT);
             }
         }
         c.restore();
